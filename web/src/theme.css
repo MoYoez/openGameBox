@@ -881,6 +881,7 @@ details[open] > summary .tree-caret { transform: rotate(90deg); }
 .account-uuid:hover { color: var(--accent); }
 .deploy-key { display: grid; gap: 8px; }
 .deploy-key p code { padding: 1px 5px; border-radius: 4px; background: var(--container); font: 11.5px var(--mono); }
+.deploy-key .tool-button { justify-self: start; gap: 6px; padding: 0 16px; background: var(--accent-container); color: var(--on-accent-container); --md-ripple-hover-color: var(--accent); --md-ripple-pressed-color: var(--accent); }
 .remote-fields { padding: 4px 0 0; }
 .template-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 0 0 12px; }
 .template-card { position: relative; display: grid; gap: 4px; align-content: start; padding: 14px; border: 0; border-radius: var(--shape-l); background: var(--surface); box-shadow: 0 1px 3px #0000000f; color: var(--ink); text-align: left; cursor: pointer; transition: box-shadow 160ms, transform 160ms; }

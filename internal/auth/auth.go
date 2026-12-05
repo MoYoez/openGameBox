@@ -52,6 +52,10 @@ type Entry struct {
 }
 
 const cookieName = "ogb_session"
+
+// sessionMaxAge keeps the session cookie across browser and desktop app restarts, for the 400 days
+// browsers allow at most; sessions themselves do not expire.
+const sessionMaxAge = 400 * 24 * 60 * 60
 const authorKey = "ogb.author"
 
 var nameRequired = api.Problem{Status: 400, Message: "显示名称不能为空。"}
@@ -110,7 +114,7 @@ func NewSession(db *gorm.DB, id uint64) (string, error) {
 }
 func SetSession(c *gin.Context, token string) {
 	c.SetSameSite(http.SameSiteLaxMode)
-	c.SetCookie(cookieName, token, 0, "/", "", false, true)
+	c.SetCookie(cookieName, token, sessionMaxAge, "/", "", false, true)
 }
 func CreateAuthor(tx *gorm.DB, provider, subject, name, email string, admin bool) (Author, error) {
 	a := Author{Name: name, Email: optional(email), Admin: admin}

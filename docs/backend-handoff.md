@@ -233,7 +233,7 @@ type PermissionOption struct {
 | `POST /v1/auth/logout` | 删除服务端会话并清除 Cookie，`data` 为 `null`。 | 200 |
 | `* /v1/plugins/<插件名>/<路径>` | 转给插件登记的路由，见第 6 节。 | 由插件决定 |
 
-会话 Cookie 名为 `ogb_session`，值为 32 字节随机数的十六进制，`HttpOnly; SameSite=Lax; Path=/`。
+会话 Cookie 名为 `ogb_session`，值为 32 字节随机数的十六进制，`HttpOnly; SameSite=Lax; Path=/; Max-Age=34560000`（400 天，浏览器允许的上限），浏览器和桌面端重启后仍保持登录；服务端会话本身不过期。
 
 ### 4.2 项目
 
@@ -1121,6 +1121,7 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 
 | 日期 | 变更 | 涉及章节 |
 | --- | --- | --- |
+| 2026-12-06 | 会话 Cookie 加 `Max-Age` 400 天，浏览器和桌面端重启后不再要求重新登录 | 4 |
 | 2026-12-06 | Go 升级到 1.27.4；新增桌面端 `cmd/desktop`（MyGo），主核心与 Harness 同进程，初始配置 `config/desktop.yaml`，接口不变 | 1、8 |
 | 2026-12-04 | 指哪改哪改为多处目标，每处带批注和截图 | 3、4.5、7.2、7.3 |
 | 2026-12-04 | Figma 改为 Agent 侧官方 MCP，取消内容源插件和集成接口 | 6、11.2、11.4 |
