@@ -1052,7 +1052,7 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 ### 15.16 实时协作（光标、跟随、共同编辑）
 
 - WebSocket GET /v1/projects/{id}/live，需要登录。每帧是一个 JSON 文本：{type, peer?, doc?, update?, updates?, seed?, data?, peers?, self?}。主核心只转发，不解析 data 和 Yjs 内容。
-- 连上或有人离开时，主核心给房间里每人发 {type:"peers", peers:[{id,name,uuid,color}], self}，颜色按进入顺序从 8 种里轮流分配。
+- 连上或有人离开时，主核心给房间里每人发 {type:"peers", peers:[{id,name,uuid,color,avatarUrl}], self}，颜色按进入顺序从 8 种里轮流分配，avatarUrl 与作者资料一致（没有时为 null）。前端按 uuid 去掉自己账号的其他标签页和浏览器，同一个人开了多个页面时头像只显示一次；头像外圈用这个人的光标颜色。
 - presence：浏览器发 {type:"presence", data}，主核心加上 peer 转给其他人。data 为 {view:{atom,versionId,file?}, pointer:{atom,x,y}|null, region:{x,y,width,height}|null}。pointer 的 x、y 是相对锚点的比例：锚点为工作区面板（atom=talk/play/history/terminal/logs），或游戏画面（atom=game）；region 是在游戏画面上圈的区域，用百分比。
 - 共同编辑文件：文档键为 <versionId>:<path>。
   - doc.join：主核心回 doc.state {updates:[已收到的 Yjs 更新，base64], seed}；文档第一次被打开时 seed=true，由这个人把文件内容写进文档。
@@ -1162,6 +1162,7 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 | 2026-12-05 | 讨论和执行合并为 `agent` 模式：可以只回答不改动，无改动时不提交、不算失败，回复文字流式显示 | 4 |
 | 2026-12-05 | 工具调用记录增加 `input`、`output`；`planFormat: json` 的方案也转发文本片段，解析成功后主核心清空回复的 `text` | 3、15.2 |
 | 2026-12-05 | 隔离运行时预设的凭据目录改为读写挂载，Codex 要在 `~/.codex` 写状态库 | 9、14.3、14.4 |
+| 2026-12-06 | 实时协作的 peers 增加 avatarUrl；前端不显示自己账号的其他页面，同一人多页面只显示一个头像 | 15.16 |
 | 2026-12-06 | 发布给玩家：`publications` 接口和 `/p/{token}/` 玩家页面，可选金手指面板；`/play` 改为限项目成员和分享令牌持有者 | 4、13、15.15、15.21 |
 | 2026-12-06 | 终端输入改走项目事件 WebSocket 的 `terminal.input` 帧，拒绝时回 `terminal.rejected`；删除 `POST .../terminals/{terminalId}/input` | 11.7 |
 | 2026-12-05 | 作者终端改为伪终端：新建时带窗口尺寸，新增 `resize` 接口和 `terminal.resize` 帧，输入为原始按键，Harness 不再回显命令 | 11.7 |

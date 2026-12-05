@@ -3,7 +3,7 @@ import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from 'y-protoc
 import { fromBase64, toBase64 } from 'lib0/buffer'
 import { withShare } from './api'
 
-export interface Peer { id: number; name: string; uuid: string; color: string }
+export interface Peer { id: number; name: string; uuid: string; color: string; avatarUrl: string | null }
 
 // Pointer positions are fractions of an anchor: a workspace pane, or the game screen ('game').
 export interface Pointer { atom: string; x: number; y: number }

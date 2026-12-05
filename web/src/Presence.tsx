@@ -15,14 +15,15 @@ export function useLive(projectId: string) {
   return live
 }
 
-// usePeers returns the other collaborators. It re-renders when someone comes or goes, and with
+// usePeers returns the other collaborators, leaving out this account's own other tabs and browsers. It re-renders when someone comes or goes, and with
 // presence set also on every move; only the small presence views ask for that.
 export function usePeers(live: LiveSession | null, presence = false) {
   useSyncExternalStore(
     listener => live ? live.subscribe(listener) : () => {},
     () => live ? live.peers.map(peer => peer.id).join(',') + (presence ? JSON.stringify([...live.presence]) : '') : '',
   )
-  return live ? live.peers.filter(peer => peer.id !== live.self) : []
+  const me = live?.peer(live.self)
+  return live ? live.peers.filter(peer => peer.uuid !== me?.uuid) : []
 }
 
 // useView follows what one collaborator is looking at.
@@ -43,13 +44,14 @@ export function whereLabel(presence?: Presence) {
 }
 
 export function PeerBar({ live, following, onFollow }: { live: LiveSession; following?: number; onFollow: (peer?: number) => void }) {
-  const peers = usePeers(live, true)
+  // Someone with several tabs open shows once.
+  const peers = usePeers(live, true).filter((peer, index, all) => all.findIndex(other => other.uuid === peer.uuid) === index)
   if (peers.length === 0) return null
   return <div className="peer-bar" role="group" aria-label="正在协作的人">
     {peers.map(peer => <button key={peer.id} type="button" className="peer" style={{ '--peer': peer.color } as React.CSSProperties}
       aria-pressed={following === peer.id} data-tip={`${peer.name}，${whereLabel(live.presence.get(peer.id))}。${following === peer.id ? '点一下停止跟随' : '点一下跟着他看'}`}
       onClick={() => onFollow(following === peer.id ? undefined : peer.id)}>
-      <md-ripple aria-hidden="true" /><span className="peer-initial">{peer.name.slice(0, 1)}</span>
+      <md-ripple aria-hidden="true" />{peer.avatarUrl ? <img className="peer-avatar" src={peer.avatarUrl} alt="" /> : <span className="peer-initial">{peer.name.slice(0, 1)}</span>}
     </button>)}
   </div>
 }

@@ -23,8 +23,10 @@ type livePeer struct {
 	Name  string `json:"name"`
 	UUID  string `json:"uuid"`
 	Color string `json:"color"`
-	ws    *websocket.Conn
-	docs  map[string]bool
+	// AvatarURL is the author's picture, null when they have none, as in their profile.
+	AvatarURL *string `json:"avatarUrl"`
+	ws        *websocket.Conn
+	docs      map[string]bool
 	// editor is false for someone who may only read the project; seeding marks the document a reader fills with the file's text.
 	editor  bool
 	seeding map[string]bool
@@ -108,7 +110,7 @@ func (s *Service) live(c *gin.Context) {
 		l := s.rooms
 		l.mu.Lock()
 		l.next++
-		me := &livePeer{ID: l.next, Name: author.Name, UUID: author.UUID, Color: peerColors[int(l.next)%len(peerColors)], ws: ws, docs: map[string]bool{},
+		me := &livePeer{ID: l.next, Name: author.Name, UUID: author.UUID, Color: peerColors[int(l.next)%len(peerColors)], AvatarURL: auth.ProfileOf(author, nil).AvatarURL, ws: ws, docs: map[string]bool{},
 			editor: editor, seeding: map[string]bool{}}
 		room := l.rooms[project]
 		if room == nil {

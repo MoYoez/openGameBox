@@ -1172,9 +1172,11 @@ b, strong, th { font-weight: 500; }
 a.icon-action { color: var(--muted); text-decoration: none; }
 .peer-bar { display: flex; align-items: center; margin-left: auto; order: 0; }
 .project-head .peer-bar + .live { margin-left: 8px; }
-.peer { position: relative; display: grid; place-items: center; width: 28px; height: 28px; margin-left: -6px; padding: 0; border: 0; border-radius: 50%; background: var(--peer); box-shadow: 0 0 0 2px var(--surface); color: #fff; cursor: pointer; }
+/* The ring in the collaborator's color matches their cursor; following adds a second ring. */
+.peer { position: relative; display: grid; place-items: center; width: 28px; height: 28px; margin-left: -4px; padding: 0; border: 2px solid var(--peer); border-radius: 50%; background: var(--peer); box-shadow: 0 0 0 2px var(--surface); color: #fff; cursor: pointer; overflow: hidden; }
 .peer:first-child { margin-left: 0; }
 .peer[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--peer); }
+.peer-avatar { width: 100%; height: 100%; object-fit: cover; }
 .peer-initial { font: 500 12px var(--sans); }
 .live-cursors { position: fixed; inset: 0; width: auto; height: auto; margin: 0; padding: 0; border: 0; background: none; overflow: visible; pointer-events: none; }
 .live-cursor { position: fixed; display: flex; align-items: flex-start; gap: 2px; transition: left 80ms linear, top 80ms linear; }
