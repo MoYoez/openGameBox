@@ -67,10 +67,10 @@ type PluginConfig struct {
 2. 读取实例设置。
 3. 为还没有仓库的已有项目补建仓库，见第 5 节。
 4. 加载插件。对每个插件调用 `apply`，再检查它声明的依赖服务。任何一步出错，启动失败。
-5. 注册路由：`/v1`、`/v1/plugins/<插件名>`、`/harness/v1`、`/git`、`/play`，最后是浏览器界面。
+5. 注册路由：`/v1`、`/v1/plugins/<插件名>`、`/harness/v1`、`/git`、`/play`、`/p`，最后是浏览器界面。
 6. 开始监听。
 
-`web.RegisterRoutes` 保持现状。`/play` 和 `/git` 不能与浏览器路由重叠。
+`web.RegisterRoutes` 保持现状。`/play`、`/p` 和 `/git` 不能与浏览器路由重叠。
 
 ## 3. 数据模型
 
@@ -321,7 +321,7 @@ type PermissionOption struct {
 
 ### 4.7 试玩
 
-`GET /play/{projectId}/{versionId}/{path...}` 以静态文件形式返回 `{dataDir}/artifacts/{projectId}/{versionId}/` 下的内容，路径为空时返回 `index.html`。前端在试玩面板用 iframe 加载它。产物和页面同源，所以画面截图可以直接从游戏的 canvas 读取。
+`GET /play/{projectId}/{versionId}/{path...}` 以静态文件形式返回 `{dataDir}/artifacts/{projectId}/{versionId}/` 下的内容，路径为空时返回 `index.html`。前端在试玩面板用 iframe 加载它，访问规则见 15.21。产物和页面同源，所以画面截图可以直接从游戏的 canvas 读取。
 
 ### 4.8 实时事件
 
@@ -760,7 +760,7 @@ tunnel:
 
 - `GET /v1/tunnel` 返回 `{"publicUrl"}`；未配置时返回 404；`quick` 还没拿到地址时返回 503 `公开链接正在建立。`。
 - 前端在试玩工具栏显示「复制公开链接」，复制 `{publicUrl}/play/{projectId}/{versionId}/`。未配置时不显示。
-- 隧道把整个主核心暴露出去；`/play` 不需要登录，其余接口仍要求会话。
+- 隧道把整个主核心暴露出去；`/p/{令牌}/` 不需要登录，`/play` 和其余接口仍按项目成员或分享令牌判断（见 15.21）。
 
 ## 14. 启动与部署
 
@@ -1047,7 +1047,7 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 
 - 实例设置增加 shareUrl（studio.yaml 的 shareUrl，可不填），GET/PUT 设置时随 settings 一起读写，保存时去掉首尾空格和末尾的 /。
 - 前端拼试玩分享链接时：有公开链接（隧道）用公开链接，否则用 shareUrl，都没有就用当前访问地址。地址是本机、纯 IP 或 http 时，提示开启公开链接、配置域名和 HTTPS，或发布到免费静态托管。
-- 试玩工具栏可在新页面打开当前版本（/play/{projectId}/{versionId}/，不需要登录）。
+- 试玩工具栏可在新页面打开当前版本（/play/{projectId}/{versionId}/，限项目成员和分享令牌持有者，见 15.21）。
 
 ### 15.16 实时协作（光标、跟随、共同编辑）
 
@@ -1100,6 +1100,18 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 - 实例账号管理（只有实例管理员）：PUT /v1/authors/{id}/admin {admin}，DELETE /v1/authors/{id}，两者都返回最新的作者列表。不能删除自己，也不能去掉最后一位实例管理员。删除账号时一并删除会话、登录身份、项目成员和组织成员记录，写过的消息保留。
 - 跟随：presence.view 增加 overlay（file|changes|plan）和 plan（正在审阅的方案消息 id）。跟随者会打开或关闭同一个弹窗。光标层放在浏览器顶层，弹窗也可以作为光标的锚点（data-atom=file/changes/plan）。
 
+### 15.21 发布给玩家、/play 收紧
+
+- `/play/{projectId}/{versionId}/...` 改为和项目接口相同的访问规则：项目成员（含组织成员、实例管理员）凭会话 Cookie，分享链接的访客在首页地址带 `?share=<令牌>`。带令牌时主核心写一个 `ogb_share` Cookie（HttpOnly，Path 为 `/play/{projectId}/`），游戏随后加载的脚本和素材凭它通过。未登录返回 401，无权访问返回 403。前端的试玩 iframe 和「在新页面打开」按这个规则拼地址。
+- 发布：`projects.Publication {token, projectId, versionId, cheats, createdBy, createdAt, updatedAt}`。
+  - `GET /v1/projects/{id}/publications`：项目成员都能看，按创建时间升序。
+  - `POST /v1/projects/{id}/publications {versionId, cheats}`：项目管理员发布，返回 201。版本必须已有试玩产物，否则 409 `这一版还不能玩，不能发布。`。
+  - `PUT /v1/projects/{id}/publications/{token} {versionId, cheats}`：项目管理员把同一个链接改到另一版本，或开关金手指。
+  - `DELETE /v1/projects/{id}/publications/{token}`：撤回，链接立即失效。不存在时 404 `这个发布不存在或已经撤回。`。
+- 公开地址 `/p/{token}/`，不需要登录：根路径是玩家页面，用 iframe 加载 `/p/{token}/game/`（该版本的产物，同样注入桥接脚本）。`cheats=true` 时玩家页面右上角有可收起的「金手指」面板，按该版本 `opengamebox.yaml` 的 `cheats` 生成：toggle 是可按下的按钮，action 是普通按钮，用 15.10 的 `{source:"opengamebox-studio",type:"cheat",id,kind,value}` 发给游戏；游戏重新发出 `ready` 时，已打开的 toggle 会再发一次。`cheats=false` 时没有面板。游戏属性面板不提供给玩家。
+- 不带金手指的发布仍然加载桥接脚本，懂行的玩家可以在浏览器控制台里调用金手指；这里只防止误用，不防作弊。
+- 前端：试玩工具栏的链接按钮和 `/share` 命令改为打开「发布给别人玩」弹窗，列出已发布的链接。管理员可以发布当前版本并选择是否带金手指，把已有链接更新到当前版本，开关金手指，或撤回。
+
 ## 16. 变更记录
 
 前端已按以下变更实现，后端需要配合：
@@ -1150,6 +1162,7 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 | 2026-12-05 | 讨论和执行合并为 `agent` 模式：可以只回答不改动，无改动时不提交、不算失败，回复文字流式显示 | 4 |
 | 2026-12-05 | 工具调用记录增加 `input`、`output`；`planFormat: json` 的方案也转发文本片段，解析成功后主核心清空回复的 `text` | 3、15.2 |
 | 2026-12-05 | 隔离运行时预设的凭据目录改为读写挂载，Codex 要在 `~/.codex` 写状态库 | 9、14.3、14.4 |
+| 2026-12-06 | 发布给玩家：`publications` 接口和 `/p/{token}/` 玩家页面，可选金手指面板；`/play` 改为限项目成员和分享令牌持有者 | 4、13、15.15、15.21 |
 | 2026-12-06 | 终端输入改走项目事件 WebSocket 的 `terminal.input` 帧，拒绝时回 `terminal.rejected`；删除 `POST .../terminals/{terminalId}/input` | 11.7 |
 | 2026-12-05 | 作者终端改为伪终端：新建时带窗口尺寸，新增 `resize` 接口和 `terminal.resize` 帧，输入为原始按键，Harness 不再回显命令 | 11.7 |
 | 2026-12-05 | 设置完成前不开放注册：登录入口不带 `registerUrl`，注册路由返回 403 | 12.1 |

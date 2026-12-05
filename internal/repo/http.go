@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -111,48 +110,40 @@ func (s *Store) Register(router *gin.Engine) error {
 	}
 	backend := &cgi.Handler{Path: git, Root: "/git", Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + filepath.Join(s.Dir, "repos"), "GIT_HTTP_EXPORT_ALL=1"}}
 	router.Any("/git/*path", gin.WrapH(backend))
-	router.GET("/play/:projectId/:version/*file", func(c *gin.Context) {
-		id, e := strconv.ParseUint(c.Param("projectId"), 10, 64)
-		if e != nil || id == 0 {
-			api.Abort(c, Missing)
-			return
-		}
-		rev, e := s.CommitID(c.Request.Context(), id, c.Param("version"))
-		if e != nil {
-			api.Abort(c, Missing)
-			return
-		}
-		name := strings.TrimPrefix(c.Param("file"), "/")
-		if name == "" {
-			name = "index.html"
-		}
-		if !filepath.IsLocal(name) {
-			api.Abort(c, Missing)
-			return
-		}
-		f, e := os.OpenInRoot(s.Artifact(id, rev), filepath.FromSlash(name))
-		if e != nil {
-			api.Abort(c, Missing)
-			return
-		}
-		defer f.Close()
-		stat, e := f.Stat()
-		if e != nil || !stat.Mode().IsRegular() {
-			api.Abort(c, Missing)
-			return
-		}
-		if name != "index.html" {
-			http.ServeContent(c.Writer, c.Request, stat.Name(), stat.ModTime(), f)
-			return
-		}
-		page, e := io.ReadAll(f)
-		if e != nil {
-			api.Abort(c, e)
-			return
-		}
-		// The page carries the bridge of this build of the core, so it is never answered from a cache.
-		c.Header("Cache-Control", "no-cache")
-		http.ServeContent(c.Writer, c.Request, stat.Name(), time.Time{}, bytes.NewReader(withBridge(page)))
-	})
 	return nil
+}
+
+// ServeArtifact answers one file of the build of commit sha. index.html gets the bridge to the play page.
+func (s *Store) ServeArtifact(c *gin.Context, id uint64, sha, file string) {
+	name := strings.TrimPrefix(file, "/")
+	if name == "" {
+		name = "index.html"
+	}
+	if !filepath.IsLocal(name) {
+		api.Abort(c, Missing)
+		return
+	}
+	f, e := os.OpenInRoot(s.Artifact(id, sha), filepath.FromSlash(name))
+	if e != nil {
+		api.Abort(c, Missing)
+		return
+	}
+	defer f.Close()
+	stat, e := f.Stat()
+	if e != nil || !stat.Mode().IsRegular() {
+		api.Abort(c, Missing)
+		return
+	}
+	if name != "index.html" {
+		http.ServeContent(c.Writer, c.Request, stat.Name(), stat.ModTime(), f)
+		return
+	}
+	page, e := io.ReadAll(f)
+	if e != nil {
+		api.Abort(c, e)
+		return
+	}
+	// The page carries the bridge of this build of the core, so it is never answered from a cache.
+	c.Header("Cache-Control", "no-cache")
+	http.ServeContent(c.Writer, c.Request, stat.Name(), time.Time{}, bytes.NewReader(withBridge(page)))
 }

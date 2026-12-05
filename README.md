@@ -73,7 +73,7 @@ go run ./cmd/harness --core http://127.0.0.1:8080 --id local-dev
 
 ## 项目 HTTP API
 
-项目接口使用 `/v1` 前缀，Go 端通过 ByteDance Sonic 读写 JSON。响应包含 `status`、`message`、`data`，出错时 `data` 为 `null`。项目和协作接口需要会话 Cookie。已有构建的 `/play/{projectId}/{versionId}/` 可直接试玩。本地开发可用表单请求注册并保存 Cookie。
+项目接口使用 `/v1` 前缀，Go 端通过 ByteDance Sonic 读写 JSON。响应包含 `status`、`message`、`data`，出错时 `data` 为 `null`。项目和协作接口需要会话 Cookie。已有构建的 `/play/{projectId}/{versionId}/` 供项目成员试玩，发给玩家用发布链接 `/p/{token}/`。本地开发可用表单请求注册并保存 Cookie。
 
 ```sh
 curl -c cookies.txt --data-urlencode 'username=alice' --data-urlencode 'password=your-password' http://127.0.0.1:8080/v1/plugins/auth-local/register

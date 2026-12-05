@@ -15,7 +15,7 @@ import { buildGraph } from './graph'
 import type { Row } from './graph'
 import { PickLayer, TargetBox, TargetSummary, targetBox, targetDetail, targetLabel } from './pick'
 import type { PickResult, Picked } from './pick'
-import { ChevronRight, Pencil, X, LoaderCircle, RotateCcwSquare, ShieldCheck, Cherry, Crosshair, FoldVertical, GitCommitHorizontal, Link2, Wrench, Gamepad2, GitBranch, GitMerge, GitPullRequestArrow, LayoutDashboard, ListTodo, Maximize, RotateCw, ScrollText, SquareTerminal, Undo2, Bot, Copy, FileDiff, ExternalLink, Share2 } from 'lucide-react'
+import { ChevronRight, Pencil, X, LoaderCircle, RotateCcwSquare, ShieldCheck, Cherry, Crosshair, FoldVertical, GitCommitHorizontal, Wrench, Gamepad2, GitBranch, GitMerge, GitPullRequestArrow, LayoutDashboard, ListTodo, Maximize, RotateCw, ScrollText, SquareTerminal, Undo2, Bot, Copy, FileDiff, ExternalLink, Share2, Rocket } from 'lucide-react'
 import { AttachmentChip } from './Attachment'
 import { ChangesDialog } from './Changes'
 import { Composer } from './Composer'
@@ -49,6 +49,7 @@ import { Markdown } from './Markdown'
 import { PlanReview } from './PlanReview'
 import { FileView, Sidebar } from './Sidebar'
 import { TerminalPane } from './terminal'
+import { PublishDialog } from './PublishDialog'
 import { getProject, projectsKey, renameProject } from './projects'
 import type { Project } from './projects'
 
@@ -379,7 +380,6 @@ function ProjectStudio({ game }: { game: Project }) {
   const shareWarning = tunnel.data ? undefined : shareHint(shareBase)
   const customSkills = useQuery({ queryKey: skillsKey(id), queryFn: () => listSkills(id) })
   const skillDialog = useRef<HTMLDialogElement>(null)
-  const [copied, setCopied] = useState(false)
   const terminals = useQuery({ queryKey: terminalsKey(id), queryFn: () => listTerminals(id) })
   const [outputs, setOutputs] = useState<Record<number, string>>({})
   const [activeTerminal, setActiveTerminal] = useState<number>()
@@ -415,6 +415,7 @@ function ProjectStudio({ game }: { game: Project }) {
   const access = useQuery({ queryKey: accessKey(id), queryFn: () => getAccess(id) })
   const viewer = access.data?.role === 'viewer'
   const shareDialog = useRef<HTMLDialogElement>(null)
+  const publishDialog = useRef<HTMLDialogElement>(null)
   // Live collaboration: who is here, what they look at, where they point.
   const live = useLive(id)
   const others = usePeers(live)
@@ -971,7 +972,7 @@ function ProjectStudio({ game }: { game: Project }) {
           { name: 'terminal', description: '打开终端', run: () => focus('terminal') },
           ...mergeable && !building ? [{ name: 'merge', description: `把 ${short(headId)} 合并到 main`, run: () => merge.mutate(headId) }] : [],
           { name: 'publish', description: '让 AI 判断这个游戏适合发布到哪种托管', run: () => setDraft({ id: Date.now(), text: publishPrompt }) },
-          ...current.playable ? [{ name: 'share', description: '复制当前版本的试玩链接，发给别人玩', run: () => navigator.clipboard.writeText(shareBase + playUrl(id, headId)) }] : [],
+          { name: 'share', description: '发布给别人玩，可以选择带不带金手指', run: () => publishDialog.current!.showModal() },
         ]}
           header={<>{waiting.length > 0 && <QueueList items={waiting} paused={paused} busy={busy} onPause={() => setPaused(!paused)} onSendNext={() => sendQueued(waiting[0])}
             onEdit={editQueued} onRemove={itemId => setQueued(list => list.filter(entry => entry.id !== itemId))} onMove={moveQueued} />}
@@ -1040,10 +1041,9 @@ function ProjectStudio({ game }: { game: Project }) {
         {current.playable && <a className="icon-action" href={playUrl(id, headId)} target="_blank" rel="noopener" aria-label="新页面打开" data-tip="在新页面打开这一版">
           <md-ripple aria-hidden="true" /><ExternalLink size={18} />
         </a>}
-        <button type="button" className="icon-action" disabled={!current.playable} aria-label="复制试玩链接"
-          data-tip={copied ? (shareWarning ? '已复制。' + shareWarning : '已复制') : tunnel.data ? '复制公开试玩链接，任何人都能打开这一版' : shareWarning ? '复制试玩链接。' + shareWarning : '复制试玩链接，发给别人玩这一版'}
-          onClick={() => navigator.clipboard.writeText(shareBase + playUrl(id, headId)).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500) })}>
-          <md-ripple aria-hidden="true" /><Link2 size={18} />
+        <button type="button" className="icon-action" aria-label="发布" data-tip={shareWarning ? '发布给别人玩。' + shareWarning : '发布给别人玩'}
+          onClick={() => publishDialog.current!.showModal()}>
+          <md-ripple aria-hidden="true" /><Rocket size={18} />
         </button>
         <button type="button" className="icon-action primary" disabled={!mergeable || merge.isPending || !!building} onClick={() => merge.mutate(headId)}
           aria-label="合并到 main" data-tip={behind(current) ? '落后 main，暂时不能合并。先在版本列表右键这个提交选 rebase：把 main 上别人的新改动接到这条分支前面，有冲突时交给 Agent 解决，然后再合并' : current.branch && !tips.has(current.id) ? '只能合并分支上最新的一版' : '合并到 main'}>
@@ -1151,6 +1151,7 @@ function ProjectStudio({ game }: { game: Project }) {
 
   return <LiveContext.Provider value={live}><ReadOnlyContext.Provider value={viewer}><section className="project-view" data-viewer={viewer || undefined}>
     <ShareDialog dialog={shareDialog} projectId={id} base={shareBase} />
+    <PublishDialog dialog={publishDialog} projectId={id} versionId={headId} playable={current.playable} admin={access.data?.role === 'admin'} base={shareBase} />
     {live && <LiveCursors live={live} frame={frame} overlay={overlay} />}
     <header className="project-head">
       {editing ? <form className="title-form" onSubmit={rename}>

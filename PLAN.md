@@ -104,7 +104,7 @@ Agent 交付后的行为已确定：制作结果先作为功能分支上的提�
 | 选协作 Agent | `GET /v1/harnesses` | 返回已配置的 Harness，每项有 `id`、`name`、`online` 和它提供的 `agents`。可用的 Harness 与项目无关，所以这是全局接口。本地与远程使用同一选择器。 |
 | 提需求、看方案 | `GET /messages`、`POST /messages` | 按消息 ID 升序读取。发言提交 `text` 和 `harnessId`，主核心让该 Harness 以只读方式出方案。消息返回 `id`、`author`、`text`、`createdAt`。Agent 的方案消息带 `replyToId` 指向原消息，并带 `plan.entries`，每项有 `content`、`priority`、`status`，与 ACP 的计划条目一致。`author.name` 用于署名，`author.kind` 取 `coauthor` 或 `agent`，身份分别来自作者的登录会话或回复消息的 Harness。 |
 | 开始制作 | `POST /tasks`、`GET /tasks` | 确认一条 Agent 方案消息，提交该消息的 `messageId`、`harnessId` 和此刻看到的 `baseVersionId`。首版填 `null`。创建返回任务，刷新项目后可从列表读回该任务及结果。 |
-| 试玩并查看改动 | `GET /versions/{versionId}` | 版本 ID 即提交哈希。返回版本的 `id`、`parents`、`branch`、`message`、`createdAt`、`changedFiles`、`playable` 和 `taskId`。可以试玩时，试玩地址固定为 `/play/{projectId}/{versionId}/`，指向这版游戏及其素材。 |
+| 试玩并查看改动 | `GET /versions/{versionId}` | 版本 ID 即提交哈希。返回版本的 `id`、`parents`、`branch`、`message`、`createdAt`、`changedFiles`、`playable` 和 `taskId`。可以试玩时，试玩地址固定为 `/play/{projectId}/{versionId}/`，指向这版游戏及其素材，只对项目成员和分享令牌持有者开放。发给玩家用发布链接 `/p/{token}/`，可以选择带不带金手指，可以更新到新版本或撤回。 |
 | git 操作 | `POST /tasks` | 不经过方案，提交 `operation`（`rebase`、`cherry-pick` 或 `revert`）、`versionId` 和此刻的 HEAD `baseVersionId`。任务结果是新提交。 |
 | 合并到 main | `PUT /current-version` | 提交 `versionId`。主核心仅在 main 是该提交的祖先时 fast-forward 移动 main，成功返回 `currentVersionId`。两位作者同时合并不同分支时，后一次因落后 main 得到 `409`，可以继续试玩自己的草稿。重复合并同一提交返回成功。 |
 | 指哪改哪 | `POST /tasks` | 不经过方案，提交 `target`、`text`、`harnessId`。`target` 为 `{"kind":"screen","versionId":"…","x":60,"y":40}` 或 `{"kind":"file","versionId":"…","path":"src/player.ts"}`。新提交接在 `target.versionId` 所在的分支上。 |
@@ -257,7 +257,7 @@ plugins:
 
 截至 2026-12-05 的进度：
 - **第二、三阶段**：代码按[后端 Handoff](docs/backend-handoff.md) 已全部写完。2026-12-05 在一台 Debian 13 x86_64 服务器（Docker 26 + runsc release-20261130.0）上，用 Codex（codex-acp 2.12.1）和 2d 模板跑过下表场景：只出方案时不改文件，制作后能试玩并合并，落后 main 的分支合并返回 409，rebase、cherry-pick、revert 不调用 Agent，`ask` 策略下批准后任务继续，gVisor 隔离运行能出方案、制作和试玩，任务结束后不留容器和任务目录。本地账号的登录、退出，以及停用插件后入口消失也已通过。GitHub OAuth 和通用 OIDC 的真实登录还没验，需要部署者自己的 OAuth 应用。
-- **第四阶段**：已完成选定版本的试玩链接、公开链接（cloudflared 或 ngrok）、`shareUrl`，以及项目成员和分享令牌。第二种分享方式（可下载成品或可继续编辑的工程）和 MyGo 桌面端还没开始。
+- **第四阶段**：已完成选定版本的试玩链接、公开链接（cloudflared 或 ngrok）、`shareUrl`、项目成员和分享令牌，以及发布给玩家（可撤回、可更新版本、可选金手指）。第二种分享方式（可下载成品或可继续编辑的工程）和 MyGo 桌面端还没开始。
 
 | 阶段 | 交付 | 验收场景 |
 | --- | --- | --- |

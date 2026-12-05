@@ -453,7 +453,15 @@ export interface ProjectTemplate {
 }
 export const templatesKey = ['templates'] as const
 export const listTemplates = () => request<ProjectTemplate[]>('/v1/templates')
-export const playUrl = (id: string, versionId: string) => `/play/${encodeURIComponent(id)}/${versionId}/`
+// Builds open only for members; a share-link visitor passes the link's token, which the core keeps in a cookie for the game's files.
+export const playUrl = (id: string, versionId: string) => withShare(`/play/${encodeURIComponent(id)}/${versionId}/`)
+export interface Publication { token: string; versionId: string; cheats: boolean; createdAt: string; updatedAt: string }
+export const publicationsKey = (id: string) => ['projects', id, 'publications'] as const
+export const listPublications = (id: string) => request<Publication[]>(project(id) + '/publications')
+export const createPublication = (id: string, body: { versionId: string; cheats: boolean }) => request<Publication>(project(id) + '/publications', sendJSON('POST', body))
+export const updatePublication = (id: string, token: string, body: { versionId: string; cheats: boolean }) =>
+  request<Publication>(project(id) + '/publications/' + token, sendJSON('PUT', body))
+export const removePublication = (id: string, token: string) => request<null>(project(id) + '/publications/' + token, { method: 'DELETE' })
 export const eventsUrl = (id: string) =>
   withShare(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${project(id)}/events`)
 

@@ -53,12 +53,17 @@ var (
 	missingMember  = api.Problem{Status: http.StatusNotFound, Message: "这个人不是项目成员。"}
 )
 
-// shareToken is how a visitor shows their link: a header on requests, a query parameter on WebSockets.
+// shareToken is how a visitor shows their link: a header on requests, a query parameter on WebSockets
+// and on the first page of a build, and the cookie that page leaves for the build's other files.
 func shareToken(c *gin.Context) string {
 	if token := c.GetHeader("X-Share-Token"); token != "" {
 		return token
 	}
-	return c.Query("share")
+	if token := c.Query("share"); token != "" {
+		return token
+	}
+	token, _ := c.Cookie(shareCookie)
+	return token
 }
 
 // role finds what the current visitor may do in the project. Instance admins administer every project.

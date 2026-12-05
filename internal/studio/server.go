@@ -28,7 +28,7 @@ func Run(ctx context.Context, databaseURL string) error {
 	if err != nil {
 		return err
 	}
-	if err := db.AutoMigrate(&projects.Project{}, &projects.Conversation{}, &settings.Setting{}, &auth.Author{}, &auth.Identity{}, &auth.Session{}, &plugin.PluginData{}, &collab.Message{}, &collab.Task{}, &collab.Terminal{}, &skills.Skill{}, &projects.Member{}, &projects.ShareLink{}, &projects.Org{}, &projects.OrgMember{}); err != nil {
+	if err := db.AutoMigrate(&projects.Project{}, &projects.Conversation{}, &settings.Setting{}, &auth.Author{}, &auth.Identity{}, &auth.Session{}, &plugin.PluginData{}, &collab.Message{}, &collab.Task{}, &collab.Terminal{}, &skills.Skill{}, &projects.Member{}, &projects.ShareLink{}, &projects.Publication{}, &projects.Org{}, &projects.OrgMember{}); err != nil {
 		return err
 	}
 	if err := projects.AdoptExisting(db); err != nil {
@@ -108,7 +108,7 @@ func Run(ctx context.Context, databaseURL string) error {
 	if err = rooms.Recover(); err != nil {
 		return err
 	}
-	project := projects.RegisterRoutes(v1.Group("/projects", identity.Optional), session.Group("/templates"), v1.Group("/shares", identity.Optional), session.Group("/orgs"), db, repos, rooms.ProjectUpdated)
+	project := projects.RegisterRoutes(v1.Group("/projects", identity.Optional), session.Group("/templates"), v1.Group("/shares", identity.Optional), session.Group("/orgs"), router.Group("/play", identity.Optional), router.Group("/p"), db, repos, rooms.ProjectUpdated)
 	rooms.Register(router, session, project)
 	skills.Register(project, db)
 	if err = repos.Register(router); err != nil {

@@ -29,7 +29,7 @@ var (
 	templateNotFound = api.Problem{Status: http.StatusNotFound, Message: "没有这个模板。"}
 )
 
-func RegisterRoutes(routes, templates, shares, orgs *gin.RouterGroup, db *gorm.DB, repos *repo.Store, updated func(Detail)) *gin.RouterGroup {
+func RegisterRoutes(routes, templates, shares, orgs, play, published *gin.RouterGroup, db *gorm.DB, repos *repo.Store, updated func(Detail)) *gin.RouterGroup {
 	h := handler{db: db, repos: repos, updated: updated}
 	routes.GET("", h.list)
 	templates.GET("", func(c *gin.Context) { api.Success(c, http.StatusOK, repos.Templates) })
@@ -51,6 +51,12 @@ func RegisterRoutes(routes, templates, shares, orgs *gin.RouterGroup, db *gorm.D
 	project.POST("/shares", h.createLink)
 	project.DELETE("/shares/:token", h.removeLink)
 	shares.POST("/:token", h.openLink)
+	project.GET("/publications", h.listPublications)
+	project.POST("/publications", h.createPublication)
+	project.PUT("/publications/:token", h.updatePublication)
+	project.DELETE("/publications/:token", h.removePublication)
+	play.GET("/:id/:version/*file", h.load, h.play)
+	published.GET("/:token/*file", h.published)
 	project.PUT("/org", h.setProjectOrg)
 	h.registerOrgs(orgs)
 	return project
