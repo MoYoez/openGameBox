@@ -9,6 +9,7 @@ import { getProject } from './projects'
 import { Picker } from './Picker'
 import type { ProjectRole, ShareLink } from './api'
 import { Choice } from './controls'
+import { TunnelPrompt, loopback } from './TunnelPrompt'
 
 export const roleLabel: Record<ProjectRole, string> = { viewer: '只读', editor: '编辑', admin: '管理员' }
 const linkLabel: Record<ShareLink['role'], { title: string; detail: string }> = {
@@ -44,6 +45,7 @@ export function ShareDialog({ dialog, projectId, base }: { dialog: RefObject<HTM
     </div>
     <div className="share-body">
       {access.isPending ? <p className="faint">正在读取…</p> : access.isError ? <p className="error">{access.error.message}</p> : <>
+        {loopback(base) && <TunnelPrompt />}
         {admin && <section>
           <h3>分享链接</h3>
           {(['viewer', 'editor'] as const).map(role => {

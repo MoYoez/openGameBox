@@ -859,7 +859,7 @@ opengamebox-harness --core http://127.0.0.1:8080 --id local-dev
 | --- | --- | --- |
 | `GET /v1/setup` | 无 | 返回 `{"completed","hasAdmin","settings"}`。`settings` 为 `{"plugins":{"auth-github":{"enabled","config":{…}}},"harnesses":[{"id","name","agents":[{"id","name","preset","command","sandbox","permission","modes":{"plan","execute"}}]}],"tunnel":…}`，取自当前实例设置。`tunnel` 为 `{"provider":"quick"}`、`{"provider":"cloudflared"|"ngrok","command","publicUrl"}` 或 `null`；全新实例默认 `{"provider":"quick"}`。 |
 | `POST /v1/setup/admin` | 无，仅 `hasAdmin=false` 时可用，否则 409 | 请求体 `{"name","username","password"}`。通过 `auth-local` 建本地账号，作者名用 `name`，标记为管理员，签发会话 Cookie，返回 201 和作者。 |
-| `PUT /v1/setup` | 管理员会话 | 请求体即 `settings`。写回实例设置的 YAML：`plugins` 里 `enabled=false` 的插件名加 `~` 前缀保留配置；`auth-local` 始终启用。Harness 登记立即生效（`GET /v1/harnesses` 马上反映），插件和隧道在主核心重启后生效。返回 200 和最新状态。 |
+| `PUT /v1/setup` | 管理员会话 | 请求体即 `settings`。写回实例设置的 YAML：`plugins` 里 `enabled=false` 的插件名加 `~` 前缀保留配置；`auth-local` 始终启用。Harness 登记立即生效（`GET /v1/harnesses` 马上反映），插件在主核心重启后生效；隧道设置有变化时立即停掉原隧道并启动新的，启动失败时设置不保存、原来的隧道继续运行，返回 502 `公开链接没能启动，设置没有保存：<原因>`，找不到程序时原因为 `这台机器上找不到 <程序>，先安装它并加入 PATH`。隧道运行中自行退出仍会让主核心退出。返回 200 和最新状态。 |
 | `POST /v1/setup/complete` | 管理员会话 | 设置 `completed=true`，返回 200 和最新状态。 |
 
 - `Author` 增加 `Admin bool`。第一个通过向导创建的作者是管理员，`GET /v1/auth/me` 和 `/v1/authors` 都带上 `admin` 字段。
@@ -1126,6 +1126,7 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 
 | 日期 | 变更 | 涉及章节 |
 | --- | --- | --- |
+| 2026-12-06 | 隧道设置保存后立即生效，启动失败返回 502；分享和发布对话框在本机地址上提示开启公开链接（临时链接、ngrok、自有穿透地址） | 14.5 |
 | 2026-12-06 | 项目增加 `workDir` 和 `server`，`PATCH /v1/projects/{id}` 可单独修改；`task.assign`、`terminal.start` 增加 `workDir`、`server`；桌面端启动器可选 Harness 工作目录 | 4.2、7.2、11.5 |
 | 2026-12-06 | `branch` 系统消息改在任务留下第一个提交时写入，只聊天的 Agent 模式回合不再记新分支；试玩区在 Agent 改动文件后才显示「制作中」 | 15 |
 | 2026-12-06 | `hello` 和 `GET /v1/harnesses` 增加 `installed`，列出 Harness 所在机器上已安装并登录的 Agent 预设 | 14.4 |

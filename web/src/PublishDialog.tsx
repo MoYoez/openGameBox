@@ -6,6 +6,7 @@ import { Copy, Rocket, RefreshCw, Trash2 } from 'lucide-react'
 import { createPublication, listPublications, publicationsKey, removePublication, updatePublication } from './api'
 import type { Publication } from './api'
 import { Switch } from './controls'
+import { TunnelPrompt, loopback } from './TunnelPrompt'
 
 const short = (id: string) => id.slice(0, 7)
 
@@ -37,6 +38,7 @@ export function PublishDialog({ dialog, projectId, versionId, playable, admin, b
     </div>
     <div className="share-body">
       <p className="faint share-note">玩家打开发布链接就能玩，不需要账号，也看不到项目。撤回后链接立即失效。</p>
+      {loopback(base) && <TunnelPrompt />}
       {admin && <section>
         <h3>发布当前版本 {short(versionId)}</h3>
         <div className="share-link">

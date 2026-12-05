@@ -72,7 +72,7 @@ OPENGAMEBOX_DATABASE_URL=postgres://USER:PASSWORD@HOST:5432/DATABASE
 
 插件键名前的 `~` 表示停用。启用 GitHub OAuth 时，在 `auth-github.config` 配置 `clientId`、`clientSecret`，回调路径为 `/v1/plugins/auth-github/callback`。OIDC 插件另需 `issuer`，并在 `allowedHosts` 列出发现文档、令牌和 JWKS 端点的主机，回调路径为 `/v1/plugins/auth-oidc/callback`。反向代理使用的公开回调地址可以直接填写在插件的 `config.redirectUri`。
 
-新实例默认使用 Cloudflare Quick Tunnel。Studio 容器内置 `cloudflared`，主机开发时需将它加入 PATH，或在初始配置中移除 `tunnel` 以仅本地运行。向导可以关闭公开链接，也可以使用自有隧道。Cloudflare 需要 Tunnel Token 和对外域名，ngrok 需要 Authtoken，域名可留空，由主核心从本机 ngrok 管理接口读取分配的地址。选择 ngrok 时，部署环境需提供其可执行文件。高级设置支持自定义启动命令。隧道和登录插件设置在主核心重启后生效。
+新实例默认使用 Cloudflare Quick Tunnel。Studio 容器内置 `cloudflared`，主机开发时需将它加入 PATH，或在初始配置中移除 `tunnel` 以仅本地运行。向导可以关闭公开链接，也可以使用自有隧道。Cloudflare 需要 Tunnel Token 和对外域名，ngrok 需要 Authtoken，域名可留空，由主核心从本机 ngrok 管理接口读取分配的地址。选择 ngrok 时，部署环境需提供其可执行文件。高级设置支持自定义启动命令。登录插件设置在主核心重启后生效，隧道设置保存后立即生效：主核心停掉原来的隧道再启动新的，启动失败时返回原因（如这台机器没装 `cloudflared`）。创作室在本机地址上运行时，分享和发布对话框会提示换成公开链接，可选临时链接、ngrok 或自有内网穿透（如 SakuraFRP、frp）的对外地址。
 
 ## 连接 DeepSeek Harness
 

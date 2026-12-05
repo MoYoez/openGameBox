@@ -2,8 +2,6 @@ package studio
 
 import (
 	"context"
-	"net/url"
-	"sync/atomic"
 
 	"github.com/MoYoez/openGameBox/internal/api"
 	"github.com/MoYoez/openGameBox/internal/auth"
@@ -84,21 +82,8 @@ func Run(ctx context.Context, opts Options) error {
 		}
 	}
 	identity := &auth.Service{DB: db, DataDir: repos.Dir, Entries: []auth.Entry{}}
-	var publicURL atomic.Pointer[url.URL]
-	if cfg.Tunnel != nil {
-		fixed := cfg.Tunnel.PublicURL
-		if cfg.Tunnel.Domain != "" {
-			fixed = "https://" + cfg.Tunnel.Domain
-		}
-		if fixed != "" {
-			address, err := url.Parse(fixed)
-			if err != nil {
-				return err
-			}
-			publicURL.Store(address)
-		}
-		router.Use(publicMachineRoutes(&publicURL, identity))
-	}
+	public := newTunnel()
+	router.Use(publicMachineRoutes(&public.public, identity))
 	plugins, err := plugin.Load(ctx, cfg, identity, v1)
 	if err != nil {
 		return err
@@ -107,11 +92,11 @@ func Run(ctx context.Context, opts Options) error {
 	identity.Register(v1)
 	session := v1.Group("", identity.Require)
 	session.GET("/tunnel", func(c *gin.Context) {
-		if cfg.Tunnel == nil {
+		if !public.configured() {
 			api.Abort(c, tunnelMissing)
 			return
 		}
-		address := publicURL.Load()
+		address := public.public.Load()
 		if address == nil {
 			api.Abort(c, tunnelStarting)
 			return
@@ -119,7 +104,7 @@ func Run(ctx context.Context, opts Options) error {
 		api.Success(c, 200, gin.H{"publicUrl": address.String()})
 	})
 	rooms := collab.New(db, repos, cfg.Harnesses, cfg.CompactAfter)
-	if err = registerSetup(v1, identity, plugins, rooms, cfg); err != nil {
+	if err = registerSetup(v1, identity, plugins, rooms, public, cfg); err != nil {
 		return err
 	}
 	if err = rooms.Recover(); err != nil {
@@ -134,5 +119,5 @@ func Run(ctx context.Context, opts Options) error {
 	if err := web.RegisterRoutes(router); err != nil {
 		return err
 	}
-	return serve(ctx, cfg, router, &publicURL, opts.Listening)
+	return serve(ctx, cfg, router, public, opts.Listening)
 }

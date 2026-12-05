@@ -3,6 +3,7 @@ package studio
 import (
 	"errors"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync"
 
@@ -30,12 +31,13 @@ type setup struct {
 	auth    *auth.Service
 	plugins *plugin.Host
 	rooms   *collab.Service
+	tunnel  *tunnel
 	mu      sync.Mutex
 	cfg     settings.Config
 }
 
-func registerSetup(v1 *gin.RouterGroup, identity *auth.Service, plugins *plugin.Host, rooms *collab.Service, cfg settings.Config) error {
-	s := &setup{auth: identity, plugins: plugins, rooms: rooms, cfg: cfg}
+func registerSetup(v1 *gin.RouterGroup, identity *auth.Service, plugins *plugin.Host, rooms *collab.Service, public *tunnel, cfg settings.Config) error {
+	s := &setup{auth: identity, plugins: plugins, rooms: rooms, tunnel: public, cfg: cfg}
 	err := identity.DB.Transaction(func(tx *gorm.DB) error {
 		state := settings.Setting{Name: setupKey, YAML: setupPending}
 		insert := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&state)
@@ -165,7 +167,23 @@ func (s *setup) save(c *gin.Context) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cfg, err := settings.SaveChoices(s.auth.DB.WithContext(c.Request.Context()), s.cfg, input)
+	previous := s.cfg.Tunnel
+	var cfg settings.Config
+	// A changed public link takes effect at once. One that does not start leaves the settings as they
+	// were, and the previous link running.
+	err := s.auth.DB.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		var err error
+		if cfg, err = settings.SaveChoices(tx, s.cfg, input); err != nil {
+			return err
+		}
+		if reflect.DeepEqual(previous, cfg.Tunnel) {
+			return nil
+		}
+		if err = s.tunnel.apply(cfg.Tunnel); err != nil {
+			return errors.Join(api.Problem{Status: http.StatusBadGateway, Message: "公开链接没能启动，设置没有保存：" + err.Error()}, s.tunnel.apply(previous))
+		}
+		return nil
+	})
 	if err != nil {
 		api.Abort(c, err)
 		return

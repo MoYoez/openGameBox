@@ -20,7 +20,7 @@ import { AttachmentChip } from './Attachment'
 import { ChangesDialog } from './Changes'
 import { Composer } from './Composer'
 import { defaultThinkingWords } from './GameIdea'
-import { listSkills, permissionLabel, permissionModes, setupKey, skillsKey } from './api'
+import { getSetup, listSkills, permissionLabel, permissionModes, setupKey, skillsKey } from './api'
 import type { PermissionMode, SetupState } from './api'
 import { activate, defaultLayout } from './layout'
 import type { AtomId, Column } from './layout'
@@ -184,6 +184,8 @@ const toolVerb: Record<string, string> = { read: '阅读', edit: '修改', delet
 // Tool kinds that change the project. An Agent-mode turn may only talk, so it counts as making the game once it changes a file.
 // A game on a server runs its terminals there, where the Harness offers the sandbox shells.
 const serverShells = [{ id: 'bash', name: 'Bash' }, { id: 'sh', name: 'sh' }]
+// tunnelPoll is how often the page asks for the address of a tunnel that is still starting, in ms.
+const tunnelPoll = 2000
 const changeKinds = new Set(['edit', 'delete', 'move'])
 const making = (task: Task) => task.kind !== 'build' || task.toolCalls.some(call => changeKinds.has(call.kind ?? ''))
 
@@ -380,9 +382,11 @@ function ProjectStudio({ game }: { game: Project }) {
   const tasks = useQuery({ queryKey: tasksKey(id), queryFn: () => listTasks(id) })
   const harnesses = useQuery({ queryKey: harnessesKey, queryFn: listHarnesses })
   const [mode, setMode] = useState<ChatMode>(() => (localStorage.getItem(modeKey) as ChatMode | null) ?? 'agent')
-  const tunnel = useQuery({ queryKey: ['tunnel'], queryFn: getTunnel })
+  // A tunnel that is still starting answers with an error; ask again until its address is known.
+  const tunnel = useQuery({ queryKey: ['tunnel'], queryFn: getTunnel, refetchInterval: query => query.state.error ? tunnelPoll : false })
+  const setupState = useQuery({ queryKey: setupKey, queryFn: getSetup })
   // A public tunnel lets anyone open a shared version; without one the link works for people on the same network.
-  const shareBase = tunnel.data?.publicUrl ?? (client.getQueryData<SetupState>(setupKey)?.settings.shareUrl || location.origin)
+  const shareBase = tunnel.data?.publicUrl ?? (setupState.data?.settings.shareUrl || location.origin)
   const shareWarning = tunnel.data ? undefined : shareHint(shareBase)
   const customSkills = useQuery({ queryKey: skillsKey(id), queryFn: () => listSkills(id) })
   const skillDialog = useRef<HTMLDialogElement>(null)

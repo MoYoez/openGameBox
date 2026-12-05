@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -75,7 +76,9 @@ func startTunnel(ctx context.Context, cfg *settings.TunnelConfig, port int, publ
 	} else {
 		cmd.Stderr = os.Stderr
 	}
-	if err := cmd.Start(); err != nil {
+	if err := cmd.Start(); errors.Is(err, exec.ErrNotFound) {
+		return nil, fmt.Errorf("这台机器上找不到 %s，先安装它并加入 PATH", args[0])
+	} else if err != nil {
 		return nil, fmt.Errorf("start %s tunnel: %w", cfg.Provider, err)
 	}
 	done := make(chan error, 1)
@@ -150,8 +153,102 @@ func discoverNgrok(ctx context.Context, publicURL *atomic.Pointer[url.URL]) erro
 	}
 }
 
-// The HTTP listener and the optional tunnel have the same lifetime.
-func serve(ctx context.Context, cfg settings.Config, handler http.Handler, publicURL *atomic.Pointer[url.URL], listening func(addr string)) error {
+// tunnel runs the instance's public link. Saving another tunnel setting replaces the running one
+// at once. A tunnel that ends on its own ends the studio, as at startup.
+type tunnel struct {
+	public atomic.Pointer[url.URL]
+	// ctx and port are the listener's, set before the first apply.
+	ctx  context.Context
+	port int
+	// failed carries the end of a tunnel nobody stopped.
+	failed chan error
+
+	mu  sync.Mutex
+	cfg *settings.TunnelConfig
+	// stop ends the running tunnel; finished closes once it has ended.
+	stop     context.CancelFunc
+	finished chan struct{}
+}
+
+func newTunnel() *tunnel { return &tunnel{failed: make(chan error, 1)} }
+
+// configured reports whether the instance has a public link.
+func (t *tunnel) configured() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.cfg != nil
+}
+
+// apply stops the running tunnel and starts cfg, or none when cfg is nil.
+func (t *tunnel) apply(cfg *settings.TunnelConfig) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.end()
+	t.cfg = cfg
+	t.public.Store(nil)
+	if cfg == nil {
+		return nil
+	}
+	fixed := cfg.PublicURL
+	if cfg.Domain != "" {
+		fixed = "https://" + cfg.Domain
+	}
+	if fixed != "" {
+		address, err := url.Parse(fixed)
+		if err != nil {
+			return err
+		}
+		t.public.Store(address)
+	}
+	ctx, stop := context.WithCancel(t.ctx)
+	done, err := startTunnel(ctx, cfg, t.port, &t.public)
+	if err != nil {
+		stop()
+		t.cfg = nil
+		return err
+	}
+	finished := make(chan struct{})
+	t.stop, t.finished = stop, finished
+	if cfg.Provider == "ngrok" && t.public.Load() == nil {
+		go func() {
+			if err := discoverNgrok(ctx, &t.public); err != nil && ctx.Err() == nil {
+				t.fail(err)
+			}
+		}()
+	}
+	go func() {
+		defer close(finished)
+		err := <-done
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil {
+			err = errors.New("tunnel exited")
+		}
+		t.fail(fmt.Errorf("tunnel exited: %w", err))
+	}()
+	return nil
+}
+
+// end stops the running tunnel and waits for it; the caller holds mu.
+func (t *tunnel) end() {
+	if t.stop == nil {
+		return
+	}
+	t.stop()
+	<-t.finished
+	t.stop, t.finished = nil, nil
+}
+
+func (t *tunnel) fail(err error) {
+	select {
+	case t.failed <- err:
+	default:
+	}
+}
+
+// The HTTP listener and the tunnel have the same lifetime.
+func serve(ctx context.Context, cfg settings.Config, handler http.Handler, t *tunnel, listening func(addr string)) error {
 	listener, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		return err
@@ -159,22 +256,9 @@ func serve(ctx context.Context, cfg settings.Config, handler http.Handler, publi
 	defer listener.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var tunnelDone <-chan error
-	var discoveryFailed <-chan error
-	if t := cfg.Tunnel; t != nil {
-		tunnelDone, err = startTunnel(ctx, t, listener.Addr().(*net.TCPAddr).Port, publicURL)
-		if err != nil {
-			return err
-		}
-		if t.Provider == "ngrok" && publicURL.Load() == nil {
-			failed := make(chan error, 1)
-			discoveryFailed = failed
-			go func() {
-				if err := discoverNgrok(ctx, publicURL); err != nil && ctx.Err() == nil {
-					failed <- err
-				}
-			}()
-		}
+	t.ctx, t.port = ctx, listener.Addr().(*net.TCPAddr).Port
+	if err = t.apply(cfg.Tunnel); err != nil {
+		return err
 	}
 	server := &http.Server{Handler: handler}
 	httpDone := make(chan error, 1)
@@ -182,22 +266,13 @@ func serve(ctx context.Context, cfg settings.Config, handler http.Handler, publi
 	listening(listener.Addr().String())
 	select {
 	case <-ctx.Done():
-	case err = <-tunnelDone:
-		tunnelDone = nil
-		if ctx.Err() != nil {
-			err = nil
-		} else if err == nil {
-			err = errors.New("tunnel exited")
-		} else {
-			err = fmt.Errorf("tunnel exited: %w", err)
-		}
+	case err = <-t.failed:
 	case err = <-httpDone:
-	case err = <-discoveryFailed:
 	}
 	cancel()
 	closeErr := server.Close()
-	if tunnelDone != nil {
-		<-tunnelDone
-	}
+	t.mu.Lock()
+	t.end()
+	t.mu.Unlock()
 	return errors.Join(err, closeErr)
 }

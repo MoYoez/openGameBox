@@ -106,7 +106,7 @@ export function SetupWizard({ state }: { state: SetupState }) {
           <dt>Agent</dt><dd>{settings.harnesses.flatMap(item => item.agents.map(agent => `${agent.name}（${item.name}，${agent.sandbox === 'isolated' ? 'gVisor' : '本机'}）`)).join('、') || '暂未添加'}</dd>
           <dt>公开链接</dt><dd>{!settings.tunnel ? '不公开' : settings.tunnel.provider === 'quick' ? '匿名临时链接（trycloudflare.com）' : `${settings.tunnel.provider}，${settings.tunnel.domain || '随机地址'}`}</dd>
         </dl>
-        <p className="faint">登录方式和隧道在主核心重启后生效，Harness 登记立即生效。</p>
+        <p className="faint">登录方式在主核心重启后生效，隧道和 Harness 登记保存后立即生效。</p>
       </>}
       {failure && <p className="error" role="alert">{failure.message}</p>}
       <div className="login-actions">
