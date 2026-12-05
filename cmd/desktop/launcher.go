@@ -5,31 +5,42 @@ import (
 	"errors"
 	"net/url"
 	"os"
+	"path/filepath"
 
 	"github.com/egoist/mygo/ui"
 )
 
 // choice is where the studio runs, as the launcher last started it.
 type choice struct {
-	// Remote is false to run the studio and its Harness on this computer, on Port.
-	Remote bool   `json:"remote"`
-	Port   int    `json:"port"`
-	Server string `json:"server"`
+	// Remote is false to run the studio and its Harness on this computer, on Port, with the Harness
+	// working in Workspace.
+	Remote    bool   `json:"remote"`
+	Port      int    `json:"port"`
+	Workspace string `json:"workspace"`
+	Server    string `json:"server"`
 }
 
-// firstChoice is the launcher's choice before the user has made one.
-var firstChoice = choice{Port: 47780}
+// firstChoice is the launcher's choice before the user has made one. The Harness works where a
+// Harness started from the command line would.
+func firstChoice() (choice, error) {
+	cache, err := os.UserCacheDir()
+	return choice{Port: 47780, Workspace: filepath.Join(cache, "openGameBox", "harness", harnessID)}, err
+}
 
-// loadChoice reads the choice the launcher saved, and whether there is one.
+// loadChoice reads the choice the launcher saved, and whether there is one. A choice saved before
+// the launcher asked for the workspace keeps the first one.
 func loadChoice(path string) (choice, bool, error) {
+	ch, err := firstChoice()
+	if err != nil {
+		return ch, false, err
+	}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return firstChoice, false, nil
+		return ch, false, nil
 	}
 	if err != nil {
-		return choice{}, false, err
+		return ch, false, err
 	}
-	var ch choice
 	err = json.Unmarshal(b, &ch)
 	return ch, true, err
 }
@@ -46,14 +57,17 @@ func saveChoice(path string, ch choice) error {
 // the user picks, or on a server where it is deployed. It shows at the first start, when the
 // user asks to change the choice, and when the saved choice fails to start.
 type launcher struct {
-	logo     *ui.Bitmap
-	where    int // 0 this computer, 1 a server
-	port     float64
-	server   string
-	starting bool
-	err      string
+	logo      *ui.Bitmap
+	where     int // 0 this computer, 1 a server
+	port      float64
+	workspace string
+	server    string
+	starting  bool
+	err       string
 	// start runs the choice; a local start reports its end through failed or by closing the launcher.
 	start func(choice)
+	// browse lets the user pick another workspace folder.
+	browse func()
 }
 
 const (
@@ -81,7 +95,18 @@ func (l *launcher) view(c *ui.Context) {
 			if l.where == onComputer {
 				ui.Field(c, "端口", func() {
 					ui.NumberInput(c, &l.port, 1024, 65535, 1).Width(160).Disabled(l.starting)
-				}).Description("创作室和本机 Harness 在这台电脑上运行，只监听 127.0.0.1。数据保存在用户数据目录。").Error(l.err)
+				}).Description("创作室和本机 Harness 在这台电脑上运行，只监听 127.0.0.1。")
+				ui.Field(c, "工作目录", func() {
+					ui.Row(c).FillWidth().Gap(8).Children(func() {
+						ui.TextInput(c, &l.workspace).Grow(1).Disabled(l.starting)
+						if ui.Button(c, "选择…").Disabled(l.starting).Clicked() {
+							l.browse()
+						}
+					})
+				}).Description("Agent 在这里检出项目、改代码和构建。项目可以在设置里另选目录。")
+				if l.err != "" {
+					ui.Text(c, l.err).TextColor(t.Danger)
+				}
 			} else {
 				ui.Field(c, "服务器地址", func() {
 					ui.TextInput(c, &l.server).Placeholder("https://studio.example.com").Disabled(l.starting)
@@ -107,13 +132,17 @@ func (l *launcher) view(c *ui.Context) {
 
 // submit starts the choice shown, once the server address is one the window can load.
 func (l *launcher) submit() {
-	ch := choice{Remote: l.where == onServer, Port: int(l.port), Server: l.server}
+	ch := choice{Remote: l.where == onServer, Port: int(l.port), Workspace: l.workspace, Server: l.server}
 	if ch.Remote {
 		u, err := url.Parse(ch.Server)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			l.err = "请填写以 http:// 或 https:// 开头的创作室地址。"
 			return
 		}
+	}
+	if !ch.Remote && !filepath.IsAbs(ch.Workspace) {
+		l.err = "请填写工作目录的完整路径。"
+		return
 	}
 	l.err, l.starting = "", !ch.Remote
 	l.start(ch)

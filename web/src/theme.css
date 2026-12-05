@@ -1244,3 +1244,6 @@ a.icon-action { color: var(--muted); text-decoration: none; }
 .author-admin { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; }
 .author-error { width: 100%; font-size: 12px; }
 .share-note { font-size: 12px; margin-bottom: 6px; }
+.work-dir { display: flex; gap: 8px; }
+.work-dir input { flex: 1; min-width: 0; height: 34px; padding: 0 10px; border: 0; border-radius: var(--shape-s); outline: 0; background: var(--container); color: var(--ink); font-size: 12.5px; }
+.work-dir input:focus { background: var(--surface); box-shadow: 0 0 0 2px var(--accent); }

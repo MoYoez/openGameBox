@@ -15,7 +15,7 @@ import { buildGraph } from './graph'
 import type { Row } from './graph'
 import { PickLayer, TargetBox, TargetSummary, targetBox, targetDetail, targetLabel } from './pick'
 import type { PickResult, Picked } from './pick'
-import { ChevronRight, Pencil, X, LoaderCircle, RotateCcwSquare, ShieldCheck, Cherry, Crosshair, FoldVertical, GitCommitHorizontal, Wrench, Gamepad2, GitBranch, GitMerge, GitPullRequestArrow, LayoutDashboard, ListTodo, Maximize, RotateCw, ScrollText, SquareTerminal, Undo2, Bot, Copy, FileDiff, ExternalLink, Share2, Rocket } from 'lucide-react'
+import { ChevronRight, Pencil, X, LoaderCircle, RotateCcwSquare, ShieldCheck, Cherry, Crosshair, FoldVertical, GitCommitHorizontal, Wrench, Gamepad2, GitBranch, GitMerge, GitPullRequestArrow, LayoutDashboard, ListTodo, Maximize, RotateCw, ScrollText, SquareTerminal, Undo2, Bot, Copy, FileDiff, ExternalLink, Share2, Rocket, Settings2 } from 'lucide-react'
 import { AttachmentChip } from './Attachment'
 import { ChangesDialog } from './Changes'
 import { Composer } from './Composer'
@@ -50,7 +50,8 @@ import { PlanReview } from './PlanReview'
 import { FileView, Sidebar } from './Sidebar'
 import { TerminalPane } from './terminal'
 import { PublishDialog } from './PublishDialog'
-import { getProject, projectsKey, renameProject } from './projects'
+import { getProject, projectsKey, updateProject } from './projects'
+import { GameSettings } from './GameSettings'
 import type { Project } from './projects'
 
 const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
@@ -422,6 +423,7 @@ function ProjectStudio({ game }: { game: Project }) {
   const viewport = gameConfig.data?.viewport ?? null
   const viewer = access.data?.role === 'viewer'
   const shareDialog = useRef<HTMLDialogElement>(null)
+  const settingsDialog = useRef<HTMLDialogElement>(null)
   const publishDialog = useRef<HTMLDialogElement>(null)
   // Live collaboration: who is here, what they look at, where they point.
   const live = useLive(id)
@@ -660,7 +662,7 @@ function ProjectStudio({ game }: { game: Project }) {
     },
   })
   const renameGame = useMutation({
-    mutationFn: (name: string) => renameProject(id, name),
+    mutationFn: (name: string) => updateProject(id, { name }),
     onSuccess: project => {
       client.setQueryData(['projects', id], project)
       client.invalidateQueries({ queryKey: projectsKey, exact: true })
@@ -1158,6 +1160,7 @@ function ProjectStudio({ game }: { game: Project }) {
 
   return <LiveContext.Provider value={live}><ReadOnlyContext.Provider value={viewer}><section className="project-view" data-viewer={viewer || undefined}>
     <ShareDialog dialog={shareDialog} projectId={id} base={shareBase} />
+    <GameSettings key={game.workDir} dialog={settingsDialog} game={game} readOnly={viewer} />
     <PublishDialog dialog={publishDialog} projectId={id} versionId={headId} playable={current.playable} admin={access.data?.role === 'admin'} base={shareBase} />
     {live && <LiveCursors live={live} frame={frame} overlay={overlay} />}
     <header className="project-head">
@@ -1174,6 +1177,9 @@ function ProjectStudio({ game }: { game: Project }) {
         {renameGame.isPending ? '正在保存…' : renameGame.isError ? `改名失败：${renameGame.error.message}`
           : connection === 'open' ? <>已保存<Time at={savedAt} /></> : connection === 'connecting' ? '正在连接…' : <>连接已断开，正在重连，上次保存于<Time at={savedAt} /></>}
       </span>
+      <button type="button" className="icon-action share-button" aria-label="游戏设置" data-tip="游戏设置" onClick={() => settingsDialog.current!.showModal()}>
+        <md-ripple aria-hidden="true" /><Settings2 size={18} />
+      </button>
       <button type="button" className="icon-action share-button" aria-label="分享" data-tip={viewer ? '成员' : '分享与成员'} onClick={() => shareDialog.current!.showModal()}>
         <md-ripple aria-hidden="true" /><Share2 size={18} />
       </button>

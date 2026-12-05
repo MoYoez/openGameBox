@@ -35,4 +35,6 @@ type Project struct {
 	OrgID *uint64 `json:"orgId" gorm:"index"`
 	// The author's starting material. Agents receive it with Description in each conversation's first round.
 	Attachments []wire.Attachment `json:"attachments" gorm:"serializer:json;not null;default:'[]'"`
+	// WorkDir is the folder on the Harness's machine where Agents work on the project; empty uses the Harness's own.
+	WorkDir string `json:"workDir" gorm:"not null;default:''"`
 }

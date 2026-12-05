@@ -241,6 +241,8 @@ type PermissionOption struct {
 
 `PATCH /v1/projects/{id}`：改游戏名，请求体为 `{"name":"雾岭信使"}`，去掉首尾空白后为空返回 400 `游戏名称不能为空。`，成功返回 200 和项目，并推送 `project.updated`。前端在页头点游戏名即可修改，页头的「已保存 · 时间」取项目、消息、任务、提交里最新的时间。创建项目时在同一个请求里建仓库并提交初始版本，任一步失败返回 500，已写入的数据库记录随事务回滚。
 
+项目增加 `workDir`（字符串，默认空）：Harness 所在机器上这个项目的工作目录。`PATCH /v1/projects/{id}` 的请求体可以带 `name`、`workDir` 中的任意几项，只改带上的字段；两项都没有时返回 400 `请求里没有要修改的内容。`。`workDir` 去掉首尾空白后保存，空串表示用 Harness 自己的工作目录。主核心把它放进 `task.assign` 和 `terminal.start` 的 `workDir`（空时省略）。Harness 在该目录下放这个项目的 `repos/<项目>.git`、`tasks/<任务>`、`terminals/<终端>`，目录不存在时创建；不是这台机器上的绝对路径时任务失败，错误写明原因。`sandbox: remote` 的 Agent 仍用远程配置里的 `workDir`。前端在页头的「游戏设置」里修改。
+
 ### 4.3 Harness
 
 `GET /v1/harnesses` 返回 `[{"id","name","online","agents":[{"id","name","skills":[{"id","name","description"}]}]}]`，`skills` 见第 11.3 节。`agents` 来自 Harness 连接时的 `hello`，离线的 Harness 返回空数组。PLAN 中的 `/projects/{id}/harnesses` 改为这个全局接口，因为可用的 Harness 与项目无关。
@@ -1122,6 +1124,7 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 
 | 日期 | 变更 | 涉及章节 |
 | --- | --- | --- |
+| 2026-12-06 | 项目增加 `workDir`，`PATCH /v1/projects/{id}` 可单独修改；`task.assign`、`terminal.start` 增加 `workDir`；桌面端启动器可选 Harness 工作目录 | 4.2、7.2、11.5 |
 | 2026-12-06 | `branch` 系统消息改在任务留下第一个提交时写入，只聊天的 Agent 模式回合不再记新分支；试玩区在 Agent 改动文件后才显示「制作中」 | 15 |
 | 2026-12-06 | `hello` 和 `GET /v1/harnesses` 增加 `installed`，列出 Harness 所在机器上已安装并登录的 Agent 预设 | 14.4 |
 | 2026-12-06 | 会话 Cookie 加 `Max-Age` 400 天，浏览器和桌面端重启后不再要求重新登录 | 4 |

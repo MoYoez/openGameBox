@@ -76,7 +76,7 @@ func main() {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &desktop{ctx: ctx, data: data, res: res}
-	d.view = &launcher{logo: logo, port: float64(last.Port), server: last.Server}
+	d.view = &launcher{logo: logo, port: float64(last.Port), workspace: last.Workspace, server: last.Server}
 	if last.Remote {
 		d.view.where = onServer
 	}
@@ -89,7 +89,10 @@ func main() {
 			d.show(strings.TrimRight(ch.Server, "/"))
 			return
 		}
-		go d.local(ch.Port)
+		go d.local(ch)
+	}
+	d.view.browse = func() {
+		go d.browse(d.launcher, d.view.workspace)
 	}
 
 	// Starting the app again brings it forward; the jump list's task restarts it at the launcher.
@@ -115,7 +118,7 @@ func main() {
 		case last.Remote:
 			d.show(strings.TrimRight(last.Server, "/"))
 		default:
-			go d.local(last.Port)
+			go d.local(last)
 		}
 	})
 	if err := mygo.App.Run(); err != nil {
@@ -125,10 +128,10 @@ func main() {
 	d.services.Wait()
 }
 
-// local runs the studio on port and its Harness in this process. A studio that fails to start, as
+// local runs the studio on the choice's port and its Harness, working in the choice's workspace, in this process. A studio that fails to start, as
 // on a port another program holds, returns the user to the launcher; once the studio's window is
 // open, either of them ending before the app quits is a failure that ends the app.
-func (d *desktop) local(port int) {
+func (d *desktop) local(ch choice) {
 	studioEnded := make(chan error, 1)
 	harnessEnded := make(chan error, 1)
 	listening := make(chan string, 1)
@@ -137,7 +140,7 @@ func (d *desktop) local(port int) {
 			DatabaseURL: "file:" + filepath.ToSlash(filepath.Join(d.data, "opengamebox.db")),
 			Seed:        filepath.Join(d.res, "desktop.yaml"),
 			Local: &studio.Local{
-				Listen: "127.0.0.1:" + strconv.Itoa(port), Data: filepath.Join(d.data, "data"),
+				Listen: "127.0.0.1:" + strconv.Itoa(ch.Port), Data: filepath.Join(d.data, "data"),
 				Plugins: d.res, Templates: filepath.Join(d.res, "template"),
 			},
 			Listening: func(addr string) { listening <- addr },
@@ -151,7 +154,7 @@ func (d *desktop) local(port int) {
 	case addr = <-listening:
 	}
 	core := "http://" + addr
-	d.services.Go(func() { harnessEnded <- harness.Run(d.ctx, "", core, harnessID) })
+	d.services.Go(func() { harnessEnded <- harness.RunIn(d.ctx, core, harnessID, ch.Workspace) })
 	d.show(core)
 	var stopped string
 	select {
@@ -200,11 +203,26 @@ func (d *desktop) show(core string) {
 func (d *desktop) openLauncher(msg string) {
 	if d.launcher == nil {
 		d.launcher = mygo.NewWindow(mygo.WindowOptions{
-			Title: "openGameBox", Width: 480, Height: 420, DisableResize: true, DisableMaximize: true,
+			Title: "openGameBox", Width: 480, Height: 500, DisableResize: true, DisableMaximize: true,
 			TitleBarStyle: mygo.TitleBarHidden, Content: ui.View(d.view.view),
 		})
 		d.front.Store(d.launcher)
 	}
 	d.view.failed(msg)
 	d.launcher.Invalidate()
+}
+
+// browse asks for the workspace folder, starting at current, and shows the folder picked in the
+// launcher window win. Dialog.Open waits for the user, so it runs off the main thread.
+func (d *desktop) browse(win *mygo.Window, current string) {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: win, Title: "选择工作目录", DefaultPath: current, Directory: true, CreateDirectories: true})
+	mygo.RunOnMain(func() {
+		switch {
+		case err != nil:
+			d.view.err = err.Error()
+		case len(paths) == 1:
+			d.view.workspace = paths[0]
+		}
+		win.Invalidate()
+	})
 }

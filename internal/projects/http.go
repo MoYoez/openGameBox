@@ -24,6 +24,7 @@ type handler struct {
 
 var (
 	missingName      = api.Problem{Status: http.StatusBadRequest, Message: "游戏名称不能为空。"}
+	nothingToChange  = api.Problem{Status: http.StatusBadRequest, Message: "请求里没有要修改的内容。"}
 	invalidID        = api.Problem{Status: http.StatusBadRequest, Message: "游戏编号必须是正整数。"}
 	notFound         = api.Problem{Status: http.StatusNotFound, Message: "未找到该游戏。"}
 	templateNotFound = api.Problem{Status: http.StatusNotFound, Message: "没有这个模板。"}
@@ -201,16 +202,29 @@ func (h handler) get(c *gin.Context) {
 	api.Success(c, http.StatusOK, Detail{p, sha})
 }
 
+// rename changes the fields the request carries: the project's name, or the folder its Harness works in.
 func (h handler) rename(c *gin.Context) {
 	var input struct {
-		Name string `json:"name"`
+		Name    *string `json:"name"`
+		WorkDir *string `json:"workDir"`
 	}
 	if !api.ReadJSON(c, &input) {
 		return
 	}
-	name := strings.TrimSpace(input.Name)
-	if name == "" {
-		api.Abort(c, missingName)
+	changes := map[string]any{}
+	if input.Name != nil {
+		name := strings.TrimSpace(*input.Name)
+		if name == "" {
+			api.Abort(c, missingName)
+			return
+		}
+		changes["name"] = name
+	}
+	if input.WorkDir != nil {
+		changes["work_dir"] = strings.TrimSpace(*input.WorkDir)
+	}
+	if len(changes) == 0 {
+		api.Abort(c, nothingToChange)
 		return
 	}
 	ctx := c.Request.Context()
@@ -220,7 +234,12 @@ func (h handler) rename(c *gin.Context) {
 		api.Abort(c, err)
 		return
 	}
-	if err = h.db.WithContext(ctx).Model(&p).Update("name", name).Error; err != nil {
+	db := h.db.WithContext(ctx)
+	if err = db.Model(&p).Updates(changes).Error; err != nil {
+		api.Abort(c, err)
+		return
+	}
+	if err = db.Take(&p, p.ID).Error; err != nil {
 		api.Abort(c, err)
 		return
 	}

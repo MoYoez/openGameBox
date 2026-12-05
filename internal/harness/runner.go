@@ -54,11 +54,21 @@ type runner struct {
 	stops     map[uint64]bool
 }
 
+// Run connects the Harness that the YAML at path, or core and id, describe.
 func Run(ctx context.Context, path, core, id string) error {
 	cfg, e := loadConfig(path, core, id)
 	if e != nil {
 		return e
 	}
+	return run(ctx, cfg)
+}
+
+// RunIn connects the Harness id to core, working in workDir.
+func RunIn(ctx context.Context, core, id, workDir string) error {
+	return run(ctx, config{Core: core, ID: id, WorkDir: workDir})
+}
+
+func run(ctx context.Context, cfg config) error {
 	u, e := url.Parse(cfg.Core)
 	if e != nil {
 		return e
@@ -275,12 +285,16 @@ func (r *runner) work(ctx context.Context, a wire.Assignment, result *wire.Repor
 		}
 		defer func() { err = errors.Join(err, task.remote.remove(context.WithoutCancel(ctx), task.dir)) }()
 	} else {
-		task.dir = filepath.Join(r.cfg.WorkDir, "tasks", strconv.FormatUint(a.ID, 10))
-		if e := r.checkout(ctx, a.ProjectID, a.Repo, task.dir, start); e != nil {
+		space, e := r.space(a.WorkDir)
+		if e != nil {
+			return "", e
+		}
+		task.dir = filepath.Join(space, "tasks", strconv.FormatUint(a.ID, 10))
+		if e := r.checkout(ctx, space, a.ProjectID, a.Repo, task.dir, start); e != nil {
 			return "", e
 		}
 		defer func() {
-			err = errors.Join(err, r.removeTree(context.WithoutCancel(ctx), a.ProjectID, task.dir))
+			err = errors.Join(err, r.removeTree(context.WithoutCancel(ctx), space, a.ProjectID, task.dir))
 		}()
 	}
 	task.visibleDir = task.dir

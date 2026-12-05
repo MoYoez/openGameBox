@@ -242,11 +242,15 @@ func (t *terminal) authorSession(in wire.TerminalStart, agent agentConfig) (err 
 			return stopErr
 		})
 	}
-	dir := filepath.Join(r.cfg.WorkDir, "terminals", strconv.FormatUint(in.TerminalID, 10))
-	if err = r.checkout(t.ctx, in.ProjectID, repo, dir, in.VersionID); err != nil {
+	space, err := r.space(in.WorkDir)
+	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, r.removeTree(context.WithoutCancel(t.ctx), in.ProjectID, dir)) }()
+	dir := filepath.Join(space, "terminals", strconv.FormatUint(in.TerminalID, 10))
+	if err = r.checkout(t.ctx, space, in.ProjectID, repo, dir, in.VersionID); err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, r.removeTree(context.WithoutCancel(t.ctx), space, in.ProjectID, dir)) }()
 	if agent.contained() {
 		container := fmt.Sprintf("opengamebox-terminal-%s-%d", r.cfg.ID, in.TerminalID)
 		args := agent.containerArgs(container, dir+":/workspace")

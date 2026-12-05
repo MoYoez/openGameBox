@@ -54,7 +54,7 @@ $env:OPENGAMEBOX_DATABASE_URL = 'file:opengamebox.db'
 go tool mygo build -platform windows/amd64 -skip-installer .
 ```
 
-产物在 `build/desktop/windows-amd64`，模板、插件 `.wasm` 和初始配置 `desktop.yaml` 放在可执行文件旁边。数据库和项目仓库保存在用户数据目录（Windows 为 `%AppData%\openGameBox`），Harness 工作目录在 `%LocalAppData%\openGameBox\harness\desktop`。本机运行时创作室只监听 127.0.0.1，默认端口 47780；端口被占用时启动器显示原因，换一个端口再启动即可。首次打开按向导创建管理员、登记 Agent；Agent 只能用 `sandbox: local`。本机需要 Git、Agent 的启动命令和 Node.js。去掉 `-skip-installer` 会额外生成 NSIS 安装包。
+产物在 `build/desktop/windows-amd64`，模板、插件 `.wasm` 和初始配置 `desktop.yaml` 放在可执行文件旁边。数据库和项目仓库保存在用户数据目录（Windows 为 `%AppData%\openGameBox`）。Harness 的工作目录在启动器里选，默认 `%LocalAppData%\openGameBox\harness\desktop`；每个游戏还可以在页头的「游戏设置」里另选目录。本机运行时创作室只监听 127.0.0.1，默认端口 47780；端口被占用时启动器显示原因，换一个端口再启动即可。首次打开按向导创建管理员、登记 Agent；Agent 只能用 `sandbox: local`。本机需要 Git、Agent 的启动命令和 Node.js。去掉 `-skip-installer` 会额外生成 NSIS 安装包。
 
 窗口隐藏系统标题栏，创作室顶栏充当标题栏，可拖动窗口，窗口按钮画在顶栏两端；页面画好后才显示窗口。再次启动会把已打开的窗口切到前台。新窗口打开的创作室页面（如试玩某一版）在应用内新窗口显示，其他链接交给默认浏览器。主核心或 Harness 意外停止时弹出错误对话框后退出；关闭主窗口即退出应用。应用图标是 `cmd/desktop/resources/icon.png`。
 

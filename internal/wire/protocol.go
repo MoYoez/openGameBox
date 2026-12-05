@@ -221,6 +221,8 @@ type Assignment struct {
 	// Options are the author's choices for this task, applied over the Agent's configured defaults.
 	Options        map[string]string `json:"options,omitempty"`
 	PermissionMode string            `json:"permissionMode"`
+	// WorkDir is the folder on the Harness's machine the project chose to work in, or empty for the Harness's own.
+	WorkDir string `json:"workDir,omitempty"`
 }
 type Report struct {
 	Summary   *Summary        `json:"summary,omitempty"`
@@ -246,6 +248,8 @@ type TerminalStart struct {
 	VersionID  string       `json:"versionId"`
 	Shell      string       `json:"shell"`
 	Size       TerminalSize `json:"size"`
+	// WorkDir is as in Assignment.
+	WorkDir string `json:"workDir,omitempty"`
 }
 
 // TerminalSize is the window of an author session in character cells.
