@@ -131,7 +131,6 @@ func (s *Service) newMessage(c *gin.Context) {
 	m, reply := authorMessages(auth.Current(c), agent, in.HarnessID, id, in, state)
 	t := Task{Kind: kind, ProjectID: id, HarnessID: in.HarnessID, AgentID: agent.ID, State: "queued", BaseVersionID: base, Options: in.Options, PermissionMode: in.PermissionMode}
 	var files []string
-	var branchMsg Message
 	e = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		conv, e := findConversation(tx, id, in.ConversationID)
 		if e != nil {
@@ -146,14 +145,14 @@ func (s *Service) newMessage(c *gin.Context) {
 				return e
 			}
 		}
-		return s.storeTask(tx, &t, &branchMsg)
+		return s.storeTask(tx, &t)
 	})
 	if e != nil {
 		removeFiles(files)
 		api.Abort(c, e)
 		return
 	}
-	s.created(ctx, &t, m, reply, branchMsg)
+	s.created(ctx, &t, m, reply)
 	api.Success(c, 201, gin.H{"message": m, "reply": reply, "task": t})
 }
 
@@ -323,7 +322,7 @@ func (s *Service) newTask(c *gin.Context) {
 	ctx := c.Request.Context()
 	id := projectID(c)
 	t := Task{Kind: in.Kind, ProjectID: id, HarnessID: in.HarnessID, AgentID: in.AgentID, State: "queued", Options: in.Options, PermissionMode: in.PermissionMode}
-	var m, reply, branchMsg Message
+	var m, reply Message
 	var files []string
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		switch in.Kind {
@@ -435,7 +434,7 @@ func (s *Service) newTask(c *gin.Context) {
 				return e
 			}
 		}
-		if e = s.storeTask(tx, &t, &branchMsg); e != nil {
+		if e = s.storeTask(tx, &t); e != nil {
 			return e
 		}
 		if t.Kind == "target" {
@@ -455,9 +454,9 @@ func (s *Service) newTask(c *gin.Context) {
 		s.publish(id, "message.updated", reply)
 	}
 	if t.Kind == "target" {
-		s.created(ctx, &t, m, reply, branchMsg)
+		s.created(ctx, &t, m, reply)
 	} else {
-		s.created(ctx, &t, branchMsg)
+		s.created(ctx, &t)
 	}
 	api.Success(c, 201, t)
 }

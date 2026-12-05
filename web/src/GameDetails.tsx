@@ -180,6 +180,9 @@ interface RunCardProps {
 }
 
 const toolVerb: Record<string, string> = { read: '阅读', edit: '修改', delete: '删除', move: '移动', search: '搜索', execute: '运行', think: '思考', fetch: '获取' }
+// Tool kinds that change the project. An Agent-mode turn may only talk, so it counts as making the game once it changes a file.
+const changeKinds = new Set(['edit', 'delete', 'move'])
+const making = (task: Task) => task.kind !== 'build' || task.toolCalls.some(call => changeKinds.has(call.kind ?? ''))
 
 function duration(ms: number) {
   const seconds = Math.max(0, Math.round(ms / 1000))
@@ -778,8 +781,8 @@ function ProjectStudio({ game }: { game: Project }) {
   const branchChanges = [...[...headLine].filter(commitId => !mainLine.has(commitId)).flatMap(commitId => byId.get(commitId)!.changedFiles)
     .reduce((all, change) => all.set(change.path, { path: change.path, added: (all.get(change.path)?.added ?? 0) + change.added, removed: (all.get(change.path)?.removed ?? 0) + change.removed }), new Map<string, FileChange>()).values()]
   const mergeable = current.branch !== null && tips.has(current.id) && !behind(current)
-  const building = followed && (followed.state === 'queued' || followed.state === 'running') ? followed : undefined
-  const failedFollow = followed?.state === 'failed' ? followed : undefined
+  const building = followed && (followed.state === 'queued' || followed.state === 'running') && making(followed) ? followed : undefined
+  const failedFollow = followed?.state === 'failed' && making(followed) ? followed : undefined
   const taskFor = (message: Message) => tasks.data.find(item => item.messageId === message.id && (item.kind === 'build' || item.kind === 'target'))
   const replyTaskFor = (message: Message) => tasks.data.find(item => item.messageId === message.id && (item.kind === 'plan' || item.kind === 'discuss'))
   const looseRequests = tasks.data.filter(item => item.permission && item.messageId === null)

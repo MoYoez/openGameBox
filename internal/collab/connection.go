@@ -348,7 +348,7 @@ func (s *Service) finish(ctx context.Context, t *Task, r wire.Report) error {
 	if r.Stopped {
 		t.State = "stopped"
 	}
-	var reply, activity Message
+	var reply, opened, activity Message
 	var title Task
 	var renamed bool
 	e := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -370,6 +370,13 @@ func (s *Service) finish(ctx context.Context, t *Task, r wire.Report) error {
 				reply.Plan.State = "failed"
 			}
 			if e := tx.Save(&reply).Error; e != nil {
+				return e
+			}
+		}
+		// A task that opens a branch records it with its first commit; a turn that only talked opens none.
+		if t.ResultVersionID != "" && t.Branch != "" && t.ExpectedTip == "" {
+			opened = systemMessage(t.ProjectID, t.ConversationID, SystemEvent{Kind: "branch", Branch: t.Branch, VersionID: t.BaseVersionID})
+			if e := tx.Create(&opened).Error; e != nil {
 				return e
 			}
 		}
@@ -449,6 +456,9 @@ func (s *Service) finish(ctx context.Context, t *Task, r wire.Report) error {
 	}
 	if title.ID != 0 {
 		s.created(ctx, &title)
+	}
+	if opened.ID != 0 {
+		s.publish(t.ProjectID, "message.created", opened)
 	}
 	if activity.ID != 0 {
 		s.publish(t.ProjectID, "message.created", activity)

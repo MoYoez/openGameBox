@@ -949,7 +949,7 @@ type Conversation struct {
   - `merge`：合并到 main。
   - `git`：rebase / cherry-pick / revert 完成。
   - `summary`：上下文摘要，见 15.3。
-- 写入时机：派发任务确定了新分支时写 `branch`；任务成功时写 `commit` 或 `git`；`PUT current-version` 成功时写 `merge`。都写到触发它的对话里，合并写到最近活跃的对话。
+- 写入时机：任务在新分支上留下第一个提交时先写 `branch`（只聊天、没有改动的 Agent 模式回合不写）；任务成功时写 `commit` 或 `git`；`PUT current-version` 成功时写 `merge`。都写到触发它的对话里，合并写到最近活跃的对话。
 - 浏览器本地的检出（切换 HEAD）只在前端显示，不入库。
 
 ### 15.3 上下文压缩
@@ -1122,6 +1122,7 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 
 | 日期 | 变更 | 涉及章节 |
 | --- | --- | --- |
+| 2026-12-06 | `branch` 系统消息改在任务留下第一个提交时写入，只聊天的 Agent 模式回合不再记新分支；试玩区在 Agent 改动文件后才显示「制作中」 | 15 |
 | 2026-12-06 | `hello` 和 `GET /v1/harnesses` 增加 `installed`，列出 Harness 所在机器上已安装并登录的 Agent 预设 | 14.4 |
 | 2026-12-06 | 会话 Cookie 加 `Max-Age` 400 天，浏览器和桌面端重启后不再要求重新登录 | 4 |
 | 2026-12-06 | Go 升级到 1.27.4；新增桌面端 `cmd/desktop`（MyGo），主核心与 Harness 同进程，初始配置 `config/desktop.yaml`，接口不变 | 1、8 |

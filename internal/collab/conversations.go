@@ -206,16 +206,10 @@ func (s *Service) renameConversation(c *gin.Context) {
 func systemMessage(project, conversation uint64, event SystemEvent) Message {
 	return Message{ProjectID: project, ConversationID: conversation, Author: MessageAuthor{Kind: "system", Name: "系统"}, Event: &event, Attachments: []wire.Attachment{}, Targets: []wire.TargetNote{}}
 }
-func (s *Service) storeTask(tx *gorm.DB, t *Task, branch *Message) error {
+func (s *Service) storeTask(tx *gorm.DB, t *Task) error {
 	t.ToolCalls = []ToolCallRecord{}
 	if err := tx.Create(t).Error; err != nil {
 		return err
-	}
-	if t.Branch != "" && t.ExpectedTip == "" {
-		*branch = systemMessage(t.ProjectID, t.ConversationID, SystemEvent{Kind: "branch", Branch: t.Branch, VersionID: t.BaseVersionID})
-		if err := tx.Create(branch).Error; err != nil {
-			return err
-		}
 	}
 	return touchConversation(tx, t.ConversationID, "")
 }
