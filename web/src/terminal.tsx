@@ -20,7 +20,7 @@ interface TerminalPaneProps {
   error?: string
   onSelect: (id: number) => void
   onOpen: (shell: string, size: TerminalSize) => void
-  onInput: (id: number, data: string) => Promise<unknown>
+  onInput: (id: number, data: string) => void
   onResize: (id: number, size: TerminalSize) => void
   onClose: (id: number) => void
 }
@@ -33,8 +33,6 @@ export function TerminalPane({ terminals, outputs, active, shells, ready, error,
   const xterm = useRef<{ term: Xterm; fit: FitAddon }>(null)
   // written is how much of the shown terminal's output the emulator has drawn.
   const written = useRef<{ id?: number; length: number }>({ length: 0 })
-  // Keystrokes go out one request at a time so they reach the Shell in order; those typed meanwhile are batched.
-  const queue = useRef<{ id?: number; pending: string; sending: boolean }>({ pending: '', sending: false })
   const sessions = terminals.filter(item => item.state === 'running' || item.source === 'agent')
   const shown = sessions.find(item => item.id === active) ?? sessions.at(-1)
   const output = shown ? outputs[shown.id] : undefined
@@ -51,21 +49,9 @@ export function TerminalPane({ terminals, outputs, active, shells, ready, error,
     term.open(screen.current!)
     fit.fit()
     xterm.current = { term, fit }
-    const send = () => {
-      const q = queue.current
-      if (q.sending || q.pending === '') return
-      const data = q.pending
-      q.pending = ''
-      q.sending = true
-      live.current.onInput(q.id!, data).finally(() => { q.sending = false; send() })
-    }
     const typed = term.onData(data => {
       const { shown, writable } = live.current
-      if (!writable) return
-      const q = queue.current
-      if (q.id !== shown!.id) Object.assign(q, { id: shown!.id, pending: '' })
-      q.pending += data
-      send()
+      if (writable) live.current.onInput(shown!.id, data)
     })
     const resized = term.onResize(({ cols, rows }) => {
       const { shown, writable } = live.current

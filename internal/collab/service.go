@@ -19,6 +19,7 @@ import (
 	"github.com/MoYoez/openGameBox/internal/repo"
 	"github.com/MoYoez/openGameBox/internal/settings"
 	"github.com/MoYoez/openGameBox/internal/wire"
+	"github.com/bytedance/sonic"
 	"github.com/gin-gonic/gin"
 	"golang.org/x/net/websocket"
 	"gorm.io/gorm"
@@ -183,7 +184,6 @@ func (s *Service) Register(router *gin.Engine, v1 *gin.RouterGroup, project *gin
 	project.GET("/terminals", func(c *gin.Context) { list[Terminal](s, c) })
 	project.POST("/terminals", s.startTerminal)
 	project.GET("/terminals/:terminalId/output", s.terminalOutput)
-	project.POST("/terminals/:terminalId/input", s.terminalInput)
 	project.POST("/terminals/:terminalId/resize", s.resizeTerminal)
 	project.POST("/terminals/:terminalId/kill", s.killTerminal)
 	project.GET("/versions/:version/files/*path", func(c *gin.Context) {
@@ -302,8 +302,11 @@ func socket(c *gin.Context, serve func(*websocket.Conn)) {
 	ws := websocket.Server{Handler: websocket.Handler(serve), Handshake: func(*websocket.Config, *http.Request) error { return nil }}
 	ws.ServeHTTP(c.Writer, c.Request)
 }
+
+// events pushes project updates to the page and takes the keystrokes of its author terminals.
 func (s *Service) events(c *gin.Context) {
 	id := projectID(c)
+	editor := projects.Role(c) != projects.RoleViewer
 	socket(c, func(ws *websocket.Conn) {
 		s.eventMu.Lock()
 		if s.subs[id] == nil {
@@ -311,8 +314,9 @@ func (s *Service) events(c *gin.Context) {
 		}
 		s.subs[id][ws] = true
 		s.eventMu.Unlock()
-		var data string
-		_ = websocket.Message.Receive(ws, &data)
+		if err := s.typing(ws, id, editor); err != nil {
+			log.Printf("project %d events: %v", id, err)
+		}
 		s.eventMu.Lock()
 		delete(s.subs[id], ws)
 		if len(s.subs[id]) == 0 {
@@ -320,6 +324,41 @@ func (s *Service) events(c *gin.Context) {
 		}
 		s.eventMu.Unlock()
 	})
+}
+
+// typing reads terminal.input frames until the page goes away. A rejected keystroke is
+// answered with terminal.rejected on the same socket; anything else ends the connection.
+func (s *Service) typing(ws *websocket.Conn, project uint64, editor bool) error {
+	for {
+		var f wire.Frame
+		if err := wire.Codec.Receive(ws, &f); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+		if f.Type != "terminal.input" || !editor {
+			return fmt.Errorf("unexpected %q frame (editor %v)", f.Type, editor)
+		}
+		var in wire.TerminalInput
+		if err := sonic.Unmarshal(f.Data, &in); err != nil {
+			return err
+		}
+		err := s.input(ws.Request().Context(), project, in)
+		var p api.Problem
+		if !errors.As(err, &p) {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		s.eventMu.Lock()
+		err = wire.Send(ws, "terminal.rejected", gin.H{"terminalId": in.TerminalID, "message": p.Message})
+		s.eventMu.Unlock()
+		if err != nil {
+			return err
+		}
+	}
 }
 func (s *Service) publish(id uint64, kind string, data any) {
 	s.eventMu.Lock()

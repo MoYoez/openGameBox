@@ -5,7 +5,7 @@ import { useParams } from '@tanstack/react-router'
 import '@material/web/button/filled-button.js'
 import '@material/web/ripple/ripple.js'
 import {
-  answerPermission, eventsUrl, getTunnel, killTerminal, resizeTerminal, terminalInput, listTerminals, startTerminal, terminalOutput, terminalsKey, getVersions, harnessesKey, listHarnesses, listMessages, listTasks, meKey,
+  answerPermission, eventsUrl, getTunnel, killTerminal, resizeTerminal, listTerminals, startTerminal, terminalOutput, terminalsKey, getVersions, harnessesKey, listHarnesses, listMessages, listTasks, meKey,
   mergeVersion, messagesKey, stopTask, savePlanDocument, accessKey, getAccess, shareToken, compactConversation, conversationsKey, pinConversation, deleteConversation, createConversation, listConversations, playUrl, postMessage, postTask, tasksKey, versionsKey,
 } from './api'
 import type {
@@ -383,6 +383,8 @@ function ProjectStudio({ game }: { game: Project }) {
   const terminals = useQuery({ queryKey: terminalsKey(id), queryFn: () => listTerminals(id) })
   const [outputs, setOutputs] = useState<Record<number, string>>({})
   const [activeTerminal, setActiveTerminal] = useState<number>()
+  const [typingError, setTypingError] = useState<string>()
+  const events = useRef<WebSocket>(null)
   const [connection, setConnection] = useState<'connecting' | 'open' | 'closed'>('connecting')
   const [logs, setLogs] = useState<LogLine[]>([])
   const [head, setHead] = useState<string>()
@@ -476,6 +478,7 @@ function ProjectStudio({ game }: { game: Project }) {
     }
     const connect = () => {
       socket = new WebSocket(eventsUrl(id))
+      events.current = socket
       socket.onopen = () => {
         setConnection('open')
         clearInterval(poll)
@@ -529,6 +532,9 @@ function ProjectStudio({ game }: { game: Project }) {
           break
         case 'terminal.updated':
           client.setQueryData<Terminal[]>(terminalsKey(id), list => upsert(list, update.data))
+          break
+        case 'terminal.rejected':
+          setTypingError(update.data.message)
           break
         case 'terminal.output': {
           const { terminalId, data } = update.data
@@ -673,7 +679,16 @@ function ProjectStudio({ game }: { game: Project }) {
       record(`新建终端 #${terminal.id}（${terminal.shell}）`)
     },
   })
-  const input = useMutation({ mutationFn: ({ terminalId, data }: { terminalId: number; data: string }) => terminalInput(id, terminalId, data) })
+  // Keystrokes ride the project WebSocket, which keeps them in order without a request per key.
+  const type = (terminalId: number, data: string) => {
+    const socket = events.current
+    if (socket?.readyState !== WebSocket.OPEN) {
+      setTypingError('与创作室的连接断开了，这次按键没有发出去。')
+      return
+    }
+    setTypingError(undefined)
+    socket.send(JSON.stringify({ type: 'terminal.input', data: { terminalId, data } }))
+  }
   const resize = useMutation({ mutationFn: ({ terminalId, size }: { terminalId: number; size: TerminalSize }) => resizeTerminal(id, terminalId, size) })
   const kill = useMutation({
     mutationFn: (terminalId: number) => killTerminal(id, terminalId),
@@ -1117,8 +1132,8 @@ function ProjectStudio({ game }: { game: Project }) {
       body: <TerminalPane terminals={terminals.data} outputs={outputs} active={shownTerminal}
         ready={!!agent && current.playable && !runCommand.isPending}
         shells={harnesses.data?.find(item => item.id === agent?.harnessId)?.agents.find(item => item.id === agent?.agentId)?.shells ?? []}
-        error={(runCommand.error ?? input.error ?? resize.error ?? kill.error)?.message}
-        onSelect={setActiveTerminal} onOpen={(shell, size) => runCommand.mutate({ shell, size })} onInput={(terminalId, data) => input.mutateAsync({ terminalId, data })}
+        error={typingError ?? (runCommand.error ?? resize.error ?? kill.error)?.message}
+        onSelect={setActiveTerminal} onOpen={(shell, size) => runCommand.mutate({ shell, size })} onInput={type}
         onResize={(terminalId, size) => resize.mutate({ terminalId, size })}
         onClose={terminalId => kill.mutate(terminalId)} />,
     },

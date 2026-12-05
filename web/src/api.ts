@@ -424,8 +424,6 @@ export interface Terminal {
 
 export const terminalsKey = (id: string) => ['projects', id, 'terminals'] as const
 export const listTerminals = (id: string) => request<Terminal[]>(project(id) + '/terminals')
-export const terminalInput = (id: string, terminalId: number, data: string) =>
-  request<null>(project(id) + `/terminals/${terminalId}/input`, sendJSON('POST', { data }))
 export interface TerminalSize { cols: number; rows: number }
 export const resizeTerminal = (id: string, terminalId: number, size: TerminalSize) =>
   request<null>(project(id) + `/terminals/${terminalId}/resize`, sendJSON('POST', size))
@@ -477,5 +475,6 @@ export type ProjectEvent =
   | { type: 'project.updated'; data: Project }
   | { type: 'terminal.created' | 'terminal.updated'; data: Terminal }
   | { type: 'terminal.output'; data: { terminalId: number; data: string } }
+  | { type: 'terminal.rejected'; data: { terminalId: number; message: string } }
   | { type: 'versions.changed'; data: Record<string, never> }
   | { type: 'main.updated'; data: { currentVersionId: string } }

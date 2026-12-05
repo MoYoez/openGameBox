@@ -118,39 +118,33 @@ func (s *Service) terminalOutput(c *gin.Context) {
 	}
 	api.Success(c, 200, gin.H{"output": string(content)})
 }
-func (s *Service) terminalInput(c *gin.Context) {
-	var input struct {
-		Data string `json:"data"`
-	}
-	if !api.ReadJSON(c, &input) {
-		return
-	}
+
+// input forwards keystrokes the page sent over the project WebSocket to the Shell.
+func (s *Service) input(ctx context.Context, project uint64, in wire.TerminalInput) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	t, err := s.projectTerminal(c)
+	var t Terminal
+	err := s.db.WithContext(ctx).Take(&t, "project_id = ? AND id = ?", project, in.TerminalID).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return noTerminal
+	}
 	if err != nil {
-		api.Abort(c, err)
-		return
+		return err
 	}
 	if t.State != "running" {
-		api.Abort(c, terminalExited)
-		return
+		return terminalExited
 	}
 	if t.Source != "author" {
-		api.Abort(c, agentTerminalInput)
-		return
+		return agentTerminalInput
 	}
 	p := s.peers[t.HarnessID]
 	if p == nil || !p.online {
-		api.Abort(c, offline)
-		return
+		return offline
 	}
-	if err = wire.Send(p.ws, "terminal.input", wire.TerminalInput{TerminalID: t.ID, Data: input.Data}); err != nil {
+	if err = wire.Send(p.ws, "terminal.input", in); err != nil {
 		p.ws.Close()
-		api.Abort(c, err)
-		return
 	}
-	api.Success(c, 200, nil)
+	return err
 }
 func (s *Service) resizeTerminal(c *gin.Context) {
 	var size wire.TerminalSize
