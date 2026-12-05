@@ -140,6 +140,8 @@ export interface Harness {
   online: boolean
   agents: { id: string; name: string; skills: Skill[]; imports: ImportSourceId[]; modes?: { id: string; name: string }[]; shells?: { id: string; name: string }[]; options: AgentOption[]; permission: PermissionMode }[]
   sandboxes?: Sandbox[]
+  // installed lists the Agent presets whose programs the Harness found on its machine.
+  installed?: AgentPreset[]
   shells?: { id: string; name: string }[]
   platform?: string
 }

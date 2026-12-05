@@ -704,6 +704,9 @@ details[open] > summary .tree-caret { transform: rotate(90deg); }
 .add-button { position: relative; display: flex; align-items: center; justify-content: center; gap: 6px; height: 38px; border: 1px dashed var(--line); border-radius: var(--shape-m); background: transparent; color: var(--muted); font: 500 13px var(--sans); cursor: pointer; }
 .add-button:hover { border-color: var(--accent); color: var(--accent); }
 .add-button.outer { height: 44px; }
+.found-agents { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 2px 4px; color: var(--muted); font-size: 12.5px; }
+.found-agents span { margin-right: 4px; }
+.found-agents .tool-button { gap: 4px; padding: 0 12px 0 10px; background: var(--accent-container); color: var(--on-accent-container); --md-ripple-hover-color: var(--accent); --md-ripple-pressed-color: var(--accent); }
 .advanced > summary { width: fit-content; color: var(--muted); font-size: 12.5px; font-weight: 500; cursor: pointer; }
 .advanced[open] > summary { margin-bottom: 10px; }
 

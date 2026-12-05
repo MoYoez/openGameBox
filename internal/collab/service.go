@@ -32,6 +32,7 @@ type peer struct {
 	assigned      uint64
 	platform      string
 	sandboxes     []string
+	installed     []string
 	shells        []wire.Shell
 	configID      uint64
 	configPending bool
@@ -288,10 +289,11 @@ func (s *Service) listHarnesses(c *gin.Context) {
 		if online {
 			agents = p.agents
 		}
-		item := gin.H{"id": h.ID, "name": h.Name, "online": online, "agents": agents, "platform": "", "sandboxes": []string{}, "shells": []wire.Shell{}}
+		item := gin.H{"id": h.ID, "name": h.Name, "online": online, "agents": agents, "platform": "", "sandboxes": []string{}, "installed": []string{}, "shells": []wire.Shell{}}
 		if online {
 			item["platform"] = p.platform
 			item["sandboxes"] = p.sandboxes
+			item["installed"] = p.installed
 			item["shells"] = p.shells
 		}
 		out = append(out, item)

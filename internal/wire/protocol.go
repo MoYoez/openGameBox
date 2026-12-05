@@ -87,6 +87,8 @@ type Hello struct {
 	Platform  string   `json:"platform,omitempty"`
 	Sandboxes []string `json:"sandboxes,omitempty"`
 	Shells    []Shell  `json:"shells,omitempty"`
+	// Installed lists the Agent presets whose programs are on this machine, as the first hello reports them.
+	Installed []string `json:"installed,omitempty"`
 	ConfigID  uint64   `json:"configId,omitempty"`
 }
 type Shell struct {

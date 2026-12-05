@@ -123,6 +123,8 @@ export function HarnessStep({ harnesses, live, onChange }: { harnesses: SetupHar
     <p className="faint">Harness 装在 Agent 所在的机器上，用一条命令启动并连回这里。连上后会报告这台机器支持的运行环境和每个 Agent 的模式。</p>
     {harnesses.map((harness, index) => {
       const status = live.find(item => item.id === harness.id)
+      // Agents installed on the Harness's machine that this Harness does not run yet.
+      const found = (status?.installed ?? []).filter(preset => !harness.agents.some(agent => agent.preset === preset))
       return <section key={index} className="harness-card">
         <header>
           <Server size={16} />
@@ -139,6 +141,13 @@ export function HarnessStep({ harnesses, live, onChange }: { harnesses: SetupHar
         {harness.agents.map((agent, at) => <AgentCard key={at} agent={agent} live={status?.agents.find(item => item.id === agent.id)} sandboxes={status?.sandboxes ?? ['local']}
           onChange={value => update(index, { ...harness, agents: harness.agents.map((item, i) => i === at ? value : item) })}
           onRemove={() => update(index, { ...harness, agents: harness.agents.filter((_, i) => i !== at) })} />)}
+        {found.length > 0 && <div className="found-agents">
+          <span>这台机器上已安装</span>
+          {found.map(preset => <button key={preset} type="button" className="tool-button" data-tip={`添加 ${presets[preset].label}`}
+            onClick={() => update(index, { ...harness, agents: [...harness.agents, newAgent(preset)] })}>
+            <md-ripple aria-hidden="true" /><Plus size={14} />{presets[preset].label}
+          </button>)}
+        </div>}
         <button type="button" className="add-button" onClick={() => update(index, { ...harness, agents: [...harness.agents, newAgent('codex')] })}>
           <md-ripple aria-hidden="true" /><Plus size={14} />添加 Agent
         </button>

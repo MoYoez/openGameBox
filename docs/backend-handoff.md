@@ -828,9 +828,10 @@ opengamebox-harness --core http://127.0.0.1:8080 --id local-dev
 
 - 也接受 `OPENGAMEBOX_HARNESS_CONFIG` 指向的 YAML，内容只有 `core`、`id`、`workDir` 三项（见 `config/harness.yaml`）。命令行参数和 YAML 二选一，都缺时报错退出。
 - Harness 连上后，主核心回 `config` 帧：`{"agents":{"codex":{"name","preset","command","sandbox","permission","modes":{"plan","execute"},"rules"}}}`，字段含义同 7.4 原来的 Agent 配置。设置变化时主核心再次推送 `config`，Harness 按新配置重建会话。
-- `hello` 增加两项探测结果，主核心经 `GET /v1/harnesses` 原样返回：
+- `hello` 增加三项探测结果，主核心经 `GET /v1/harnesses` 原样返回：
   - `platform`：如 `Windows x64`、`Linux 6.6（WSL2）`。
   - `sandboxes`：`["local"]`，或在检测到 `podman` 且 `podman info` 的运行时列表里有 `runsc` 时为 `["local","isolated"]`。
+  - `installed`：这台机器上已就绪的预设，如 `["codex","claude-code","deepseek"]`。判断条件是预设的启动程序在 PATH 上，且家目录下有该 Agent 的登录目录：`codex` 为 `npx` 加 `~/.codex`，`claude-code` 为 `npx` 加 `~/.claude`，`deepseek` 为 `dsh` 加 `~/.dsh/llm-deepseek`。向导在 Harness 卡片里把尚未登记的预设列成一键添加；离线时为空数组。
 - 收到 `config` 后，Harness 对每个 Agent 执行一次 `initialize` 加 `session/new`，把 `modes.availableModes` 作为 `agents[].modes: [{"id","name"}]` 上报，向导据此让作者选规划模式和执行模式。探测失败时该 Agent 不在 `agents` 里，并在 Harness 日志里写明原因。
 
 **预设**
@@ -1121,6 +1122,7 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 
 | 日期 | 变更 | 涉及章节 |
 | --- | --- | --- |
+| 2026-12-06 | `hello` 和 `GET /v1/harnesses` 增加 `installed`，列出 Harness 所在机器上已安装并登录的 Agent 预设 | 14.4 |
 | 2026-12-06 | 会话 Cookie 加 `Max-Age` 400 天，浏览器和桌面端重启后不再要求重新登录 | 4 |
 | 2026-12-06 | Go 升级到 1.27.4；新增桌面端 `cmd/desktop`（MyGo），主核心与 Harness 同进程，初始配置 `config/desktop.yaml`，接口不变 | 1、8 |
 | 2026-12-04 | 指哪改哪改为多处目标，每处带批注和截图 | 3、4.5、7.2、7.3 |

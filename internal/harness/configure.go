@@ -53,6 +53,33 @@ func machinePlatform() string {
 	}
 	return platform
 }
+
+// agentPresets say how to tell that an Agent preset is ready on this machine: the program its ACP
+// command starts, and the folder in the home directory where the Agent keeps its login. Codex and
+// Claude Code run through npx adapters that bring their own CLI, so their logins are what show them.
+var agentPresets = []struct{ preset, program, login string }{
+	{"codex", "npx", ".codex"},
+	{"claude-code", "npx", ".claude"},
+	{"deepseek", "dsh", ".dsh/llm-deepseek"},
+}
+
+// installedAgents lists the presets whose program is on PATH and whose login folder exists.
+func installedAgents() []string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		panic(err)
+	}
+	found := []string{}
+	for _, a := range agentPresets {
+		_, missing := exec.LookPath(a.program)
+		_, absent := os.Stat(filepath.Join(home, a.login))
+		if missing == nil && absent == nil {
+			found = append(found, a.preset)
+		}
+	}
+	return found
+}
+
 func containerEngine(ctx context.Context) string {
 	for _, name := range []string{"podman", "docker"} {
 		if _, err := exec.LookPath(name); err == nil && exec.CommandContext(ctx, name, "info").Run() == nil {

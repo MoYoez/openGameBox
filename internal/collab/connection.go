@@ -107,7 +107,7 @@ func (s *Service) receive(ctx context.Context, id string, p *peer, f wire.Frame)
 			if hello.Platform == "" || len(hello.Sandboxes) == 0 {
 				return errors.New("hello requires platform and sandboxes")
 			}
-			p.platform, p.sandboxes, p.shells = hello.Platform, hello.Sandboxes, hello.Shells
+			p.platform, p.sandboxes, p.installed, p.shells = hello.Platform, hello.Sandboxes, hello.Installed, hello.Shells
 			p.online = true
 			return s.sendConfig(id, p)
 		} else if hello.ConfigID != 0 && hello.ConfigID != p.configID {

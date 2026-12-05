@@ -92,7 +92,7 @@ func Run(ctx context.Context, path, core, id string) error {
 		return e
 	}
 	r.agents, r.shells = []wire.Agent{}, r.machineShells()
-	if e = wire.Send(ws, "hello", wire.Hello{Agents: r.agents, Platform: r.platform, Sandboxes: r.sandboxes, Shells: r.shells}); e != nil {
+	if e = wire.Send(ws, "hello", wire.Hello{Agents: r.agents, Platform: r.platform, Sandboxes: r.sandboxes, Shells: r.shells, Installed: installedAgents()}); e != nil {
 		cancel()
 		return e
 	}
