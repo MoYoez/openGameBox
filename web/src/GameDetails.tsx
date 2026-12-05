@@ -182,6 +182,8 @@ interface RunCardProps {
 
 const toolVerb: Record<string, string> = { read: '阅读', edit: '修改', delete: '删除', move: '移动', search: '搜索', execute: '运行', think: '思考', fetch: '获取' }
 // Tool kinds that change the project. An Agent-mode turn may only talk, so it counts as making the game once it changes a file.
+// A game on a server runs its terminals there, where the Harness offers the sandbox shells.
+const serverShells = [{ id: 'bash', name: 'Bash' }, { id: 'sh', name: 'sh' }]
 const changeKinds = new Set(['edit', 'delete', 'move'])
 const making = (task: Task) => task.kind !== 'build' || task.toolCalls.some(call => changeKinds.has(call.kind ?? ''))
 
@@ -1140,7 +1142,7 @@ function ProjectStudio({ game }: { game: Project }) {
       dot: terminals.data.some(item => item.state === 'running'),
       body: <TerminalPane terminals={terminals.data} outputs={outputs} active={shownTerminal}
         ready={!!agent && current.playable && !runCommand.isPending}
-        shells={harnesses.data?.find(item => item.id === agent?.harnessId)?.agents.find(item => item.id === agent?.agentId)?.shells ?? []}
+        shells={game.server ? serverShells : harnesses.data?.find(item => item.id === agent?.harnessId)?.agents.find(item => item.id === agent?.agentId)?.shells ?? []}
         error={typingError ?? (runCommand.error ?? resize.error ?? kill.error)?.message}
         onSelect={setActiveTerminal} onOpen={(shell, size) => runCommand.mutate({ shell, size })} onInput={type}
         onResize={(terminalId, size) => resize.mutate({ terminalId, size })}
@@ -1160,7 +1162,7 @@ function ProjectStudio({ game }: { game: Project }) {
 
   return <LiveContext.Provider value={live}><ReadOnlyContext.Provider value={viewer}><section className="project-view" data-viewer={viewer || undefined}>
     <ShareDialog dialog={shareDialog} projectId={id} base={shareBase} />
-    <GameSettings key={game.workDir} dialog={settingsDialog} game={game} readOnly={viewer} />
+    <GameSettings key={`${game.workDir}|${JSON.stringify(game.server)}`} dialog={settingsDialog} game={game} readOnly={viewer} />
     <PublishDialog dialog={publishDialog} projectId={id} versionId={headId} playable={current.playable} admin={access.data?.role === 'admin'} base={shareBase} />
     {live && <LiveCursors live={live} frame={frame} overlay={overlay} />}
     <header className="project-head">

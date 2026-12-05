@@ -446,10 +446,11 @@ func (s *Service) upload(c *gin.Context) {
 }
 func (s *Service) assignment(ctx context.Context, t Task) (wire.Assignment, error) {
 	a := wire.Assignment{ConversationID: t.ConversationID, ID: t.ID, Kind: t.Kind, ProjectID: t.ProjectID, AgentID: t.AgentID, Repo: fmt.Sprintf("/git/%d.git", t.ProjectID), BaseVersionID: t.BaseVersionID, Branch: t.Branch, ExpectedTip: t.ExpectedTip, Options: t.Options, PermissionMode: t.PermissionMode}
-	var err error
-	if a.WorkDir, err = s.workDir(s.db.WithContext(ctx), t.ProjectID); err != nil {
+	p, err := s.project(s.db.WithContext(ctx), t.ProjectID)
+	if err != nil {
 		return a, err
 	}
+	a.WorkDir, a.Server = p.WorkDir, p.Server
 	if t.Kind == "git" {
 		a.Input = wire.Input{Operation: t.Operation, SubjectID: t.SubjectID}
 		return a, nil
@@ -563,9 +564,9 @@ func (s *Service) created(ctx context.Context, t *Task, msgs ...Message) {
 	}
 }
 
-// workDir is the folder the project chose for its Harness to work in.
-func (s *Service) workDir(db *gorm.DB, project uint64) (string, error) {
+// project reads where the project chose to run: its folder on the Harness's machine, or its server.
+func (s *Service) project(db *gorm.DB, id uint64) (projects.Project, error) {
 	var p projects.Project
-	err := db.Select("work_dir").Take(&p, "id = ?", project).Error
-	return p.WorkDir, err
+	err := db.Select("work_dir", "server").Take(&p, "id = ?", id).Error
+	return p, err
 }

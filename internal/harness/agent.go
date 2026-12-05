@@ -50,9 +50,18 @@ type execution struct {
 var errStopped = errors.New("stopped by the author")
 
 // forgetSession drops the conversation's ACP session, so its next turn starts a new one from the history the core sends.
+// sessionKey names the Agent session a conversation continues. A session lives where the Agent ran, so
+// a project moved to a server starts a new one there.
+func (t *execution) sessionKey() string {
+	key := strconv.FormatUint(t.task.ConversationID, 10) + "/" + t.task.AgentID
+	if s := t.task.Server; s != nil {
+		key += "@" + s.User + "@" + s.Host + ":" + strconv.Itoa(s.Port)
+	}
+	return key
+}
 func (t *execution) forgetSession() {
 	t.r.mu.Lock()
-	delete(t.r.sessions, strconv.FormatUint(t.task.ConversationID, 10)+"/"+t.task.AgentID)
+	delete(t.r.sessions, t.sessionKey())
 	t.r.mu.Unlock()
 }
 
@@ -296,7 +305,7 @@ func (t *execution) startAgent(ctx context.Context) error {
 		return fmt.Errorf("unsupported ACP protocol version %d", init.ProtocolVersion)
 	}
 	t.caps = init.AgentCapabilities.PromptCapabilities
-	key := strconv.FormatUint(t.task.ConversationID, 10) + "/" + t.task.AgentID
+	key := t.sessionKey()
 	session := t.r.sessions[key]
 	servers := []acp.McpServer{}
 	var options []acp.SessionConfigOption

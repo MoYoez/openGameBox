@@ -60,13 +60,16 @@ export const logout = () => request<null>('/v1/auth/logout', { method: 'POST' })
 export type Sandbox = 'local' | 'docker' | 'isolated' | 'remote'
 export type AgentPreset = 'codex' | 'claude-code' | 'deepseek' | 'custom'
 
+// Remote is an SSH destination where the Harness runs Agents. workDir may start with ~/.
+export interface Remote { host: string; port: number; user: string; workDir: string }
+
 export interface SetupAgent {
   id: string
   name: string
   preset: AgentPreset
   command: string[]
   sandbox: Sandbox
-  remote?: { host: string; port: number; user: string; workDir: string }
+  remote?: Remote
   permission: PermissionMode
   planFormat?: 'acp' | 'json'
   modes: { plan: string; execute: string }

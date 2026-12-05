@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/MoYoez/openGameBox/internal/settings"
+	"github.com/MoYoez/openGameBox/internal/wire"
 	"github.com/goccy/go-yaml"
 )
 
@@ -36,6 +37,15 @@ func (a agentConfig) environment() []string {
 		env = append(env, k+"="+a.Env[k])
 	}
 	return env
+}
+
+// on is the Agent as it runs for a project on server: over SSH there, whatever its own sandbox. A
+// project without a server runs the Agent as configured.
+func (a agentConfig) on(server *wire.Remote) agentConfig {
+	if server != nil {
+		a.Sandbox, a.Remote = "remote", server
+	}
+	return a
 }
 
 // contained reports whether the Agent runs in a Docker or Podman container.

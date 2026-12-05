@@ -223,6 +223,8 @@ type Assignment struct {
 	PermissionMode string            `json:"permissionMode"`
 	// WorkDir is the folder on the Harness's machine the project chose to work in, or empty for the Harness's own.
 	WorkDir string `json:"workDir,omitempty"`
+	// Server is the server the project runs on. When set, the Agent runs there over SSH whatever its sandbox.
+	Server *Remote `json:"server,omitempty"`
 }
 type Report struct {
 	Summary   *Summary        `json:"summary,omitempty"`
@@ -248,8 +250,9 @@ type TerminalStart struct {
 	VersionID  string       `json:"versionId"`
 	Shell      string       `json:"shell"`
 	Size       TerminalSize `json:"size"`
-	// WorkDir is as in Assignment.
-	WorkDir string `json:"workDir,omitempty"`
+	// WorkDir and Server are as in Assignment.
+	WorkDir string  `json:"workDir,omitempty"`
+	Server  *Remote `json:"server,omitempty"`
 }
 
 // TerminalSize is the window of an author session in character cells.
@@ -286,3 +289,17 @@ type TerminalExit struct {
 
 // ProposalMarker ends an Agent-mode reply that proposes a plan for the author to confirm instead of making changes.
 const ProposalMarker = "[需要确认方案]"
+
+// Remote is an SSH destination where the Harness runs Agents: a remote Agent's, or the server a
+// project runs on. WorkDir may start with ~/.
+type Remote struct {
+	Host    string `yaml:"host" json:"host"`
+	Port    int    `yaml:"port" json:"port"`
+	User    string `yaml:"user" json:"user"`
+	WorkDir string `yaml:"workDir" json:"workDir"`
+}
+
+// Valid reports whether every field of the destination is filled in.
+func (r Remote) Valid() bool {
+	return r.Host != "" && r.User != "" && r.WorkDir != "" && r.Port >= 1 && r.Port <= 65535
+}

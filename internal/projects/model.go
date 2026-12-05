@@ -37,4 +37,6 @@ type Project struct {
 	Attachments []wire.Attachment `json:"attachments" gorm:"serializer:json;not null;default:'[]'"`
 	// WorkDir is the folder on the Harness's machine where Agents work on the project; empty uses the Harness's own.
 	WorkDir string `json:"workDir" gorm:"not null;default:''"`
+	// Server is where the project's Agents run over SSH, whatever their own sandbox; nil runs them as configured.
+	Server *wire.Remote `json:"server" gorm:"serializer:json"`
 }

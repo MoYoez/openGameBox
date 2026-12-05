@@ -1,4 +1,4 @@
-import type { Attachment } from './api'
+import type { Attachment, Remote } from './api'
 import { request, sendJSON } from './api'
 
 export interface Project {
@@ -8,6 +8,7 @@ export interface Project {
   currentVersionId: string
   orgId: number | null
   workDir: string
+  server: Remote | null
   createdAt: string
   updatedAt: string
 }
@@ -19,6 +20,6 @@ export const projectsKey = ['projects'] as const
 
 export const listProjects = () => request<Project[]>(collection)
 export const getProject = (id: string) => request<Project>(collection + '/' + encodeURIComponent(id))
-export const updateProject = (id: string, changes: { name?: string; workDir?: string }) =>
+export const updateProject = (id: string, changes: { name?: string; workDir?: string; server?: Remote | null }) =>
   request<Project>(collection + '/' + encodeURIComponent(id), sendJSON('PATCH', changes))
 export const createProject = (project: NewProject) => request<Project>(collection, sendJSON('POST', project))

@@ -67,15 +67,8 @@ type AgentConfig struct {
 	Remote  *RemoteConfig     `yaml:"remote,omitempty" json:"remote,omitempty"`
 }
 
-// RemoteConfig is the SSH destination of a remote Agent. WorkDir may start with ~/.
-type RemoteConfig struct {
-	Host    string `yaml:"host" json:"host"`
-	Port    int    `yaml:"port" json:"port"`
-	User    string `yaml:"user" json:"user"`
-	WorkDir string `yaml:"workDir" json:"workDir"`
-}
-
-const maxPort = 65535
+// RemoteConfig is the SSH destination of a remote Agent.
+type RemoteConfig = wire.Remote
 
 type Rule struct {
 	Kind     string   `yaml:"kind" json:"kind"`
@@ -167,7 +160,7 @@ func decode(document []byte) (Config, error) {
 			if a.Sandbox != "local" && a.Sandbox != "docker" && a.Sandbox != "isolated" && a.Sandbox != "remote" {
 				return cfg, fmt.Errorf("unknown sandbox %q for agent %q", a.Sandbox, a.ID)
 			}
-			if r := a.Remote; (a.Sandbox == "remote") != (r != nil) || r != nil && (r.Host == "" || r.User == "" || r.WorkDir == "" || r.Port < 1 || r.Port > maxPort) {
+			if r := a.Remote; (a.Sandbox == "remote") != (r != nil) || r != nil && !r.Valid() {
 				return cfg, fmt.Errorf("agent %q needs host, port, user and workDir exactly when it runs remotely", a.ID)
 			}
 			if !slices.Contains(wire.PermissionModes, a.Permission) {

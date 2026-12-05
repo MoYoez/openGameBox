@@ -84,13 +84,13 @@ func (s *Service) startTerminal(c *gin.Context) {
 		api.Abort(c, err)
 		return
 	}
-	workDir, err := s.workDir(s.db.WithContext(ctx), project)
+	place, err := s.project(s.db.WithContext(ctx), project)
 	if err != nil {
 		api.Abort(c, err)
 		return
 	}
 	p := s.peers[t.HarnessID]
-	err = wire.Send(p.ws, "terminal.start", wire.TerminalStart{TerminalID: t.ID, ProjectID: project, AgentID: t.AgentID, VersionID: sha, Shell: t.Shell, Size: input.Size, WorkDir: workDir})
+	err = wire.Send(p.ws, "terminal.start", wire.TerminalStart{TerminalID: t.ID, ProjectID: project, AgentID: t.AgentID, VersionID: sha, Shell: t.Shell, Size: input.Size, WorkDir: place.WorkDir, Server: place.Server})
 	if err != nil {
 		p.ws.Close()
 		api.Abort(c, err)

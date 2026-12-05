@@ -62,7 +62,7 @@ func (r *runner) terminalFrame(ctx context.Context, f wire.Frame) error {
 		term.id = cmd.TerminalID
 		term.inputs = make(chan string, terminalInputBuffer)
 		term.size = cmd.Size
-		term.run = func() error { return term.authorSession(cmd, agent) }
+		term.run = func() error { return term.authorSession(cmd, agent.on(cmd.Server)) }
 		r.mu.Lock()
 		r.terminals[term.id] = term
 		r.mu.Unlock()

@@ -270,6 +270,7 @@ func (r *runner) work(ctx context.Context, a wire.Assignment, result *wire.Repor
 	if !ok {
 		return "", fmt.Errorf("unknown agent %q", a.AgentID)
 	}
+	agent = agent.on(a.Server)
 	start := a.BaseVersionID
 	if a.Kind == "git" && a.Input.Operation == "rebase" {
 		start = a.Input.SubjectID

@@ -243,6 +243,8 @@ type PermissionOption struct {
 
 项目增加 `workDir`（字符串，默认空）：Harness 所在机器上这个项目的工作目录。`PATCH /v1/projects/{id}` 的请求体可以带 `name`、`workDir` 中的任意几项，只改带上的字段；两项都没有时返回 400 `请求里没有要修改的内容。`。`workDir` 去掉首尾空白后保存，空串表示用 Harness 自己的工作目录。主核心把它放进 `task.assign` 和 `terminal.start` 的 `workDir`（空时省略）。Harness 在该目录下放这个项目的 `repos/<项目>.git`、`tasks/<任务>`、`terminals/<终端>`，目录不存在时创建；不是这台机器上的绝对路径时任务失败，错误写明原因。`sandbox: remote` 的 Agent 仍用远程配置里的 `workDir`。前端在页头的「游戏设置」里修改。
 
+项目增加 `server`（`{"host","port","user","workDir"}` 或 `null`）：这个游戏在哪台服务器上运行。`PATCH /v1/projects/{id}` 带 `server` 对象时保存，四项都要填、端口在 1 到 65535 之间，否则返回 400 `服务器需要填写主机、1 到 65535 的端口、用户和工作目录。`；带 `null` 时清除。主核心把它放进 `task.assign` 和 `terminal.start` 的 `server`。Harness 收到后不管 Agent 自己的 `sandbox`，按 `sandbox: remote` 用部署密钥经 SSH 在该服务器上运行 Agent 和终端，`workDir` 取 `server.workDir`；终端只能用 `bash`、`sh`。Agent 会话按运行位置区分，游戏换到服务器后，对话在服务器上新开会话，历史照常随任务带上。
+
 ### 4.3 Harness
 
 `GET /v1/harnesses` 返回 `[{"id","name","online","agents":[{"id","name","skills":[{"id","name","description"}]}]}]`，`skills` 见第 11.3 节。`agents` 来自 Harness 连接时的 `hello`，离线的 Harness 返回空数组。PLAN 中的 `/projects/{id}/harnesses` 改为这个全局接口，因为可用的 Harness 与项目无关。
@@ -1124,7 +1126,7 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 
 | 日期 | 变更 | 涉及章节 |
 | --- | --- | --- |
-| 2026-12-06 | 项目增加 `workDir`，`PATCH /v1/projects/{id}` 可单独修改；`task.assign`、`terminal.start` 增加 `workDir`；桌面端启动器可选 Harness 工作目录 | 4.2、7.2、11.5 |
+| 2026-12-06 | 项目增加 `workDir` 和 `server`，`PATCH /v1/projects/{id}` 可单独修改；`task.assign`、`terminal.start` 增加 `workDir`、`server`；桌面端启动器可选 Harness 工作目录 | 4.2、7.2、11.5 |
 | 2026-12-06 | `branch` 系统消息改在任务留下第一个提交时写入，只聊天的 Agent 模式回合不再记新分支；试玩区在 Agent 改动文件后才显示「制作中」 | 15 |
 | 2026-12-06 | `hello` 和 `GET /v1/harnesses` 增加 `installed`，列出 Harness 所在机器上已安装并登录的 Agent 预设 | 14.4 |
 | 2026-12-06 | 会话 Cookie 加 `Max-Age` 400 天，浏览器和桌面端重启后不再要求重新登录 | 4 |

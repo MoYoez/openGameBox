@@ -1,6 +1,7 @@
 package projects
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/MoYoez/openGameBox/internal/auth"
@@ -25,6 +26,7 @@ type handler struct {
 var (
 	missingName      = api.Problem{Status: http.StatusBadRequest, Message: "游戏名称不能为空。"}
 	nothingToChange  = api.Problem{Status: http.StatusBadRequest, Message: "请求里没有要修改的内容。"}
+	badServer        = api.Problem{Status: http.StatusBadRequest, Message: "服务器需要填写主机、1 到 65535 的端口、用户和工作目录。"}
 	invalidID        = api.Problem{Status: http.StatusBadRequest, Message: "游戏编号必须是正整数。"}
 	notFound         = api.Problem{Status: http.StatusNotFound, Message: "未找到该游戏。"}
 	templateNotFound = api.Problem{Status: http.StatusNotFound, Message: "没有这个模板。"}
@@ -202,44 +204,53 @@ func (h handler) get(c *gin.Context) {
 	api.Success(c, http.StatusOK, Detail{p, sha})
 }
 
-// rename changes the fields the request carries: the project's name, or the folder its Harness works in.
+// rename changes the fields the request carries: the project's name, the folder its Harness works
+// in, or the server it runs on. A server object moves the project onto that server; null brings it
+// back to the Harness's machine.
 func (h handler) rename(c *gin.Context) {
 	var input struct {
-		Name    *string `json:"name"`
-		WorkDir *string `json:"workDir"`
+		Name    *string         `json:"name"`
+		WorkDir *string         `json:"workDir"`
+		Server  json.RawMessage `json:"server"`
 	}
 	if !api.ReadJSON(c, &input) {
 		return
 	}
-	changes := map[string]any{}
+	p := c.MustGet("project").(Project)
+	var columns []string
 	if input.Name != nil {
-		name := strings.TrimSpace(*input.Name)
-		if name == "" {
+		p.Name = strings.TrimSpace(*input.Name)
+		if p.Name == "" {
 			api.Abort(c, missingName)
 			return
 		}
-		changes["name"] = name
+		columns = append(columns, "name")
 	}
 	if input.WorkDir != nil {
-		changes["work_dir"] = strings.TrimSpace(*input.WorkDir)
+		p.WorkDir = strings.TrimSpace(*input.WorkDir)
+		columns = append(columns, "work_dir")
 	}
-	if len(changes) == 0 {
+	if len(input.Server) > 0 {
+		p.Server = nil
+		if string(input.Server) != "null" {
+			if err := json.Unmarshal(input.Server, &p.Server); err != nil || !p.Server.Valid() {
+				api.Abort(c, badServer)
+				return
+			}
+		}
+		columns = append(columns, "server")
+	}
+	if len(columns) == 0 {
 		api.Abort(c, nothingToChange)
 		return
 	}
 	ctx := c.Request.Context()
-	p := c.MustGet("project").(Project)
 	sha, err := h.repos.Main(ctx, p.ID)
 	if err != nil {
 		api.Abort(c, err)
 		return
 	}
-	db := h.db.WithContext(ctx)
-	if err = db.Model(&p).Updates(changes).Error; err != nil {
-		api.Abort(c, err)
-		return
-	}
-	if err = db.Take(&p, p.ID).Error; err != nil {
+	if err = h.db.WithContext(ctx).Model(&p).Select(columns).Updates(&p).Error; err != nil {
 		api.Abort(c, err)
 		return
 	}
