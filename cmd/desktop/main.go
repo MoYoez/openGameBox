@@ -44,6 +44,9 @@ func main() {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
+	if err := hideConsoles(); err != nil {
+		log.Fatal(err)
+	}
 	data, err := mygo.App.Path(mygo.PathUserData)
 	if err != nil {
 		log.Fatal(err)
