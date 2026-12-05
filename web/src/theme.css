@@ -53,7 +53,9 @@ kbd { padding: 1px 7px; border-radius: var(--shape-full); background: var(--cont
 .error { color: var(--del); font-size: 13px; }
 
 .studio-shell { display: flex; flex-direction: column; height: 100svh; }
-.masthead { flex: none; height: 56px; display: flex; align-items: center; justify-content: space-between; padding: 0 12px 0 20px; background: var(--surface); }
+.masthead { flex: none; height: 56px; display: flex; align-items: center; justify-content: space-between; background: var(--surface); }
+/* In the desktop app the masthead is the window's title bar: it moves the window, and the window controls sit at its ends. */
+.masthead { --app-region: drag; padding-inline: calc(20px + var(--mygo-titlebar-inset-left, 0px)) calc(12px + var(--mygo-titlebar-inset-right, 0px)); }
 .brand { display: inline-flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 500; }
 .brand-studio { color: var(--faint); font-weight: 400; }
 .box-mark { position: relative; width: 22px; height: 24px; }

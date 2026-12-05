@@ -151,7 +151,7 @@ func discoverNgrok(ctx context.Context, publicURL *atomic.Pointer[url.URL]) erro
 }
 
 // The HTTP listener and the optional tunnel have the same lifetime.
-func serve(ctx context.Context, cfg settings.Config, handler http.Handler, publicURL *atomic.Pointer[url.URL]) error {
+func serve(ctx context.Context, cfg settings.Config, handler http.Handler, publicURL *atomic.Pointer[url.URL], listening func(addr string)) error {
 	listener, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		return err
@@ -179,6 +179,7 @@ func serve(ctx context.Context, cfg settings.Config, handler http.Handler, publi
 	server := &http.Server{Handler: handler}
 	httpDone := make(chan error, 1)
 	go func() { httpDone <- server.Serve(listener) }()
+	listening(listener.Addr().String())
 	select {
 	case <-ctx.Done():
 	case err = <-tunnelDone:

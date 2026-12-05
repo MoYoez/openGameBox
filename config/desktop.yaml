@@ -1,0 +1,16 @@
+# 桌面端的初始配置。dataDir、pluginDir 和 projectTemplate 每次启动时换成用户数据目录和安装目录下的路径。
+# 不配置公开链接，需要时在向导里开启。Harness 与主核心在同一进程运行，id 固定为 desktop。
+listen: "127.0.0.1:47780"
+dataDir: ./data
+pluginDir: ./plugins
+projectTemplate: ./template
+harnesses:
+  - { id: desktop, name: 本机 }
+plugins:
+  auth-local: { config: { registration: true } }
+  ~auth-github:
+    allowedHosts: [github.com, api.github.com]
+    config: {}
+  ~auth-oidc:
+    allowedHosts: []
+    config: {}

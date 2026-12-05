@@ -12,3 +12,4 @@
 /plugins/target/
 /plugins/dist/
 /template/*/node_modules/
+/build/

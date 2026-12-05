@@ -13,7 +13,12 @@ import (
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := studio.Run(ctx, os.Getenv("OPENGAMEBOX_DATABASE_URL")); err != nil {
+	err := studio.Run(ctx, studio.Options{
+		DatabaseURL: os.Getenv("OPENGAMEBOX_DATABASE_URL"),
+		Seed:        "config/studio.yaml",
+		Listening:   func(addr string) { log.Printf("openGameBox listening on %s", addr) },
+	})
+	if err != nil {
 		log.Fatal(err)
 	}
 }

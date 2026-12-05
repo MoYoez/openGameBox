@@ -14,7 +14,7 @@ RUN cargo build --locked --workspace --release --target wasm32-unknown-unknown \
     && mkdir /out \
     && for name in local github oidc; do cp "target/wasm32-unknown-unknown/release/auth_${name}.wasm" "/out/auth-${name}.wasm"; done
 
-FROM docker.io/library/golang:1.26-alpine AS core
+FROM docker.io/library/golang:1.27-alpine AS core
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

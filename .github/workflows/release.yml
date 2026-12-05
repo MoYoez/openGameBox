@@ -9,12 +9,9 @@ permissions:
   contents: write
 
 jobs:
-  windows:
-    runs-on: windows-latest
-    env:
-      # MinGit for the package that runs on machines without Git.
-      MINGIT_URL: https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/MinGit-2.56.1-64-bit.zip
-      CGO_ENABLED: "0"
+  # The browser build and the login plugins, which every package ships.
+  assets:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -22,9 +19,6 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
 
       - name: Build browser
         run: |
@@ -35,6 +29,33 @@ jobs:
         run: |
           rustup target add wasm32-unknown-unknown
           cargo build --locked --manifest-path plugins/Cargo.toml --workspace --target wasm32-unknown-unknown --release
+          mkdir -p plugins/dist
+          for name in local github oidc; do
+            cp "plugins/target/wasm32-unknown-unknown/release/auth_$name.wasm" "plugins/dist/auth-$name.wasm"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: assets
+          path: |
+            web/dist
+            plugins/dist
+
+  windows:
+    needs: assets
+    runs-on: windows-latest
+    env:
+      # MinGit for the package that runs on machines without Git.
+      MINGIT_URL: https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/MinGit-2.56.1-64-bit.zip
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: assets
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
 
       - name: Build studio and Harness
         run: |
@@ -46,9 +67,7 @@ jobs:
         run: |
           $base = 'dist/base'
           New-Item -ItemType Directory -Force "$base/plugins", "$base/config" | Out-Null
-          foreach ($name in 'local', 'github', 'oidc') {
-            Copy-Item "plugins/target/wasm32-unknown-unknown/release/auth_$name.wasm" "$base/plugins/auth-$name.wasm"
-          }
+          Copy-Item plugins/dist/*.wasm "$base/plugins"
           Copy-Item -Recurse template "$base/template"
           Copy-Item config/release.yaml "$base/config/studio.yaml"
 
@@ -85,9 +104,60 @@ jobs:
           name: windows-packages
           path: dist/*.zip
 
+  # The MyGo desktop app: macOS disk images, Windows installers, Linux archives and packages.
+  desktop:
+    needs: assets
+    name: desktop (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS, os: macos-latest, platform: "darwin/arm64,darwin/amd64", files: "build/desktop/**/*.dmg" }
+          - { name: Windows, os: ubuntu-latest, platform: "windows/amd64,windows/arm64", files: "build/desktop/**/opengamebox-setup-*.exe" }
+          - { name: Linux, os: ubuntu-latest, platform: "linux/amd64,linux/arm64", files: "build/desktop/**/*.tar.gz\nbuild/desktop/**/*.deb\nbuild/desktop/**/*.rpm" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: assets
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install NSIS, for the Windows installers
+        if: matrix.name == 'Windows'
+        run: sudo apt-get update && sudo apt-get install -y nsis
+
+      - name: Take the version from the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: cmd/desktop
+        run: |
+          jq --arg v "${GITHUB_REF_NAME#v}" '.version = $v' mygo.json > mygo.json.next
+          mv mygo.json.next mygo.json
+
+      - name: Build
+        working-directory: cmd/desktop
+        run: go tool mygo build -platform "${{ matrix.platform }}" .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.name }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [windows, desktop]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "{windows-packages,desktop-*}"
+          path: dist
+          merge-multiple: true
+
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" dist/*.zip --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes dist/*

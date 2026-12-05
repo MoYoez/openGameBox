@@ -1,0 +1,21 @@
+{
+  "name": "openGameBox",
+  "slug": "opengamebox",
+  "identifier": "io.github.moyoez.opengamebox",
+  "version": "0.1.0",
+  "resources": [
+    "../../config/desktop.yaml",
+    "../../template",
+    "../../plugins/dist/auth-local.wasm",
+    "../../plugins/dist/auth-github.wasm",
+    "../../plugins/dist/auth-oidc.wasm"
+  ],
+  "resourcesExclude": ["**/node_modules"],
+  "out": "../../build/desktop",
+  "linux": {
+    "comment": "和 Agent 一起做游戏的创作室",
+    "categories": ["Development"],
+    "depends": { "deb": ["git"], "rpm": ["git"] },
+    "formats": ["deb", "rpm"]
+  }
+}

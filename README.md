@@ -14,7 +14,7 @@ docker compose up --build -d
 
 ## 在主机上开发
 
-在项目根目录使用 Git、Go 1.26、Node.js 24 和 Rust 构建。Go 会把编译后的浏览器界面嵌入程序。Windows PowerShell 下运行以下命令。
+在项目根目录使用 Git、Go 1.27.4、Node.js 24 和 Rust 构建。Go 会把编译后的浏览器界面嵌入程序。Windows PowerShell 下运行以下命令。
 
 ```powershell
 npm --prefix web ci
@@ -32,16 +32,31 @@ $env:OPENGAMEBOX_DATABASE_URL = 'file:opengamebox.db'
 
 在 macOS 或 Linux 下，用 `go build -o opengamebox ./cmd/studio` 构建，然后运行 `OPENGAMEBOX_DATABASE_URL=file:opengamebox.db ./opengamebox`。
 
-## Windows 发行包
+## 发行包
 
-推送 `v*` 标签后，GitHub Actions 构建两个 Windows x64 压缩包并发布到 Release，手动运行工作流时只上传为构建产物。
+推送 `v*` 标签后，GitHub Actions 构建两个 Windows x64 压缩包和三个平台的桌面端，并发布到 Release，手动运行工作流时只上传为构建产物。桌面端的版本号取自标签。
 
 | 压缩包 | 适用 |
 | --- | --- |
 | `opengamebox-<版本>-windows-amd64-mingit.zip` | 电脑上没有 Git。包内附带 MinGit 2.56.1，启动脚本把它放在 PATH 最前面。 |
 | `opengamebox-<版本>-windows-amd64.zip` | 电脑上已安装 Git，使用系统的 Git。 |
+| `opengamebox-setup-<版本>-<架构>.exe` | 桌面端 Windows 安装包（amd64、arm64），没有代码签名，SmartScreen 会提示。 |
+| `opengamebox-<版本>-<架构>.dmg` | 桌面端 macOS 磁盘映像（arm64、amd64），只做了临时签名，其他 Mac 上 Gatekeeper 会拦截，需要在「隐私与安全性」里放行。 |
+| `opengamebox-<版本>-linux-<架构>.tar.gz`、`.deb`、`.rpm` | 桌面端 Linux 包（amd64、arm64），依赖 GTK 3、WebKitGTK 和 Git。 |
 
 解压后先运行 `start-studio.cmd`，打开 `http://127.0.0.1:8080` 完成向导，再运行 `start-harness.cmd` 连接本机 Harness。数据保存在解压目录的 `data`。发行包的初始配置来自 `config/release.yaml`，默认不开启公开链接。
+
+## 桌面端
+
+桌面端是一个 MyGo 应用（`cmd/desktop`），主核心和 Harness 在同一进程运行，窗口打开本机回环地址上的创作室，不依赖服务器。先按上一节构建网页和插件，再在 `cmd/desktop` 下构建：
+
+```powershell
+go tool mygo build -platform windows/amd64 -skip-installer .
+```
+
+产物在 `build/desktop/windows-amd64`，模板、插件 `.wasm` 和初始配置 `desktop.yaml` 放在可执行文件旁边。数据库和项目仓库保存在用户数据目录（Windows 为 `%AppData%\openGameBox`），Harness 工作目录在 `%LocalAppData%\openGameBox\harness\desktop`。创作室监听 `127.0.0.1:47780`，端口被占用时启动失败。首次打开按向导创建管理员、登记 Agent；Agent 只能用 `sandbox: local`。本机需要 Git、Agent 的启动命令和 Node.js。去掉 `-skip-installer` 会额外生成 NSIS 安装包。
+
+窗口隐藏系统标题栏，创作室顶栏充当标题栏，可拖动窗口，窗口按钮画在顶栏两端；页面画好后才显示窗口。再次启动会把已打开的窗口切到前台。新窗口打开的创作室页面（如试玩某一版）在应用内新窗口显示，其他链接交给默认浏览器。主核心或 Harness 意外停止时弹出错误对话框后退出；关闭主窗口即退出应用。应用图标是 `cmd/desktop/resources/icon.png`。
 
 ## 实例配置
 

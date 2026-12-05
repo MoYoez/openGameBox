@@ -2,7 +2,6 @@ package studio
 
 import (
 	"context"
-	"log"
 	"net/url"
 	"sync/atomic"
 
@@ -23,8 +22,22 @@ import (
 var tunnelMissing = api.Problem{Status: 404, Message: "未配置试玩隧道。"}
 var tunnelStarting = api.Problem{Status: 503, Message: "公开链接正在建立。"}
 
-func Run(ctx context.Context, databaseURL string) error {
-	db, err := database.Open(databaseURL)
+// Options start a studio. A server keeps its directories in the studio settings. The desktop app
+// sets Dirs to its user data and install directories, which replace them at every start.
+type Options struct {
+	DatabaseURL string
+	Seed        string
+	Dirs        *Dirs
+	// Listening is called with the address once the studio accepts connections.
+	Listening func(addr string)
+}
+
+type Dirs struct {
+	Data, Plugins, Templates string
+}
+
+func Run(ctx context.Context, opts Options) error {
+	db, err := database.Open(opts.DatabaseURL)
 	if err != nil {
 		return err
 	}
@@ -46,9 +59,12 @@ func Run(ctx context.Context, databaseURL string) error {
 	if err = auth.MigrateLocal(db); err != nil {
 		return err
 	}
-	cfg, err := settings.Load(db)
+	cfg, err := settings.Load(db, opts.Seed)
 	if err != nil {
 		return err
+	}
+	if d := opts.Dirs; d != nil {
+		cfg.DataDir, cfg.PluginDir, cfg.ProjectTemplate = d.Data, d.Plugins, d.Templates
 	}
 
 	router := gin.New()
@@ -117,6 +133,5 @@ func Run(ctx context.Context, databaseURL string) error {
 	if err := web.RegisterRoutes(router); err != nil {
 		return err
 	}
-	log.Printf("openGameBox listening on %s (%s)", cfg.Listen, db.Dialector.Name())
-	return serve(ctx, cfg, router, &publicURL)
+	return serve(ctx, cfg, router, &publicURL, opts.Listening)
 }

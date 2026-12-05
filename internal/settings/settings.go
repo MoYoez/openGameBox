@@ -13,30 +13,30 @@ import (
 )
 
 const studioSettingName = "studio"
-const studioSeedPath = "config/studio.yaml"
 
 type Setting struct {
 	Name string `gorm:"primaryKey"`
 	YAML string `gorm:"column:yaml;not null"`
 }
 
-func Load(db *gorm.DB) (Config, error) {
+// Load reads the studio settings, seeding them from the YAML at seedPath on first start and adding keys the seed gained since.
+func Load(db *gorm.DB, seedPath string) (Config, error) {
 	var row Setting
 	result := db.Where("name = ?", studioSettingName).Limit(1).Find(&row)
 	if result.Error != nil {
 		return Config{}, result.Error
 	}
 	if result.RowsAffected == 1 {
-		return upgrade(db, row)
+		return upgrade(db, row, seedPath)
 	}
 
-	seed, err := os.ReadFile(studioSeedPath)
+	seed, err := os.ReadFile(seedPath)
 	if err != nil {
 		return Config{}, err
 	}
 	cfg, err := decode(seed)
 	if err != nil {
-		return Config{}, fmt.Errorf("%s: %w", studioSeedPath, err)
+		return Config{}, fmt.Errorf("%s: %w", seedPath, err)
 	}
 	row = Setting{Name: studioSettingName, YAML: string(seed)}
 	created := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
@@ -49,10 +49,10 @@ func Load(db *gorm.DB) (Config, error) {
 	if err := db.Take(&row, "name = ?", studioSettingName).Error; err != nil {
 		return Config{}, err
 	}
-	return upgrade(db, row)
+	return upgrade(db, row, seedPath)
 }
 
-func upgrade(db *gorm.DB, row Setting) (Config, error) {
+func upgrade(db *gorm.DB, row Setting, seedPath string) (Config, error) {
 	var stored map[string]any
 	if err := yaml.Unmarshal([]byte(row.YAML), &stored); err != nil {
 		return Config{}, err
@@ -60,7 +60,7 @@ func upgrade(db *gorm.DB, row Setting) (Config, error) {
 	if stored == nil {
 		return Config{}, fmt.Errorf("studio YAML must be a mapping")
 	}
-	seed, err := os.ReadFile(studioSeedPath)
+	seed, err := os.ReadFile(seedPath)
 	if err != nil {
 		return Config{}, err
 	}

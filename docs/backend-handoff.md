@@ -536,6 +536,7 @@ ACP 推送的 `session/update` 原样作为 `task.update` 转给主核心。
 | `github.com/aymanbagabas/go-pty` | 作者终端的伪终端（pty、ConPTY） | Harness |
 | `@xterm/xterm`、`@xterm/addon-fit` | 终端模拟器 | 前端 |
 | `runsc`、`podman` | 隔离运行 | Harness 所在机器，仅 `sandbox: isolated` 需要 |
+| `github.com/egoist/mygo` v0.10.0 | 桌面端窗口和打包，要求 Go 1.27.3 及以上 | 桌面端 |
 
 ## 9. 实施顺序与验收
 
@@ -1120,6 +1121,7 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 
 | 日期 | 变更 | 涉及章节 |
 | --- | --- | --- |
+| 2026-12-06 | Go 升级到 1.27.4；新增桌面端 `cmd/desktop`（MyGo），主核心与 Harness 同进程，初始配置 `config/desktop.yaml`，接口不变 | 1、8 |
 | 2026-12-04 | 指哪改哪改为多处目标，每处带批注和截图 | 3、4.5、7.2、7.3 |
 | 2026-12-04 | Figma 改为 Agent 侧官方 MCP，取消内容源插件和集成接口 | 6、11.2、11.4 |
 | 2026-12-04 | 资料与账号：改名、头像、改密码、创建用户 | 12 |
@@ -1183,5 +1185,5 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 
 已解决：
 - 游戏模板和首个 Agent 见第 14.4、14.8 节，四个模板都用 canvas 渲染。
-- Extism Go SDK v1.7.1 在 Go 1.26 下可以编译和运行。
+- Extism Go SDK v1.7.1 在 Go 1.27.4 下可以编译和运行。
 - 第 9 节第 2、4 步已在 Debian 13（Docker 26 + runsc）上用 Codex 验收，过程中把隔离运行的凭据目录改为读写挂载。
