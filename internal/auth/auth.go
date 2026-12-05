@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MoYoez/openGameBox/internal/api"
@@ -58,12 +59,22 @@ var EmailInvalid = api.Problem{Status: 400, Message: "请填写有效的邮箱�
 var EmailTaken = api.Problem{Status: 409, Message: "这个邮箱已经注册。"}
 
 var noSession = api.Problem{Status: 401, Message: "请先登录创作室。"}
+var registrationClosed = api.Problem{Status: 403, Message: "实例还没设置完成，暂不开放注册。"}
 
 type Service struct {
-	DB       *gorm.DB
-	Entries  []Entry
-	DataDir  string
-	avatarMu sync.Mutex
+	DB      *gorm.DB
+	Entries []Entry
+	DataDir string
+	// SetupDone opens self-registration, so only the administrator gets in while the instance is being set up.
+	SetupDone atomic.Bool
+	avatarMu  sync.Mutex
+}
+
+// RequireSetupDone guards registration routes until setup completes.
+func (s *Service) RequireSetupDone(c *gin.Context) {
+	if !s.SetupDone.Load() {
+		api.Abort(c, registrationClosed)
+	}
 }
 
 func Current(c *gin.Context) Author { return c.MustGet(authorKey).(Author) }
@@ -164,7 +175,18 @@ func (s *Service) Register(v1 *gin.RouterGroup) {
 	s.registerAdmin(v1)
 	routes.PUT("/me/avatar", s.Require, s.uploadAvatar)
 	v1.GET("/authors/:authorId/avatar", s.Require, s.avatar)
-	routes.GET("/entries", func(c *gin.Context) { api.Success(c, 200, s.Entries) })
+	routes.GET("/entries", func(c *gin.Context) {
+		if s.SetupDone.Load() {
+			api.Success(c, 200, s.Entries)
+			return
+		}
+		entries := make([]Entry, len(s.Entries))
+		for i, e := range s.Entries {
+			e.RegisterURL = ""
+			entries[i] = e
+		}
+		api.Success(c, 200, entries)
+	})
 	routes.GET("/me", s.Require, func(c *gin.Context) { s.profile(c, Current(c)) })
 	routes.PATCH("/me", s.Require, s.updateMe)
 	routes.POST("/logout", s.Require, func(c *gin.Context) {

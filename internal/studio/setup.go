@@ -55,6 +55,11 @@ func registerSetup(v1 *gin.RouterGroup, identity *auth.Service, plugins *plugin.
 	if err != nil {
 		return err
 	}
+	var row settings.Setting
+	if err := identity.DB.Take(&row, "name = ?", setupKey).Error; err != nil {
+		return err
+	}
+	identity.SetupDone.Store(row.YAML == setupComplete)
 	v1.GET("/setup", s.read)
 	v1.POST("/setup/admin", s.createAdmin)
 	admin := v1.Group("/setup", identity.Require, func(c *gin.Context) {
@@ -191,5 +196,6 @@ func (s *setup) complete(c *gin.Context) {
 		api.Abort(c, err)
 		return
 	}
+	s.auth.SetupDone.Store(true)
 	s.state(c, true)
 }

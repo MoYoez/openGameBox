@@ -110,9 +110,15 @@ func Load(ctx context.Context, cfg settings.Config, svc *auth.Service, v1 *gin.R
 				return nil, fmt.Errorf("plugin %s requires unknown service %q", p.name, dep)
 			}
 		}
+		register := map[string]bool{}
+		for _, e := range p.entries {
+			register[e.RegisterURL] = e.RegisterURL != ""
+		}
 		for _, r := range p.routes {
 			path := "/plugins/" + p.name + r.Path
-			if r.Authenticated {
+			if register[api.Prefix+path] {
+				v1.Handle(r.Method, path, svc.RequireSetupDone, p.handler(r))
+			} else if r.Authenticated {
 				v1.Handle(r.Method, path, svc.Require, p.handler(r))
 			} else {
 				v1.Handle(r.Method, path, p.handler(r))

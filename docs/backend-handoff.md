@@ -726,6 +726,7 @@ Harness 断开时，它名下 `running` 的终端都改为 `exited`，`exitCode`
 
 - `auth-local` 的表单字段：`POST /register` 为 `name`、`email`、`password`；`POST /login` 为 `email`、`password`；`POST /users`（成员弹窗添加账号）为 `email`、`password`，名称默认取邮箱 `@` 前的部分。`subject` 取规范化后的邮箱（去掉首尾空白并转为小写），存储键为 `user:<邮箱>`。邮箱格式不对返回 400 `请填写有效的邮箱。`，已注册返回 409 `这个邮箱已经注册。`，登录失败返回 401 `邮箱或密码不正确。`。
 - `auth-local` 的 `config.registration` 为必填布尔值。为 `false` 时插件不登记 `POST /register`，登录入口不带 `registerUrl`，新账号只能由管理员通过 `POST /users` 添加。前端在「实例设置」里用「开放注册」开关修改，保存后重启实例生效。
+- 设置向导完成前一律不开放注册：`GET /v1/auth/entries` 不返回 `registerUrl`，插件登记的注册路由返回 403 `实例还没设置完成，暂不开放注册。`。这样管理员停在向导中途时，别人进不来也不会注册成普通成员后卡在「请用实例管理员账号继续设置」。
 - `POST /v1/setup/admin` 的请求体改为 `{"name","email","password"}`。
 - `Author` 增加 `Email *string`（JSON 为 `email`，外部登录拿不到邮箱时为 `null`）。GitHub 和 OIDC 登录时，取提供方返回的已验证邮箱。
 - `PATCH /v1/auth/me` 的请求体改为 `{"name","email"}`。改邮箱时同步更新该作者 `local` 身份的 `subject` 和存储键，新邮箱已被别人使用时返回 409。
@@ -1146,6 +1147,7 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 | 2026-12-05 | 讨论和执行合并为 `agent` 模式：可以只回答不改动，无改动时不提交、不算失败，回复文字流式显示 | 4 |
 | 2026-12-05 | 工具调用记录增加 `input`、`output`；`planFormat: json` 的方案也转发文本片段，解析成功后主核心清空回复的 `text` | 3、15.2 |
 | 2026-12-05 | 隔离运行时预设的凭据目录改为读写挂载，Codex 要在 `~/.codex` 写状态库 | 9、14.3、14.4 |
+| 2026-12-05 | 设置完成前不开放注册：登录入口不带 `registerUrl`，注册路由返回 403 | 12.1 |
 | 2026-12-05 | `auth-local` 增加必填配置 `registration`，关闭后不登记注册路由；实例设置增加「开放注册」开关 | 1、12.1 |
 | 2026-12-05 | 文档同步：模式改为 `agent`/`plan`，分支规则改为 `opengamebox-feat/*`，指哪改哪的作者消息记为 `agent`；接口不变 | 3、4.5、5.3、11.1、11.2、15.2、17 |
 
