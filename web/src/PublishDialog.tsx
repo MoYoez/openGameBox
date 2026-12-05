@@ -39,22 +39,22 @@ export function PublishDialog({ dialog, projectId, versionId, playable, admin, b
       <p className="faint share-note">玩家打开发布链接就能玩，不需要账号，也看不到项目。撤回后链接立即失效。</p>
       {admin && <section>
         <h3>发布当前版本 {short(versionId)}</h3>
-        <div className="setting-item">
-          <div><b>带金手指</b><small>玩家页面右上角出现金手指面板，可以使用游戏里声明的金手指</small></div>
-          <Switch checked={cheats} label="带金手指" onChange={setCheats} />
+        <div className="share-link">
+          <div className="publication-option">
+            <p><b>带金手指</b><span className="faint">玩家页面右上角出现金手指面板，可以使用游戏里声明的金手指</span></p>
+            <Switch checked={cheats} label="带金手指" onChange={setCheats} />
+          </div>
+          <button type="button" className="tool-button" disabled={!playable || create.isPending} onClick={() => create.mutate()}>
+            <md-ripple aria-hidden="true" /><Rocket size={14} />{playable ? '发布' : '这一版还不能玩'}
+          </button>
         </div>
-        <button type="button" className="tool-button" disabled={!playable || create.isPending} onClick={() => create.mutate()}>
-          <md-ripple aria-hidden="true" /><Rocket size={14} />{playable ? '发布' : '这一版还不能玩'}
-        </button>
       </section>}
       <section>
         <h3>已发布</h3>
         {list.isPending ? <p className="faint">正在读取…</p> : list.data?.length === 0 ? <p className="faint">还没有发布。</p> : <ul className="publication-list">
-          {list.data?.map(item => <li key={item.token} className="share-link-row">
+          {list.data?.map(item => <li key={item.token} className="share-link publication">
+            <div className="share-link-row">
             <span className="mono">{`${base}/p/${item.token.slice(0, 8)}…`}</span>
-            <span className="faint">版本 {short(item.versionId)}</span>
-            {admin ? <Switch checked={item.cheats} label="金手指" onChange={on => update.mutate({ token: item.token, versionId: item.versionId, cheats: on })} />
-              : <span className="faint">{item.cheats ? '带金手指' : '不带金手指'}</span>}
             <button type="button" className="icon-action small" aria-label="复制" data-tip={copied === item.token ? '已复制' : '复制链接'} onClick={() => copy(item.token)}>
               <md-ripple aria-hidden="true" /><Copy size={14} />
             </button>
@@ -65,6 +65,12 @@ export function PublishDialog({ dialog, projectId, versionId, playable, admin, b
             {admin && <button type="button" className="icon-action small" aria-label="撤回" data-tip="撤回这个发布，链接立即失效" onClick={() => remove.mutate(item.token)}>
               <md-ripple aria-hidden="true" /><Trash2 size={14} />
             </button>}
+            </div>
+            <div className="publication-option">
+              <span className="faint">版本 <span className="mono">{short(item.versionId)}</span></span>
+              {admin ? <label className="publication-cheats">金手指<Switch checked={item.cheats} label="金手指" onChange={on => update.mutate({ token: item.token, versionId: item.versionId, cheats: on })} /></label>
+                : <span className="faint">{item.cheats ? '带金手指' : '不带金手指'}</span>}
+            </div>
           </li>)}
         </ul>}
       </section>

@@ -1198,8 +1198,12 @@ a.icon-action { color: var(--muted); text-decoration: none; }
 .share-link p { display: grid; gap: 2px; font-size: 13px; }
 .share-link p .faint { font-size: 12px; }
 .share-link-row { display: flex; align-items: center; gap: 4px; font-size: 12px; }
-.publication-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.share-link-row .mono { margin-right: auto; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.publication-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.share-link.publication + .share-link.publication { margin-top: 0; }
+.publication-option { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; }
+.publication-option p { display: grid; gap: 2px; font-size: 13px; }
+.publication-cheats { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); }
+.share-link-row .mono { flex: 1; min-width: 0; margin-right: auto; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
 .share-link .tool-button { justify-self: start; display: inline-flex; align-items: center; gap: 6px; margin: 0; background: var(--surface); }
 .member-list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
 .member-list li { display: flex; align-items: center; gap: 10px; min-height: 40px; font-size: 13px; }
