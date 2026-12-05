@@ -1012,7 +1012,9 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 - `opengamebox.yaml` 增加两个可选项，解析时校验，不合法时构建和读取都报错：
   - `properties: [{key, name, min, max, step, default}]`：要求 `min < max`、`step > 0`、`default` 在范围内。
   - `cheats: [{id, name, kind}]`：`kind` 为 `toggle` 或 `action`。
-- `GET /v1/projects/{id}/versions/{version}/game-config`：返回该版本声明的 `{"properties":[…],"cheats":[…]}`，没有声明时为空数组。
+  - `viewport: {width, height}`：作者推荐的画面尺寸，要求都是正整数。不写表示画面随窗口自适应。
+- `GET /v1/projects/{id}/versions/{version}/game-config`：返回该版本声明的 `{"properties":[…],"cheats":[…],"viewport":{…}|null}`，没有声明时为空数组和 `null`。
+- 有 `viewport` 时，创作室试玩区在「自适应」设备下把游戏按这个尺寸布局，再等比缩放（可放大也可缩小）铺进试玩区，全屏时同样处理；选桌面、平板、手机时仍按设备尺寸。发布的玩家页面（15.21）也按这个尺寸等比缩放到窗口。没有 `viewport` 时两处都铺满。Harness 的制作提示词说明了何时写它；2D 模板写 960×540，互动叙事模板写 1280×720。
 - `/play/{projectId}/{versionId}/index.html` 返回时，主核心在 `<head>` 开头注入桥接脚本，游戏里可用 `window.openGameBox`：
   - `properties(defaults)` 返回带上创作室数值的对象，之后原地更新。
   - `cheat(id, handler)`：toggle 收到 `true/false`，action 无参数调用。
@@ -1162,6 +1164,7 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 | 2026-12-05 | 讨论和执行合并为 `agent` 模式：可以只回答不改动，无改动时不提交、不算失败，回复文字流式显示 | 4 |
 | 2026-12-05 | 工具调用记录增加 `input`、`output`；`planFormat: json` 的方案也转发文本片段，解析成功后主核心清空回复的 `text` | 3、15.2 |
 | 2026-12-05 | 隔离运行时预设的凭据目录改为读写挂载，Codex 要在 `~/.codex` 写状态库 | 9、14.3、14.4 |
+| 2026-12-06 | `opengamebox.yaml` 增加可选 `viewport`，`game-config` 返回它；试玩区「自适应」和玩家页面按推荐尺寸等比缩放 | 15.10 |
 | 2026-12-06 | 实时协作的 peers 增加 avatarUrl；前端不显示自己账号的其他页面，同一人多页面只显示一个头像 | 15.16 |
 | 2026-12-06 | 发布给玩家：`publications` 接口和 `/p/{token}/` 玩家页面，可选金手指面板；`/play` 改为限项目成员和分享令牌持有者 | 4、13、15.15、15.21 |
 | 2026-12-06 | 终端输入改走项目事件 WebSocket 的 `terminal.input` 帧，拒绝时回 `terminal.rejected`；删除 `POST .../terminals/{terminalId}/input` | 11.7 |

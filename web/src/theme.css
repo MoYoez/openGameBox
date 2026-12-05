@@ -1010,6 +1010,7 @@ button.context-meter:hover { background: var(--container); }
 @keyframes menu-back { from { opacity: 0; transform: translateX(-16px); } }
 .device-room { position: absolute; inset: 0; }
 .device-room[data-device] { inset: 12px 12px 28px; }
+.device-room[data-viewport] .device-screen { border-radius: 0; box-shadow: none; }
 .device-screen { position: absolute; top: 50%; left: 50%; overflow: hidden; border-radius: 14px; background: #000; box-shadow: 0 0 0 6px #27272a, 0 12px 32px #00000080; transform-origin: center; }
 .device-room[data-device="desktop"] .device-screen { border-radius: 6px; box-shadow: 0 0 0 4px #27272a, 0 12px 32px #00000080; }
 .device-size { position: absolute; right: 0; bottom: -22px; left: 0; color: #80848a; font-size: 11px; text-align: center; }

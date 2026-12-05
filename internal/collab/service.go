@@ -207,7 +207,7 @@ func (s *Service) Register(router *gin.Engine, v1 *gin.RouterGroup, project *gin
 			api.Abort(c, err)
 			return
 		}
-		api.Success(c, 200, gin.H{"properties": append([]repo.Property{}, cfg.Properties...), "cheats": append([]repo.Cheat{}, cfg.Cheats...)})
+		api.Success(c, 200, gin.H{"properties": append([]repo.Property{}, cfg.Properties...), "cheats": append([]repo.Cheat{}, cfg.Cheats...), "viewport": cfg.Viewport})
 	})
 	project.GET("/versions/:version/files", func(c *gin.Context) {
 		files, err := s.repos.Files(c.Request.Context(), projectID(c), c.Param("version"))

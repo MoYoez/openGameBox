@@ -350,9 +350,11 @@ export const listConversations = (id: string) => request<Conversation[]>(project
 export const createConversation = (id: string, seedId: number | null) => request<Conversation>(project(id) + '/conversations', sendJSON('POST', { seedId }))
 export interface GameProperty { key: string; name: string; min: number; max: number; step: number; default: number }
 export interface GameCheat { id: string; name: string; kind: 'toggle' | 'action' }
+// GameViewport is the size a game is made for, when its author recommends one.
+export interface GameViewport { width: number; height: number }
 export const gameConfigKey = (id: string, version: string) => ['projects', id, 'game-config', version] as const
 export const getGameConfig = (id: string, version: string) =>
-  request<{ properties: GameProperty[]; cheats: GameCheat[] }>(project(id) + '/versions/' + version + '/game-config')
+  request<{ properties: GameProperty[]; cheats: GameCheat[]; viewport: GameViewport | null }>(project(id) + '/versions/' + version + '/game-config')
 
 export type SkillScope = 'project' | 'account'
 export interface CustomSkill {

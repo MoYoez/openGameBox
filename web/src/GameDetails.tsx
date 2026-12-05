@@ -6,7 +6,7 @@ import '@material/web/button/filled-button.js'
 import '@material/web/ripple/ripple.js'
 import {
   answerPermission, eventsUrl, getTunnel, killTerminal, resizeTerminal, listTerminals, startTerminal, terminalOutput, terminalsKey, getVersions, harnessesKey, listHarnesses, listMessages, listTasks, meKey,
-  mergeVersion, messagesKey, stopTask, savePlanDocument, accessKey, getAccess, shareToken, compactConversation, conversationsKey, pinConversation, deleteConversation, createConversation, listConversations, playUrl, postMessage, postTask, tasksKey, versionsKey,
+  mergeVersion, messagesKey, stopTask, savePlanDocument, accessKey, getAccess, gameConfigKey, getGameConfig, shareToken, compactConversation, conversationsKey, pinConversation, deleteConversation, createConversation, listConversations, playUrl, postMessage, postTask, tasksKey, versionsKey,
 } from './api'
 import type {
   AgentChoice, Attachment, Author, ChatMode, Commit, Conversation, PlanEntry, SystemEvent, Terminal, TerminalSize, ToolCallRecord, FileChange, GitOperation, Message, ProjectEvent, StreamUpdate, Task, TaskInput, TaskState,
@@ -413,6 +413,10 @@ function ProjectStudio({ game }: { game: Project }) {
   const stage = useRef<HTMLDivElement>(null)
   const frame = useRef<HTMLIFrameElement>(null)
   const access = useQuery({ queryKey: accessKey(id), queryFn: () => getAccess(id) })
+  // The shown version's recommended size, which the play stage lays the game out at.
+  const shownVersion = versions.data && (head && versions.data.commits.some(commit => commit.id === head) ? head : versions.data.currentVersionId)
+  const gameConfig = useQuery({ queryKey: gameConfigKey(id, shownVersion!), queryFn: () => getGameConfig(id, shownVersion!), enabled: shownVersion !== undefined })
+  const viewport = gameConfig.data?.viewport ?? null
   const viewer = access.data?.role === 'viewer'
   const shareDialog = useRef<HTMLDialogElement>(null)
   const publishDialog = useRef<HTMLDialogElement>(null)
@@ -1024,7 +1028,7 @@ function ProjectStudio({ game }: { game: Project }) {
       tools: <>
         <Picker label="试玩设备" className="device-picker" value={device} onChange={value => chooseDevice(value as DeviceId)}
           groups={[{ label: '试玩设备', options: (Object.keys(devices) as DeviceId[]).map(key => ({
-            value: key, label: <>{devices[key].icon}{devices[key].name}</>, detail: devices[key].width ? `${devices[key].width}×${devices[key].height}` : '铺满试玩区',
+            value: key, label: <>{devices[key].icon}{devices[key].name}</>, detail: devices[key].width ? `${devices[key].width}×${devices[key].height}` : viewport ? `按游戏推荐的 ${viewport.width}×${viewport.height} 等比缩放` : '游戏没有推荐尺寸，铺满试玩区',
           })) }]}>
           <span data-tip={`试玩设备：${devices[device].name}`}>{devices[device].icon}</span>
         </Picker>
@@ -1058,7 +1062,7 @@ function ProjectStudio({ game }: { game: Project }) {
         <div ref={stage} className="play-stage" data-status={building ? 'building' : 'done'} data-picking={picking || undefined}>
           {building ? <p className="mono">#{building.id} {stateLabel[building.state]} → {building.branch}<Dots /></p>
             : failedFollow ? <p className="mono">#{failedFollow.id} 失败：{failedFollow.errorMessage}</p>
-              : current.playable ? <DeviceScreen device={device} landscape={landscape}>
+              : current.playable ? <DeviceScreen device={device} landscape={landscape} viewport={viewport}>
                 <iframe key={`${headId}-${run}`} ref={frame} onLoad={event => watchGame(event.currentTarget)} className="play-frame" src={playUrl(id, headId)} title={`试玩 ${short(headId)}`} />
                 {picking && <PickLayer frame={frame} versionId={headId} onPick={pick} onCancel={() => { setPicking(false); live?.setPresence({ region: null }) }}
                   onRegion={region => live?.setPresence({ region: region ?? null })} />}

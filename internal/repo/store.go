@@ -37,6 +37,14 @@ type BuildConfig struct {
 	// The play page changes both live through the bridge injected into index.html.
 	Properties []Property `yaml:"properties,omitempty" json:"properties"`
 	Cheats     []Cheat    `yaml:"cheats,omitempty" json:"cheats"`
+	// Viewport is the size the game is made for. Play pages show the game at this size, scaled to fit;
+	// without it the game fills the space it gets.
+	Viewport *Viewport `yaml:"viewport,omitempty" json:"viewport"`
+}
+
+type Viewport struct {
+	Width  int `yaml:"width" json:"width"`
+	Height int `yaml:"height" json:"height"`
 }
 
 type Property struct {
@@ -98,6 +106,9 @@ func ParseBuild(b []byte) (BuildConfig, error) {
 		if c.ID == "" || c.Name == "" || c.Kind != "toggle" && c.Kind != "action" {
 			return cfg, fmt.Errorf("opengamebox.yaml cheat %q needs id, name and kind toggle or action", c.ID)
 		}
+	}
+	if v := cfg.Viewport; v != nil && (v.Width < 1 || v.Height < 1) {
+		return cfg, errors.New("opengamebox.yaml viewport needs a positive width and height")
 	}
 	return cfg, nil
 }

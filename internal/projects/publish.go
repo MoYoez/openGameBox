@@ -169,29 +169,26 @@ func (h handler) published(c *gin.Context) {
 		api.Abort(c, err)
 		return
 	}
-	cheats := []repo.Cheat{}
-	if p.Cheats {
-		text, err := h.repos.FileText(ctx, p.ProjectID, p.VersionID, repo.BuildFile)
-		if err != nil {
-			api.Abort(c, err)
-			return
-		}
-		cfg, err := repo.ParseBuild([]byte(text))
-		if err != nil {
-			api.Abort(c, err)
-			return
-		}
-		cheats = append(cheats, cfg.Cheats...)
+	text, err := h.repos.FileText(ctx, p.ProjectID, p.VersionID, repo.BuildFile)
+	if err != nil {
+		api.Abort(c, err)
+		return
+	}
+	cfg, err := repo.ParseBuild([]byte(text))
+	if err != nil {
+		api.Abort(c, err)
+		return
 	}
 	c.Header("Content-Type", "text/html; charset=utf-8")
 	c.Header("Cache-Control", "no-cache")
-	if err = playerPage.Execute(c.Writer, gin.H{"Name": project.Name, "Cheats": cheats, "Panel": p.Cheats}); err != nil {
+	if err = playerPage.Execute(c.Writer, gin.H{"Name": project.Name, "Cheats": cfg.Cheats, "Panel": p.Cheats, "Viewport": cfg.Viewport}); err != nil {
 		api.Abort(c, err)
 	}
 }
 
-// playerPage frames the game and, for a publication with cheats, adds a collapsible panel that
-// drives them through the same bridge messages as the studio's play page.
+// playerPage frames the game, at its recommended size scaled to fit the window when it declares one,
+// and for a publication with cheats adds a collapsible panel that drives them through the same
+// bridge messages as the studio's play page.
 var playerPage = template.Must(template.New("player").Parse(`<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -201,6 +198,7 @@ var playerPage = template.Must(template.New("player").Parse(`<!doctype html>
 <style>
   html, body { margin: 0; height: 100%; background: #0f1115; font-family: system-ui, "Noto Sans SC", sans-serif; }
   iframe { display: block; width: 100%; height: 100%; border: 0; }
+  iframe[data-fixed] { position: fixed; top: 50%; left: 50%; transform-origin: center; }
   .cheats { position: fixed; top: 12px; right: 12px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
   .cheats button { border: 0; border-radius: 999px; padding: 6px 14px; font: inherit; font-size: 13px; cursor: pointer; background: #ffffffe6; color: #1f2937; box-shadow: 0 2px 8px #0005; }
   .cheats button[aria-pressed="true"] { background: #facc15; color: #111827; }
@@ -210,7 +208,14 @@ var playerPage = template.Must(template.New("player").Parse(`<!doctype html>
 </style>
 </head>
 <body>
-<iframe id="game" src="game/" title="{{.Name}}" allow="fullscreen; gamepad; autoplay"></iframe>
+<iframe id="game" src="game/" title="{{.Name}}" allow="fullscreen; gamepad; autoplay"{{with .Viewport}} data-fixed style="width: {{.Width}}px; height: {{.Height}}px"{{end}}></iframe>
+{{with .Viewport}}<script>
+  // The game is laid out at its recommended size and scaled, up or down, to fit the window.
+  const frame = document.getElementById('game')
+  const fit = () => { frame.style.transform = 'translate(-50%, -50%) scale(' + Math.min(innerWidth / {{.Width}}, innerHeight / {{.Height}}) + ')' }
+  addEventListener('resize', fit)
+  fit()
+</script>{{end}}
 {{if .Panel}}<div class="cheats" id="cheats">
   <button type="button" id="toggle" aria-expanded="false">金手指</button>
   <div class="cheat-list">

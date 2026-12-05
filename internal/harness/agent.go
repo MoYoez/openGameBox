@@ -170,7 +170,8 @@ const gameConfigPrompt = "按职责把代码拆成多个模块文件，例如 sr
 	"现有工程是单个 JavaScript 文件时，等作者要求较大改动时再顺带迁移，迁移后行为保持不变。\n" +
 	"手感、难度这类作者可能想调的数值写成游戏属性：在 opengamebox.yaml 的 properties 里声明 {key, name, min, max, step, default}，" +
 	"代码里用 const config = openGameBox.properties({key: 默认值}) 读取，并且每帧从 config 取值。" +
-	"便于测试的金手指在 cheats 里声明 {id, name, kind: toggle 或 action}，代码里用 openGameBox.cheat(id, 处理函数) 注册，toggle 的处理函数收到 true 或 false。\n"
+	"便于测试的金手指在 cheats 里声明 {id, name, kind: toggle 或 action}，代码里用 openGameBox.cheat(id, 处理函数) 注册，toggle 的处理函数收到 true 或 false。" +
+	"游戏按固定画面尺寸设计时（例如像素风或 16:9 的画布），在 opengamebox.yaml 写 viewport: {width, height}，试玩页会按这个尺寸等比缩放显示；画面随窗口自适应时不写。\n"
 
 const jsonPlanPrompt = `和作者制定游戏制作方案。本轮只读，不要修改任何文件。回复只包含一个 JSON 对象，不要加代码块或其他文字，格式为：
 {"summary":"目标与思路，Markdown，至少三段：现状、目标、做法","entries":[{"content":"步骤标题","priority":"high","detail":"具体做法，Markdown，写清改哪些函数、数据怎么变","files":["src/player.ts"]}],"risks":["可能影响的其他关卡或玩法"],"acceptance":["怎样算做完，作者试玩时看什么"]}
