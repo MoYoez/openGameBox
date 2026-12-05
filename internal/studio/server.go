@@ -22,18 +22,19 @@ import (
 var tunnelMissing = api.Problem{Status: 404, Message: "未配置试玩隧道。"}
 var tunnelStarting = api.Problem{Status: 503, Message: "公开链接正在建立。"}
 
-// Options start a studio. A server keeps its directories in the studio settings. The desktop app
-// sets Dirs to its user data and install directories, which replace them at every start.
+// Options start a studio. A server keeps its address and directories in the studio settings. The
+// desktop app sets Local to the port the user chose and its user data and install directories,
+// which replace them at every start.
 type Options struct {
 	DatabaseURL string
 	Seed        string
-	Dirs        *Dirs
+	Local       *Local
 	// Listening is called with the address once the studio accepts connections.
 	Listening func(addr string)
 }
 
-type Dirs struct {
-	Data, Plugins, Templates string
+type Local struct {
+	Listen, Data, Plugins, Templates string
 }
 
 func Run(ctx context.Context, opts Options) error {
@@ -63,8 +64,8 @@ func Run(ctx context.Context, opts Options) error {
 	if err != nil {
 		return err
 	}
-	if d := opts.Dirs; d != nil {
-		cfg.DataDir, cfg.PluginDir, cfg.ProjectTemplate = d.Data, d.Plugins, d.Templates
+	if l := opts.Local; l != nil {
+		cfg.Listen, cfg.DataDir, cfg.PluginDir, cfg.ProjectTemplate = l.Listen, l.Data, l.Plugins, l.Templates
 	}
 
 	router := gin.New()

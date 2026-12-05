@@ -1,5 +1,6 @@
-// Command desktop is the openGameBox desktop app: the studio and its Harness run in this process,
-// on the loopback address, and a window shows the studio.
+// Command desktop is the openGameBox desktop app. A launcher chooses where the studio runs: on this
+// computer, where the studio and its Harness run in this process on the loopback address, or on a
+// server, whose studio the window shows.
 package main
 
 import (
@@ -8,12 +9,15 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/MoYoez/openGameBox/internal/harness"
 	"github.com/MoYoez/openGameBox/internal/studio"
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 )
 
 // harnessID is the Harness that config/desktop.yaml registers.
@@ -22,9 +26,21 @@ const harnessID = "desktop"
 // mastheadHeight is the height of the studio's masthead, which serves as the window's title bar.
 const mastheadHeight = 56
 
+// desktop holds what the app runs, from the launcher to the studio's window.
+type desktop struct {
+	ctx      context.Context
+	data     string
+	res      string
+	launcher *mygo.Window
+	view     *launcher
+	// front is the window a second start of the app brings forward.
+	front atomic.Pointer[mygo.Window]
+	// services are the studio and Harness running in this process, which quitting waits for.
+	services sync.WaitGroup
+}
+
 func main() {
 	mygo.App.SetName("openGameBox")
-	// Starting the app again brings the running one to the front.
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
@@ -36,64 +52,103 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	database := "file:" + filepath.ToSlash(filepath.Join(data, "opengamebox.db"))
-
-	ctx, cancel := context.WithCancel(context.Background())
-	// The studio and the Harness run until the app quits; either ending sooner is a failure.
-	ended := make(chan error, 2)
-	listening := make(chan string, 1)
-	stopped := make(chan struct{})
-	go func() {
-		err := studio.Run(ctx, studio.Options{
-			DatabaseURL: database,
-			Seed:        filepath.Join(res, "desktop.yaml"),
-			Dirs:        &studio.Dirs{Data: filepath.Join(data, "data"), Plugins: res, Templates: filepath.Join(res, "template")},
-			Listening:   func(addr string) { listening <- addr },
-		})
-		ended <- fmt.Errorf("创作室停止了：%v", err)
-	}()
-	wait := func(n int) {
-		for range n {
-			if err := <-ended; ctx.Err() == nil {
-				mygo.Dialog.Error("openGameBox 无法继续运行", err.Error())
-				os.Exit(1)
-			}
-		}
-		close(stopped)
+	choicePath := filepath.Join(data, "launcher.json")
+	last, err := loadChoice(choicePath)
+	if err != nil {
+		log.Fatal(err)
+	}
+	icon, err := os.ReadFile(filepath.Join(res, "icon.png"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	logo, err := ui.DecodeBitmap(icon)
+	if err != nil {
+		log.Fatal(err)
 	}
 
-	var shown atomic.Pointer[mygo.Window]
-	mygo.App.OnSecondInstance(func([]string, string) {
-		if win := shown.Load(); win != nil {
-			win.Restore()
-			win.Focus()
+	ctx, cancel := context.WithCancel(context.Background())
+	d := &desktop{ctx: ctx, data: data, res: res}
+	d.view = &launcher{logo: logo, port: float64(last.Port), server: last.Server}
+	if last.Remote {
+		d.view.where = onServer
+	}
+	d.view.start = func(ch choice) {
+		if err := saveChoice(choicePath, ch); err != nil {
+			d.view.failed(err.Error())
+			return
 		}
+		if ch.Remote {
+			d.show(strings.TrimRight(ch.Server, "/"))
+			return
+		}
+		go d.local(ch.Port)
+	}
+
+	mygo.App.OnSecondInstance(func([]string, string) {
+		win := d.front.Load()
+		win.Restore()
+		win.Focus()
 	})
 	mygo.App.WhenReady(func() {
-		go func() {
-			select {
-			case addr := <-listening:
-				core := "http://" + addr
-				go func() { ended <- fmt.Errorf("本机 Harness 停止了：%v", harness.Run(ctx, "", core, harnessID)) }()
-				shown.Store(open(core))
-				wait(2)
-			case err := <-ended:
-				ended <- err
-				wait(1)
-			}
-		}()
+		d.launcher = mygo.NewWindow(mygo.WindowOptions{
+			Title: "openGameBox", Width: 480, Height: 420, DisableResize: true, DisableMaximize: true,
+			TitleBarStyle: mygo.TitleBarHidden, Content: ui.View(d.view.view),
+		})
+		d.front.Store(d.launcher)
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
 	}
 	cancel()
-	<-stopped
+	d.services.Wait()
 }
 
-// open shows the studio in a window whose title bar is the studio's masthead. The window appears
-// once the page has painted. Links that open a new window show the studio's own pages, such as a
-// version to play, in a window of the app, and other addresses in the default browser.
-func open(core string) *mygo.Window {
+// local runs the studio on port and its Harness in this process. A studio that fails to start, as
+// on a port another program holds, returns the user to the launcher; once the studio's window is
+// open, either of them ending before the app quits is a failure that ends the app.
+func (d *desktop) local(port int) {
+	studioEnded := make(chan error, 1)
+	harnessEnded := make(chan error, 1)
+	listening := make(chan string, 1)
+	d.services.Go(func() {
+		studioEnded <- studio.Run(d.ctx, studio.Options{
+			DatabaseURL: "file:" + filepath.ToSlash(filepath.Join(d.data, "opengamebox.db")),
+			Seed:        filepath.Join(d.res, "desktop.yaml"),
+			Local: &studio.Local{
+				Listen: "127.0.0.1:" + strconv.Itoa(port), Data: filepath.Join(d.data, "data"),
+				Plugins: d.res, Templates: filepath.Join(d.res, "template"),
+			},
+			Listening: func(addr string) { listening <- addr },
+		})
+	})
+	var addr string
+	select {
+	case err := <-studioEnded:
+		d.launcher.Update(func() { d.view.failed(fmt.Sprintf("创作室没能启动：%v", err)) })
+		return
+	case addr = <-listening:
+	}
+	core := "http://" + addr
+	d.services.Go(func() { harnessEnded <- harness.Run(d.ctx, "", core, harnessID) })
+	d.show(core)
+	var stopped string
+	select {
+	case err := <-studioEnded:
+		stopped = fmt.Sprintf("创作室停止了：%v", err)
+	case err := <-harnessEnded:
+		stopped = fmt.Sprintf("本机 Harness 停止了：%v", err)
+	}
+	if d.ctx.Err() == nil {
+		mygo.Dialog.Error("openGameBox 无法继续运行", stopped)
+		os.Exit(1)
+	}
+}
+
+// show opens the studio at core in a window whose title bar is the studio's masthead, and closes
+// the launcher. The window appears once the page has painted. Links that open a new window show
+// the studio's own pages, such as a version to play, in a window of the app, and other addresses
+// in the default browser. Closing the studio's window quits the app.
+func (d *desktop) show(core string) {
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title: "openGameBox", URL: core + "/", Width: 1360, Height: 860, MinWidth: 720, MinHeight: 480, StateKey: "studio",
 		TitleBarStyle: mygo.TitleBarHidden, TitleBarHeight: mastheadHeight, BackgroundColor: "#ffffff", Hidden: true,
@@ -109,5 +164,6 @@ func open(core string) *mygo.Window {
 		}
 		return nil
 	})
-	return win
+	d.front.Store(win)
+	d.launcher.Close()
 }

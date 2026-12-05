@@ -48,13 +48,13 @@ $env:OPENGAMEBOX_DATABASE_URL = 'file:opengamebox.db'
 
 ## 桌面端
 
-桌面端是一个 MyGo 应用（`cmd/desktop`），主核心和 Harness 在同一进程运行，窗口打开本机回环地址上的创作室，不依赖服务器。先按上一节构建网页和插件，再在 `cmd/desktop` 下构建：
+桌面端是一个 MyGo 应用（`cmd/desktop`）。每次启动先显示启动器（MyGo 原生界面），选择创作室在哪里运行：「这台电脑」在本进程里运行主核心和 Harness，窗口打开本机回环地址上的创作室，不依赖服务器，端口可自选；「远程服务器」填写已部署的创作室地址，窗口直接打开它，Agent 由服务器那边的 Harness 运行。上次的选择记在用户数据目录的 `launcher.json`，下次启动时预先选好。先按上一节构建网页和插件，再在 `cmd/desktop` 下构建：
 
 ```powershell
 go tool mygo build -platform windows/amd64 -skip-installer .
 ```
 
-产物在 `build/desktop/windows-amd64`，模板、插件 `.wasm` 和初始配置 `desktop.yaml` 放在可执行文件旁边。数据库和项目仓库保存在用户数据目录（Windows 为 `%AppData%\openGameBox`），Harness 工作目录在 `%LocalAppData%\openGameBox\harness\desktop`。创作室监听 `127.0.0.1:47780`，端口被占用时启动失败。首次打开按向导创建管理员、登记 Agent；Agent 只能用 `sandbox: local`。本机需要 Git、Agent 的启动命令和 Node.js。去掉 `-skip-installer` 会额外生成 NSIS 安装包。
+产物在 `build/desktop/windows-amd64`，模板、插件 `.wasm` 和初始配置 `desktop.yaml` 放在可执行文件旁边。数据库和项目仓库保存在用户数据目录（Windows 为 `%AppData%\openGameBox`），Harness 工作目录在 `%LocalAppData%\openGameBox\harness\desktop`。本机运行时创作室只监听 127.0.0.1，默认端口 47780；端口被占用时启动器显示原因，换一个端口再启动即可。首次打开按向导创建管理员、登记 Agent；Agent 只能用 `sandbox: local`。本机需要 Git、Agent 的启动命令和 Node.js。去掉 `-skip-installer` 会额外生成 NSIS 安装包。
 
 窗口隐藏系统标题栏，创作室顶栏充当标题栏，可拖动窗口，窗口按钮画在顶栏两端；页面画好后才显示窗口。再次启动会把已打开的窗口切到前台。新窗口打开的创作室页面（如试玩某一版）在应用内新窗口显示，其他链接交给默认浏览器。主核心或 Harness 意外停止时弹出错误对话框后退出；关闭主窗口即退出应用。应用图标是 `cmd/desktop/resources/icon.png`。
 
