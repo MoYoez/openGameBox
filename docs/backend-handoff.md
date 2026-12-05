@@ -192,7 +192,7 @@ type Task struct {
 	Operation       string       `json:"operation,omitempty"`       // kind=git：rebase | cherry-pick | revert
 	SubjectID       string       `json:"subjectId,omitempty"`       // kind=git：被操作的提交
 	BaseVersionID   string       `json:"baseVersionId"`
-	Branch          string       `json:"branch"`                    // kind≠plan：draft/<n>
+	Branch          string       `json:"branch"`                    // kind≠plan：opengamebox-feat/<功能>-<n>，旧任务为 draft/<n>
 	ExpectedTip     string       `json:"-"`                         // 推送前分支应有的值，空串表示分支尚不存在
 	State           string       `json:"state" gorm:"not null"`     // queued | running | succeeded | failed
 	ResultVersionID string       `json:"resultVersionId,omitempty"`
@@ -217,7 +217,7 @@ type PermissionOption struct {
 
 版本元数据不单独建表，Git 是唯一来源：
 - 当前版本就是 `refs/heads/main`。
-- 草稿分支就是 `refs/heads/draft/<n>`。
+- 功能分支就是 `refs/heads/opengamebox-feat/<功能>-<n>`，旧的草稿分支 `refs/heads/draft/<n>` 照常列出。
 - 提交和任务的对应关系写在提交信息的 trailer `OpenGameBox-Task: <taskId>` 里。
 
 ## 4. 浏览器接口
@@ -286,12 +286,12 @@ type PermissionOption struct {
 | kind | 请求体 | 说明 |
 | --- | --- | --- |
 | `build` | `{"kind":"build","messageId":19,"baseVersionId":"…"}` | 确认一条方案。`messageId` 必须是 `plan.state=ready` 的 Agent 消息，Harness 和 Agent 沿用这条消息的。同一条方案只能确认一次，重复确认返回 409 `这份方案已经开始制作。`。 |
-| `target` | `{"kind":"target","text":"","harnessId":"…","agentId":"…","targets":[{"target":{…},"comment":"这块平台挪高一点","screenshot":"<base64 PNG>"}],"attachments":[]}` | 指哪改哪，一次可以指定多处，每处带一条批注。`text` 是整体补充，可以为空，但 `text` 和所有 `comment` 不能同时为空（400 `请写下要怎么改。`）。各处的 `target.versionId` 必须相同。主核心写入一条带 `targets` 的作者消息（`mode=execute`）和一条 Agent 回复消息（`plan.state=ready`，条目由 Harness 运行时推送），以 `target.versionId` 作为起点。`element` 和 `region` 目标的 `screenshot` 是前端从游戏 canvas 裁出的目标区域；目标区域里没有 canvas 时省略。每处的截图存到 `{dataDir}/targets/{taskId}-{序号}.png`，消息里的 `targets[]` 保存为 `{"target","comment","screenshotUrl"}`。`kind=file` 时 `path` 必须存在于该提交中，否则 404。 |
+| `target` | `{"kind":"target","text":"","harnessId":"…","agentId":"…","targets":[{"target":{…},"comment":"这块平台挪高一点","screenshot":"<base64 PNG>"}],"attachments":[]}` | 指哪改哪，一次可以指定多处，每处带一条批注。`text` 是整体补充，可以为空，但 `text` 和所有 `comment` 不能同时为空（400 `请写下要怎么改。`）。各处的 `target.versionId` 必须相同。主核心写入一条带 `targets` 的作者消息（`mode=agent`）和一条 Agent 回复消息（`plan.state=ready`，条目由 Harness 运行时推送），以 `target.versionId` 作为起点。`element` 和 `region` 目标的 `screenshot` 是前端从游戏 canvas 裁出的目标区域；目标区域里没有 canvas 时省略。每处的截图存到 `{dataDir}/targets/{taskId}-{序号}.png`，消息里的 `targets[]` 保存为 `{"target","comment","screenshotUrl"}`。`kind=file` 时 `path` 必须存在于该提交中，否则 404。 |
 | `git` | `{"kind":"git","operation":"rebase","subjectId":"…","baseVersionId":"…","harnessId":"…","agentId":"…"}` | 不经过 AI 的 git 操作，Agent 只在出现冲突时使用。前置条件见下表，不满足时返回 409 并给出原因。 |
 
 | operation | 前置条件 |
 | --- | --- |
-| `rebase` | `subjectId` 是某个草稿分支的最新提交，且 main 不是它的祖先。 |
+| `rebase` | `subjectId` 是某条功能分支或草稿分支的最新提交，且 main 不是它的祖先。 |
 | `cherry-pick` | `subjectId` 不在 `baseVersionId` 的历史里，且不是初始提交。 |
 | `revert` | `subjectId` 在 `baseVersionId` 的历史里，且不是初始提交。 |
 
@@ -371,8 +371,8 @@ type PermissionOption struct {
 
 | 情况 | `branch` | `expectedTip` |
 | --- | --- | --- |
-| 起点是某个草稿分支的最新提交 | 该分支 | 起点哈希 |
-| 起点是 main、历史提交，或草稿分支中间的提交 | `draft/<项目的 NextDraft>`，同时把 `NextDraft` 加一 | 空串 |
+| 起点是某条功能分支（或旧的草稿分支）的最新提交 | 该分支 | 起点哈希 |
+| 起点是 main、历史提交，或分支中间的提交 | `opengamebox-feat/<需求前 20 个字>-<项目的 NextDraft>`，同时把 `NextDraft` 加一，命名规则见第 15.12 节 | 空串 |
 | `rebase` | 被操作提交所在的分支 | 该分支当前的最新提交 |
 
 | 任务类型 | 起点 |
@@ -578,7 +578,7 @@ ACP 推送的 `session/update` 原样作为 `task.update` 转给主核心。
 
 ### 11.1 对话模式
 
-见第 4.4 节。前端在输入框下方切换「讨论 / 计划 / 执行」，选择保存在浏览器本地；指定了目标时固定为执行。
+见第 4.4 节。前端在输入框下方切换「Agent / 计划」，选择保存在浏览器本地；指定了目标时固定为 Agent。
 
 ### 11.2 附件
 
@@ -596,7 +596,7 @@ ACP 推送的 `session/update` 原样作为 `task.update` 转给主核心。
 - `GET /harness/v1/attachments/{文件名}` 供 Harness 下载。
 - `GET /v1/projects/{id}/versions/{versionId}/files` 返回该提交的全部文件路径（`git ls-tree -r --name-only`），用于选择工程文件。
 - `GET /v1/projects/{id}/compare?base={versionId}&head={versionId}`：返回 `{"files":[{"path","added","removed","patch"}]}`，即 `git diff --numstat` 和 `git diff -U3 <base>...<head>` 按文件拆开的结果，`patch` 从第一个 `@@` 行开始。前端「查看改动」弹窗先展示差异，作者确认后再把文件加入对话或设为修改目标。二进制文件的 `patch` 为空串。
-- `PUT /v1/projects/{id}/versions/{versionId}/files/{path...}`：作者在文件页直接编辑并保存，请求体 `{"content","message"}`。主核心不经过 Harness，直接用 git 底层命令在 `versionId` 之上生成一次提交（`hash-object -w`、`read-tree`、`update-index --cacheinfo`、`write-tree`、`commit-tree`），提交信息为 `message`，作者为当前作者。分支按 5.3 规则：`versionId` 是某个草稿分支的最新提交时提交到该分支，否则新开 `draft/<n>`；用 `update-ref` 做比较并交换，失败时返回 409 `这个分支刚被更新，请刷新后再保存。`。成功后推送 `versions.changed`，并写一条 `commit` 系统消息到最近活跃的对话，返回 `{"versionId","branch"}`。
+- `PUT /v1/projects/{id}/versions/{versionId}/files/{path...}`：作者在文件页直接编辑并保存，请求体 `{"content","message"}`。主核心不经过 Harness，直接用 git 底层命令在 `versionId` 之上生成一次提交（`hash-object -w`、`read-tree`、`update-index --cacheinfo`、`write-tree`、`commit-tree`），提交信息为 `message`，作者为当前作者。分支按 5.3 规则：`versionId` 是某条功能分支的最新提交时提交到该分支，否则新开 `opengamebox-feat/<提交信息前 20 个字>-<n>`；用 `update-ref` 做比较并交换，失败时返回 409 `这个分支刚被更新，请刷新后再保存。`。成功后推送 `versions.changed`，并写一条 `commit` 系统消息到最近活跃的对话，返回 `{"versionId","branch"}`。
 - `GET /v1/projects/{id}/versions/{versionId}/files/{path...}` 返回 `{"content"}`，即 `git show <versionId>:<path>` 的文本内容，供左侧文件树打开只读查看。路径不存在返回 404；二进制文件返回 415 `这个文件不是文本，无法预览。`。
 
 ### 11.3 Skill
@@ -937,7 +937,7 @@ type Conversation struct {
 
 - `MessageAuthor.Kind` 增加 `system`，`Message` 增加 `Event *SystemEvent`（JSON 为 `event`）。
 - `SystemEvent` 为 `{"kind","branch","versionId","subjectId","operation","summary","coversUntil"}`，`kind` 取值：
-  - `branch`：任务新开了 `draft/<n>`。
+  - `branch`：任务新开了一条功能分支。
   - `commit`：任务产生了提交。
   - `merge`：合并到 main。
   - `git`：rebase / cherry-pick / revert 完成。
@@ -1144,9 +1144,11 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 | 2026-12-05 | 模型与推理强度：Agent 上报 ACP config options，后台设默认值，输入框按任务选择 | 15.5 |
 | 2026-12-05 | 讨论和执行合并为 `agent` 模式：可以只回答不改动，无改动时不提交、不算失败，回复文字流式显示 | 4 |
 | 2026-12-05 | 工具调用记录增加 `input`、`output`；`planFormat: json` 的方案也转发文本片段，解析成功后主核心清空回复的 `text` | 3、15.2 |
+| 2026-12-05 | 文档同步：模式改为 `agent`/`plan`，分支规则改为 `opengamebox-feat/*`，指哪改哪的作者消息记为 `agent`；接口不变 | 3、4.5、5.3、11.1、11.2、15.2、17 |
 
 ## 17. 待确认
 
-1. 游戏工程模板和首个 ACP Agent。画面截图要求游戏渲染到单个 canvas，模板需要满足这一点。
-2. 账号关联。目前每个外部身份对应一个独立作者。
-3. Extism Go SDK 的最新版本仍是 2025 年 3 月的 v1.7.1。第二步开工前先确认它在 Go 1.26 下编译和运行正常。
+1. 账号关联。目前每个外部身份对应一个独立作者。
+2. 首个 Agent 在 gVisor 里能否正常运行，以及第 9 节第 2、4 步的验收，都还没在真实环境里做过。
+
+已解决：游戏模板和首个 Agent 见第 14.4、14.8 节，四个模板都用 canvas 渲染。Extism Go SDK v1.7.1 在 Go 1.26 下可以编译。
