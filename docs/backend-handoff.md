@@ -1150,6 +1150,12 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 ## 17. 待确认
 
 1. 账号关联。目前每个外部身份对应一个独立作者。
-2. 首个 Agent 在 gVisor 里能否正常运行，以及第 9 节第 2、4 步的验收，都还没在真实环境里做过。
+2. GitHub OAuth 和通用 OIDC 的真实登录还没验，需要部署者自己的 OAuth 应用。
+3. 方案确认后制作时，分支名取的是方案文档的开头，例如 `opengamebox-feat/现状-《雾岭邮差》的地面路线有两处断桥-1`，而不是作者原话。是否改为取作者原话待定。
+4. 验收时观察到一次：刚修改 Agent 设置后发出的计划任务以 `ACP prompt stopped: cancelled` 失败，几分钟后重发就成功了。推测是撞上了 Harness 重新探测 Agent，还需要复现确认。
+5. 主核心断开时 Harness 会退出，部署时需要由 systemd 等进程管理器拉起，并为它设置 `HOME`。
 
-已解决：游戏模板和首个 Agent 见第 14.4、14.8 节，四个模板都用 canvas 渲染。Extism Go SDK v1.7.1 在 Go 1.26 下可以编译。
+已解决：
+- 游戏模板和首个 Agent 见第 14.4、14.8 节，四个模板都用 canvas 渲染。
+- Extism Go SDK v1.7.1 在 Go 1.26 下可以编译和运行。
+- 第 9 节第 2、4 步已在 Debian 13（Docker 26 + runsc）上用 Codex 验收，过程中把隔离运行的凭据目录改为读写挂载。
