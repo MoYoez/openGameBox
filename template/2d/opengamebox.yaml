@@ -1,0 +1,11 @@
+name: 2D 游戏
+description: Canvas 渲染的平台跳跃示例，带键盘操作
+build: [node, --check, game/game.js]
+output: game
+properties:
+  - { key: gravity, name: 重力, min: 600, max: 3000, step: 50, default: 1500 }
+  - { key: moveSpeed, name: 移动速度, min: 100, max: 600, step: 10, default: 260 }
+  - { key: jumpSpeed, name: 起跳速度, min: 300, max: 1200, step: 10, default: 620 }
+cheats:
+  - { id: fly, name: 空中连跳, kind: toggle }
+  - { id: collectAll, name: 收齐所有信件, kind: action }

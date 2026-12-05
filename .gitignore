@@ -1,0 +1,14 @@
+/web/node_modules/
+/web/dist/
+/web/tsconfig.tsbuildinfo
+/opengamebox
+/opengamebox.exe
+/opengamebox.db
+/opengamebox.db-journal
+/opengamebox.db-shm
+/opengamebox.db-wal
+/data/
+/harness-data/
+/plugins/target/
+/plugins/dist/
+/template/*/node_modules/

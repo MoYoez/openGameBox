@@ -1,0 +1,271 @@
+package wire
+
+import (
+	"encoding/json"
+	"errors"
+	"slices"
+
+	"github.com/bytedance/sonic"
+	"golang.org/x/net/websocket"
+)
+
+type Frame struct {
+	Type string          `json:"type"`
+	Data json.RawMessage `json:"data"`
+}
+
+var Codec = websocket.Codec{
+	Marshal: func(v any) ([]byte, byte, error) { b, e := sonic.Marshal(v); return b, websocket.TextFrame, e },
+	Unmarshal: func(b []byte, t byte, v any) error {
+		if t != websocket.TextFrame {
+			return errors.New("expected a JSON text frame")
+		}
+		return sonic.Unmarshal(b, v)
+	},
+}
+
+func Send(ws *websocket.Conn, kind string, data any) error {
+	return Codec.Send(ws, struct {
+		Type string `json:"type"`
+		Data any    `json:"data"`
+	}{kind, data})
+}
+
+type Agent struct {
+	ID      string         `json:"id"`
+	Name    string         `json:"name"`
+	Skills  []Skill        `json:"skills"`
+	Imports []string       `json:"imports"`
+	Modes   []Mode         `json:"modes"`
+	Shells  []Shell        `json:"shells"`
+	Options []ConfigOption `json:"options"`
+	// Permission is the most permissive mode the admin allows for this Agent.
+	Permission string `json:"permission"`
+}
+
+// PermissionModes lists the modes from the most to the least careful.
+var PermissionModes = []string{"ask", "review", "rules", "allow"}
+
+// Allows reports whether an Agent capped at limit may run in mode.
+func Allows(limit, mode string) bool {
+	at := slices.Index(PermissionModes, mode)
+	return at >= 0 && at <= slices.Index(PermissionModes, limit)
+}
+
+// ConfigOption is an ACP select config option, such as the model or the reasoning effort.
+type ConfigOption struct {
+	ID       string        `json:"id"`
+	Name     string        `json:"name"`
+	Category string        `json:"category,omitempty"`
+	Current  string        `json:"current"`
+	Values   []ConfigValue `json:"values"`
+}
+type ConfigValue struct {
+	Value       string `json:"value"`
+	Name        string `json:"name"`
+	Group       string `json:"group,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// Valid reports whether every chosen value is one this Agent offers.
+func (a Agent) Valid(chosen map[string]string) bool {
+	for id, value := range chosen {
+		i := slices.IndexFunc(a.Options, func(o ConfigOption) bool { return o.ID == id })
+		if i < 0 || !slices.ContainsFunc(a.Options[i].Values, func(v ConfigValue) bool { return v.Value == value }) {
+			return false
+		}
+	}
+	return true
+}
+
+type Mode struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+type Hello struct {
+	Agents    []Agent  `json:"agents"`
+	Platform  string   `json:"platform,omitempty"`
+	Sandboxes []string `json:"sandboxes,omitempty"`
+	Shells    []Shell  `json:"shells,omitempty"`
+	ConfigID  uint64   `json:"configId,omitempty"`
+}
+type Shell struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+type Skill struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+type Box struct {
+	X      float64 `json:"x"`
+	Y      float64 `json:"y"`
+	Width  float64 `json:"width"`
+	Height float64 `json:"height"`
+}
+type ElementInfo struct {
+	Selector string `json:"selector"`
+	Tag      string `json:"tag"`
+	Text     string `json:"text"`
+	HTML     string `json:"html"`
+	Box      Box    `json:"box"`
+}
+type Attachment struct {
+	Kind      string `json:"kind"`
+	Name      string `json:"name,omitempty"`
+	URL       string `json:"url,omitempty"`
+	ID        string `json:"id,omitempty"`
+	VersionID string `json:"versionId,omitempty"`
+	Path      string `json:"path,omitempty"`
+	Source    string `json:"source,omitempty"`
+	Title     string `json:"title,omitempty"`
+}
+type PlanEntry struct {
+	Content  string   `json:"content"`
+	Priority string   `json:"priority"`
+	Status   string   `json:"status"`
+	Detail   string   `json:"detail,omitempty"`
+	Files    []string `json:"files,omitempty"`
+}
+type Plan struct {
+	State      string      `json:"state"`
+	Summary    string      `json:"summary,omitempty"`
+	Entries    []PlanEntry `json:"entries"`
+	Risks      []string    `json:"risks,omitempty"`
+	Acceptance []string    `json:"acceptance,omitempty"`
+	Document   string      `json:"document,omitempty"`
+	EditedBy   *uint64     `json:"editedBy,omitempty"`
+}
+type Target struct {
+	Kind      string         `json:"kind"`
+	VersionID string         `json:"versionId"`
+	Element   *ElementInfo   `json:"element,omitempty"`
+	Elements  *[]ElementInfo `json:"elements,omitempty"`
+	Region    *Box           `json:"region,omitempty"`
+	X         *int           `json:"x,omitempty"`
+	Y         *int           `json:"y,omitempty"`
+	Path      string         `json:"path,omitempty"`
+}
+type TargetNote struct {
+	Target        *Target `json:"target"`
+	Comment       string  `json:"comment"`
+	ScreenshotURL string  `json:"screenshotUrl,omitempty"`
+}
+type Option struct {
+	OptionID string `json:"optionId"`
+	Name     string `json:"name"`
+	Kind     string `json:"kind"`
+}
+type Permission struct {
+	// Reason is why the automatic review passed the request on to the author.
+	Reason    string          `json:"reason,omitempty"`
+	RequestID string          `json:"requestId,omitempty"`
+	ToolCall  json.RawMessage `json:"toolCall,omitempty"`
+	Options   []Option        `json:"options,omitempty"`
+}
+type Answer struct {
+	TaskID    uint64 `json:"taskId"`
+	RequestID string `json:"requestId"`
+	OptionID  string `json:"optionId"`
+}
+type Summary struct {
+	Goal      string   `json:"goal"`
+	Decisions []string `json:"decisions"`
+	Done      []string `json:"done"`
+	Open      []string `json:"open"`
+	Files     []string `json:"files"`
+}
+
+func (s *Summary) Valid() bool {
+	return s != nil && s.Goal != "" && s.Decisions != nil && s.Done != nil && s.Open != nil && s.Files != nil
+}
+
+type History struct {
+	Author string `json:"author"`
+	Text   string `json:"text"`
+}
+type Input struct {
+	Targets       []TargetNote    `json:"targets,omitempty"`
+	Attachments   []Attachment    `json:"attachments,omitempty"`
+	Text          string          `json:"text,omitempty"`
+	History       []History       `json:"history,omitempty"`
+	Request       string          `json:"request,omitempty"`
+	Plan          *Plan           `json:"plan,omitempty"`
+	Document      string          `json:"document,omitempty"`
+	Project       *ProjectContext `json:"project,omitempty"`
+	Target        *Target         `json:"target,omitempty"`
+	ScreenshotURL string          `json:"screenshotUrl,omitempty"`
+	Operation     string          `json:"operation,omitempty"`
+	SubjectID     string          `json:"subjectId,omitempty"`
+}
+
+// ProjectContext is the project's idea and starting material, sent with the first round of each conversation.
+type ProjectContext struct {
+	Description string       `json:"description"`
+	Attachments []Attachment `json:"attachments"`
+}
+type Assignment struct {
+	ConversationID uint64 `json:"conversationId"`
+	ID             uint64 `json:"id"`
+	Kind           string `json:"kind"`
+	ProjectID      uint64 `json:"projectId"`
+	AgentID        string `json:"agentId"`
+	Repo           string `json:"repo"`
+	BaseVersionID  string `json:"baseVersionId"`
+	Branch         string `json:"branch"`
+	ExpectedTip    string `json:"expectedTip"`
+	Input          Input  `json:"input"`
+	// Options are the author's choices for this task, applied over the Agent's configured defaults.
+	Options        map[string]string `json:"options,omitempty"`
+	PermissionMode string            `json:"permissionMode"`
+}
+type Report struct {
+	Summary   *Summary        `json:"summary,omitempty"`
+	Plan      *Plan           `json:"plan,omitempty"`
+	TaskID    uint64          `json:"taskId"`
+	VersionID string          `json:"versionId,omitempty"`
+	Error     string          `json:"error,omitempty"`
+	Update    json.RawMessage `json:"update,omitempty"`
+	// Overflow reports that the Agent ran out of context mid-turn; Progress is the commit that saved its changes so far.
+	Overflow bool   `json:"overflow,omitempty"`
+	Progress string `json:"progress,omitempty"`
+	// Title is the conversation title a title task produced.
+	Title string `json:"title,omitempty"`
+	// Stopped reports that the author stopped the task before it finished.
+	Stopped bool `json:"stopped,omitempty"`
+	Permission
+}
+
+type TerminalStart struct {
+	TerminalID uint64 `json:"terminalId"`
+	ProjectID  uint64 `json:"projectId"`
+	AgentID    string `json:"agentId"`
+	VersionID  string `json:"versionId"`
+	Shell      string `json:"shell"`
+}
+type TerminalInput struct {
+	TerminalID uint64 `json:"terminalId"`
+	Data       string `json:"data"`
+}
+type TerminalOpened struct {
+	RequestID string `json:"requestId"`
+	TaskID    uint64 `json:"taskId"`
+	Command   string `json:"command"`
+	VersionID string `json:"versionId"`
+}
+type TerminalBound struct {
+	RequestID  string `json:"requestId"`
+	TerminalID uint64 `json:"terminalId"`
+}
+type TerminalOutput struct {
+	TerminalID uint64 `json:"terminalId"`
+	Data       string `json:"data"`
+}
+type TerminalExit struct {
+	TerminalID uint64 `json:"terminalId"`
+	ExitCode   *int   `json:"exitCode"`
+}
+
+// ProposalMarker ends an Agent-mode reply that proposes a plan for the author to confirm instead of making changes.
+const ProposalMarker = "[需要确认方案]"

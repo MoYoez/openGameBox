@@ -1,0 +1,23 @@
+import type { Attachment } from './api'
+import { request, sendJSON } from './api'
+
+export interface Project {
+  id: number
+  name: string
+  description: string
+  currentVersionId: string
+  orgId: number | null
+  createdAt: string
+  updatedAt: string
+}
+
+export type NewProject = Pick<Project, 'name' | 'description'> & { template: string; attachments: Attachment[] }
+
+const collection = '/v1/projects'
+export const projectsKey = ['projects'] as const
+
+export const listProjects = () => request<Project[]>(collection)
+export const getProject = (id: string) => request<Project>(collection + '/' + encodeURIComponent(id))
+export const renameProject = (id: string, name: string) =>
+  request<Project>(collection + '/' + encodeURIComponent(id), sendJSON('PATCH', { name }))
+export const createProject = (project: NewProject) => request<Project>(collection, sendJSON('POST', project))

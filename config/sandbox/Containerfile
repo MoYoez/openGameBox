@@ -1,0 +1,11 @@
+# Agent 沙箱镜像：bash、git、Node、Python 和常用命令行工具，终端和 Agent 都在这里运行。
+# Harness 按预设传入 AGENT_PACKAGE，例如 @agentclientprotocol/codex-acp@2.12.1。
+FROM docker.io/library/node:24-bookworm-slim
+ARG AGENT_PACKAGE
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends bash ca-certificates curl git less procps python3 ripgrep unzip \
+    && rm -rf /var/lib/apt/lists/*
+RUN npm install -g "$AGENT_PACKAGE"
+SHELL ["/bin/bash", "-c"]
+ENV SHELL=/bin/bash
+WORKDIR /workspace

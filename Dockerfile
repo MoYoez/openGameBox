@@ -1,0 +1,45 @@
+FROM docker.io/library/node:24-alpine AS browser
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/index.html web/tsconfig.json ./
+COPY web/src ./src
+RUN npm run build
+
+FROM docker.io/library/rust:1.95-alpine AS plugins
+RUN rustup target add wasm32-unknown-unknown
+WORKDIR /src/plugins
+COPY plugins ./
+RUN cargo build --locked --workspace --release --target wasm32-unknown-unknown \
+    && mkdir /out \
+    && for name in local github oidc; do cp "target/wasm32-unknown-unknown/release/auth_${name}.wasm" "/out/auth-${name}.wasm"; done
+
+FROM docker.io/library/golang:1.26-alpine AS core
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd ./cmd
+COPY internal ./internal
+COPY config/sandbox ./config/sandbox
+COPY web/embed.go ./web/
+COPY --from=browser /src/web/dist ./web/dist
+RUN CGO_ENABLED=0 go build -o /out/opengamebox ./cmd/studio
+RUN CGO_ENABLED=0 go build -o /out/harness ./cmd/harness
+
+FROM docker.io/library/node:24-bookworm-slim AS harness
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git openssh-client && rm -rf /var/lib/apt/lists/*
+COPY --from=core /out/harness /harness
+ENTRYPOINT ["/harness"]
+
+FROM docker.io/library/alpine:3.23 AS studio
+RUN apk add --no-cache ca-certificates git git-daemon
+ARG CLOUDFLARED_VERSION=2026.11.2
+RUN case "$(apk --print-arch)" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) exit 1 ;; esac \
+    && wget -qO /usr/local/bin/cloudflared "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-${arch}" \
+    && chmod +x /usr/local/bin/cloudflared
+WORKDIR /app
+COPY config/container.yaml ./config/studio.yaml
+COPY template ./template
+COPY --from=plugins /out ./plugins
+COPY --from=core /out/opengamebox /opengamebox
+ENTRYPOINT ["/opengamebox"]

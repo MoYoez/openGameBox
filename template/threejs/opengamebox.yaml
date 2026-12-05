@@ -1,0 +1,4 @@
+name: Three.js 3D
+description: 3D 场景、相机和光照，适合探索与动作类
+build: [npm, run, opengamebox]
+output: dist

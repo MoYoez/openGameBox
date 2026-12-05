@@ -1,0 +1,12 @@
+services:
+  studio:
+    build: .
+    env_file: ./config/database.env
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./config/container.yaml:/app/config/studio.yaml:ro
+      - studio-data:/data
+
+volumes:
+  studio-data:

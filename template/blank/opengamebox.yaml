@@ -1,0 +1,4 @@
+name: 空白模板
+description: 只有一个 canvas，从零开始
+build: [node, --check, game/main.js]
+output: game

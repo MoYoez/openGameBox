@@ -1,0 +1,15 @@
+# Windows 发行包的初始配置，启动脚本在发行包根目录运行主核心。公开链接默认关闭，需要时在向导里开启。
+listen: "127.0.0.1:8080"
+dataDir: ./data
+pluginDir: ./plugins
+projectTemplate: ./template
+harnesses:
+  - { id: local-dev, name: 本机 Harness }
+plugins:
+  auth-local: { config: {} }
+  ~auth-github:
+    allowedHosts: [github.com, api.github.com]
+    config: {}
+  ~auth-oidc:
+    allowedHosts: []
+    config: {}

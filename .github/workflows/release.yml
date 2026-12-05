@@ -1,0 +1,93 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      # MinGit for the package that runs on machines without Git.
+      MINGIT_URL: https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/MinGit-2.56.1-64-bit.zip
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build browser
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
+
+      - name: Build plugins
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo build --locked --manifest-path plugins/Cargo.toml --workspace --target wasm32-unknown-unknown --release
+
+      - name: Build studio and Harness
+        run: |
+          go build -o dist/base/opengamebox.exe ./cmd/studio
+          go build -o dist/base/opengamebox-harness.exe ./cmd/harness
+
+      - name: Assemble packages
+        shell: pwsh
+        run: |
+          $base = 'dist/base'
+          New-Item -ItemType Directory -Force "$base/plugins", "$base/config" | Out-Null
+          foreach ($name in 'local', 'github', 'oidc') {
+            Copy-Item "plugins/target/wasm32-unknown-unknown/release/auth_$name.wasm" "$base/plugins/auth-$name.wasm"
+          }
+          Copy-Item -Recurse template "$base/template"
+          Copy-Item config/release.yaml "$base/config/studio.yaml"
+
+          # Each package gets launchers; the MinGit package puts its own Git first on PATH.
+          function Write-Launchers($dir, $gitPath) {
+            $studio = @('@echo off', 'cd /d "%~dp0"')
+            $harness = @('@echo off', 'cd /d "%~dp0"')
+            if ($gitPath) {
+              $studio += "set `"PATH=%~dp0$gitPath;%PATH%`""
+              $harness += "set `"PATH=%~dp0$gitPath;%PATH%`""
+            }
+            $studio += 'set "OPENGAMEBOX_DATABASE_URL=file:data/opengamebox.db"', 'if not exist data mkdir data', 'opengamebox.exe'
+            $harness += 'opengamebox-harness.exe --core http://127.0.0.1:8080 --id local-dev'
+            Set-Content -Encoding ascii "$dir/start-studio.cmd" $studio
+            Set-Content -Encoding ascii "$dir/start-harness.cmd" $harness
+          }
+
+          $version = "$env:GITHUB_REF_NAME" -replace '[^A-Za-z0-9._-]', '-'
+
+          $plain = "dist/opengamebox-$version-windows-amd64"
+          Copy-Item -Recurse $base $plain
+          Write-Launchers $plain $null
+          Compress-Archive -Path "$plain/*" -DestinationPath "$plain.zip"
+
+          $bundled = "dist/opengamebox-$version-windows-amd64-mingit"
+          Copy-Item -Recurse $base $bundled
+          Invoke-WebRequest $env:MINGIT_URL -OutFile dist/mingit.zip
+          Expand-Archive dist/mingit.zip -DestinationPath "$bundled/mingit"
+          Write-Launchers $bundled 'mingit\cmd'
+          Compress-Archive -Path "$bundled/*" -DestinationPath "$bundled.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-packages
+          path: dist/*.zip
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" dist/*.zip --generate-notes

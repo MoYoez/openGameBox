@@ -1,0 +1,1152 @@
+# 后端 Handoff：身份、插件、协作与 Harness
+
+本文是第二、三阶段后端实现的交接说明，产品层面的取舍见 [PLAN.md](../PLAN.md)。前端已经按本文的接口和事件实现（`web/src/`），后端按本文实现后即可直接对接。
+
+沿用现有约定：
+- Gin 路由挂在 `/v1` 下，JSON 编解码走 Sonic。
+- 响应统一为 `{"status","message","data"}`，`status` 与 HTTP 状态码一致，出错时 `data` 为 `null`。
+- 错误用 `api.Problem` 定义为包级变量，消息用中文。
+- 数据库通过 GORM 同时支持 SQLite 和 PostgreSQL，表在 `studio.Run` 里 `AutoMigrate`。
+- 只处理本文列出的情况，其余情况返回错误，不做兜底、重试或降级。
+
+## 1. 实例配置
+
+`settings.Config` 扩展为下面的结构，严格解码，缺少必填项时启动失败。`config/studio.yaml` 和 `config/container.yaml` 同步补上新字段。
+
+```yaml
+listen: "0.0.0.0:8080"
+dataDir: /data
+pluginDir: /app/plugins
+projectTemplate: /app/template
+harnesses:
+  - { id: local-dev, name: 本机 Harness }
+plugins:
+  auth-local:
+    config: {}
+  auth-github:
+    allowedHosts: [github.com, api.github.com]
+    config: { clientId: "...", clientSecret: "..." }
+  ~auth-oidc:
+    allowedHosts: [id.example.com]
+    config: { issuer: "https://id.example.com", clientId: "...", clientSecret: "..." }
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| `dataDir` | 项目仓库、试玩产物和画面截图的根目录。容器里对应命名卷 `/data`。 |
+| `pluginDir` | 存放 `<插件名>.wasm` 的目录。 |
+| `projectTemplate` | 新项目初始提交的模板目录，格式见第 5 节。 |
+| `harnesses` | 允许连入的 Harness，`id` 唯一，`name` 用于展示。 |
+| `plugins` | 键为插件名，前缀 `~` 表示跳过不加载。`config` 原样交给插件，`allowedHosts` 是该插件的出站 HTTP 白名单。 |
+
+```go
+type Config struct {
+	Listen          string                  `yaml:"listen"`
+	DataDir         string                  `yaml:"dataDir"`
+	PluginDir       string                  `yaml:"pluginDir"`
+	ProjectTemplate string                  `yaml:"projectTemplate"`
+	Harnesses       []HarnessConfig         `yaml:"harnesses"`
+	Plugins         map[string]PluginConfig `yaml:"plugins"`
+}
+
+type HarnessConfig struct {
+	ID   string `yaml:"id"`
+	Name string `yaml:"name"`
+}
+
+type PluginConfig struct {
+	AllowedHosts []string       `yaml:"allowedHosts"`
+	Config       map[string]any `yaml:"config"`
+}
+```
+
+## 2. 启动顺序
+
+`internal/studio.Run` 依次执行：
+1. 打开数据库，`AutoMigrate` 第 3 节的全部模型。
+2. 读取实例设置。
+3. 为还没有仓库的已有项目补建仓库，见第 5 节。
+4. 加载插件。对每个插件调用 `apply`，再检查它声明的依赖服务。任何一步出错，启动失败。
+5. 注册路由：`/v1`、`/v1/plugins/<插件名>`、`/harness/v1`、`/git`、`/play`，最后是浏览器界面。
+6. 开始监听。
+
+`web.RegisterRoutes` 保持现状。`/play` 和 `/git` 不能与浏览器路由重叠。
+
+## 3. 数据模型
+
+JSON 结构字段使用 GORM 内置的 `serializer:json`，SQLite 与 PostgreSQL 都适用，不引入新依赖。
+
+```go
+// internal/auth
+type Author struct {
+	ID        uint64    `json:"id" gorm:"primaryKey"`
+	Name      string    `json:"name" gorm:"not null"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+type Identity struct {
+	ID       uint64 `gorm:"primaryKey"`
+	AuthorID uint64 `gorm:"not null;index"`
+	Provider string `gorm:"not null;uniqueIndex:provider_subject"`
+	Subject  string `gorm:"not null;uniqueIndex:provider_subject"`
+}
+
+type Session struct {
+	Token     string `gorm:"primaryKey"`
+	AuthorID  uint64 `gorm:"not null;index"`
+	CreatedAt time.Time
+}
+
+// internal/plugin
+type PluginData struct {
+	Plugin string `gorm:"primaryKey"`
+	Key    string `gorm:"primaryKey"`
+	Value  []byte `gorm:"not null"`
+}
+
+// internal/projects，在现有 Project 上增加
+NextDraft uint64 `json:"-" gorm:"not null;default:1"`
+
+// internal/collab
+type Message struct {
+	ID        uint64      `json:"id" gorm:"primaryKey"`
+	ProjectID uint64      `json:"-" gorm:"not null;index"`
+	Author    MessageAuthor `json:"author" gorm:"serializer:json;not null"`
+	ReplyToID *uint64     `json:"replyToId"`
+	Text        string       `json:"text" gorm:"not null"`
+	Mode        *string      `json:"mode"`                                   // 作者消息：agent | plan（旧数据还有 discuss、execute）；agent 模式的 Agent 回复也为 agent，其余回复为 null
+	Attachments []Attachment `json:"attachments" gorm:"serializer:json;not null"` // 见第 11.2 节，空为 []
+	Targets     []TargetNote `json:"targets" gorm:"serializer:json;not null"` // 指哪改哪的各处目标，空为 []
+	Plan      *Plan       `json:"plan" gorm:"serializer:json"`
+	CreatedAt time.Time   `json:"createdAt"`
+}
+
+type MessageAuthor struct {
+	Kind      string `json:"kind"`                // coauthor | agent
+	Name      string `json:"name"`
+	AuthorID  uint64 `json:"authorId,omitempty"`  // kind=coauthor
+	HarnessID string `json:"harnessId,omitempty"` // kind=agent
+	AgentID   string `json:"agentId,omitempty"`   // kind=agent
+}
+
+type Plan struct {
+	State   string      `json:"state"` // planning | ready | failed
+	Summary string      `json:"summary,omitempty"` // 整份方案的说明，Markdown
+	Entries []PlanEntry `json:"entries"`
+}
+
+type PlanEntry struct {
+	Content  string   `json:"content"`
+	Priority string   `json:"priority"` // high | medium | low
+	Status   string   `json:"status"`   // pending | in_progress | completed
+	Detail   string   `json:"detail,omitempty"` // 这一步的具体做法，Markdown
+	Files    []string `json:"files,omitempty"`  // 这一步会改动的文件
+}
+
+type Target struct {
+	Kind      string        `json:"kind"` // element | region | file
+	VersionID string        `json:"versionId"`
+	Element   *ElementInfo  `json:"element,omitempty"`  // kind=element
+	Region    *Box          `json:"region,omitempty"`   // kind=region
+	Elements  []ElementInfo `json:"elements,omitempty"` // kind=region：区域内的元素，最多 20 个
+	Path      string        `json:"path,omitempty"`     // kind=file：仓库内相对路径
+}
+
+type TargetNote struct {
+	Target        Target `json:"target"`
+	Comment       string `json:"comment"`
+	ScreenshotURL string `json:"screenshotUrl,omitempty"`
+}
+
+type Attachment struct { // 四种形态见第 11.2 节，按 Kind 只填对应字段
+	Kind      string `json:"kind"` // image | skill | file | link
+	Name      string `json:"name,omitempty"`
+	URL       string `json:"url,omitempty"`
+	ID        string `json:"id,omitempty"`
+	VersionID string `json:"versionId,omitempty"`
+	Path      string `json:"path,omitempty"`
+	Plugin    string `json:"plugin,omitempty"`
+	Source    string `json:"source,omitempty"`
+	Title     string `json:"title,omitempty"`
+}
+
+type Box struct { // 百分比，相对试玩 iframe 的视口，0–100
+	X, Y, Width, Height float64
+}
+
+type ElementInfo struct { // 前端从试玩 iframe 的 DOM 里读出
+	Selector string `json:"selector"` // CSS 选择器路径，优先用 #id
+	Tag      string `json:"tag"`
+	Text     string `json:"text"` // textContent 前 200 字
+	HTML     string `json:"html"` // outerHTML 前 2000 字
+	Box      Box    `json:"box"`
+}
+
+type Task struct {
+	ID              uint64       `json:"id" gorm:"primaryKey"`
+	ProjectID       uint64       `json:"-" gorm:"not null;index"`
+	Kind            string       `json:"kind" gorm:"not null"` // discuss | plan | build | target | git
+	HarnessID       string       `json:"harnessId" gorm:"not null"`
+	AgentID         string       `json:"agentId" gorm:"not null"`
+	MessageID       *uint64      `json:"messageId"`                // 进度写到这条 Agent 消息上，kind=git 时为 null
+	Operation       string       `json:"operation,omitempty"`       // kind=git：rebase | cherry-pick | revert
+	SubjectID       string       `json:"subjectId,omitempty"`       // kind=git：被操作的提交
+	BaseVersionID   string       `json:"baseVersionId"`
+	Branch          string       `json:"branch"`                    // kind≠plan：draft/<n>
+	ExpectedTip     string       `json:"-"`                         // 推送前分支应有的值，空串表示分支尚不存在
+	State           string       `json:"state" gorm:"not null"`     // queued | running | succeeded | failed
+	ResultVersionID string       `json:"resultVersionId,omitempty"`
+	ErrorMessage    string       `json:"errorMessage,omitempty"`
+	Permission      *Permission  `json:"permission" gorm:"serializer:json"` // 等待作者批准的请求，同一时刻至多一个
+	CreatedAt       time.Time    `json:"createdAt"`
+	UpdatedAt       time.Time    `json:"updatedAt"`
+}
+
+type Permission struct {
+	RequestID string             `json:"requestId"`
+	ToolCall  map[string]any     `json:"toolCall"` // ACP ToolCallUpdate 原样保存
+	Options   []PermissionOption `json:"options"`
+}
+
+type PermissionOption struct {
+	OptionID string `json:"optionId"`
+	Name     string `json:"name"`
+	Kind     string `json:"kind"` // ACP：allow_once | allow_always | reject_once | reject_always
+}
+```
+
+版本元数据不单独建表，Git 是唯一来源：
+- 当前版本就是 `refs/heads/main`。
+- 草稿分支就是 `refs/heads/draft/<n>`。
+- 提交和任务的对应关系写在提交信息的 trailer `OpenGameBox-Task: <taskId>` 里。
+
+## 4. 浏览器接口
+
+除 `/v1/auth/*` 和插件路由外，以下接口都要求会话 Cookie，没有有效会话时返回 401。`{id}` 是项目编号，项目不存在时返回 404，提交不存在时返回 404。
+
+### 4.1 身份
+
+| 请求 | 说明 | 成功 |
+| --- | --- | --- |
+| `GET /v1/auth/entries` | 已加载插件登记的登录入口：`[{"plugin","id","label","kind","url","registerUrl"}]`。`kind` 为 `password` 时，`url` 是登录表单的提交地址，`registerUrl` 是注册表单的提交地址（插件没登记注册时省略）；为 `redirect` 时，`url` 是要跳转的地址。 | 200 |
+| `GET /v1/auth/me` | 当前作者 `{"id","name"}`，无会话时 401。 | 200 |
+| `POST /v1/auth/logout` | 删除服务端会话并清除 Cookie，`data` 为 `null`。 | 200 |
+| `* /v1/plugins/<插件名>/<路径>` | 转给插件登记的路由，见第 6 节。 | 由插件决定 |
+
+会话 Cookie 名为 `ogb_session`，值为 32 字节随机数的十六进制，`HttpOnly; SameSite=Lax; Path=/`。
+
+### 4.2 项目
+
+现有接口不变，`GET /v1/projects/{id}` 和 `POST /v1/projects` 的返回增加 `currentVersionId`（main 的完整哈希）和 `updatedAt`，`Project` 模型相应增加 `UpdatedAt`。
+
+`PATCH /v1/projects/{id}`：改游戏名，请求体为 `{"name":"雾岭信使"}`，去掉首尾空白后为空返回 400 `游戏名称不能为空。`，成功返回 200 和项目，并推送 `project.updated`。前端在页头点游戏名即可修改，页头的「已保存 · 时间」取项目、消息、任务、提交里最新的时间。创建项目时在同一个请求里建仓库并提交初始版本，任一步失败返回 500，已写入的数据库记录随事务回滚。
+
+### 4.3 Harness
+
+`GET /v1/harnesses` 返回 `[{"id","name","online","agents":[{"id","name","skills":[{"id","name","description"}]}]}]`，`skills` 见第 11.3 节。`agents` 来自 Harness 连接时的 `hello`，离线的 Harness 返回空数组。PLAN 中的 `/projects/{id}/harnesses` 改为这个全局接口，因为可用的 Harness 与项目无关。
+
+### 4.4 消息与方案
+
+`GET /v1/projects/{id}/messages`：按 `id` 升序返回全部消息。
+
+`POST /v1/projects/{id}/messages`：作者发一条消息，`mode` 决定 Agent 怎么处理。
+
+```json
+{"text":"断桥太宽，想加一个二段跳。","mode":"plan","attachments":[],"harnessId":"local-dev","agentId":"claude","baseVersionId":"4c5d6e7…"}
+```
+
+主核心在一个事务里写入作者消息、Agent 回复消息（`replyToId` 指向作者消息）和一个任务，然后把任务派给 Harness。附件的处理见第 11.2 节。
+
+| mode | Agent 回复的 `plan` | 任务 | 说明 |
+| --- | --- | --- | --- |
+| `agent` | `null` | `kind=build` | 直接对话。Agent 在执行模式下回复，需要时修改工程。回复文字流式写入 Agent 回复，Agent 推送计划时主核心补上 `{"state":"ready","entries":[…]}`。分支按第 5.3 节确定。工作树没有改动时 Harness 不提交，任务成功且没有 `resultVersionId`，也不写 `commit` 系统消息。 |
+| `plan` | `{"state":"planning","entries":[]}` | `kind=plan` | 先出方案，作者确认后再用 `build` 任务制作。 |
+
+不再接受 `discuss` 和 `execute`。指哪改哪（`target`）的作者消息同样记为 `agent`，工作树没有改动时同样不提交。
+
+返回 201：
+
+```json
+{"status":201,"message":"Created","data":{"message":{…},"reply":{…},"task":{…}}}
+```
+
+| 错误 | 状态 |
+| --- | --- |
+| `text` 为空 | 400 `请写下想改什么。` |
+| Harness 不在配置里，或该 Harness 没有这个 Agent | 400 `所选的 Agent 不可用。` |
+| Harness 离线 | 409 `所选的 Harness 未连接。` |
+| `baseVersionId` 不是本项目的提交 | 404 `未找到该版本。` |
+
+### 4.5 任务
+
+`GET /v1/projects/{id}/tasks`：按 `id` 升序返回全部任务。
+
+`POST /v1/projects/{id}/tasks`：根据 `kind` 分三种请求体。主核心先按第 5.3 节确定 `branch` 和 `expectedTip`，再写入任务并派发，返回 201 和任务。
+
+| kind | 请求体 | 说明 |
+| --- | --- | --- |
+| `build` | `{"kind":"build","messageId":19,"baseVersionId":"…"}` | 确认一条方案。`messageId` 必须是 `plan.state=ready` 的 Agent 消息，Harness 和 Agent 沿用这条消息的。同一条方案只能确认一次，重复确认返回 409 `这份方案已经开始制作。`。 |
+| `target` | `{"kind":"target","text":"","harnessId":"…","agentId":"…","targets":[{"target":{…},"comment":"这块平台挪高一点","screenshot":"<base64 PNG>"}],"attachments":[]}` | 指哪改哪，一次可以指定多处，每处带一条批注。`text` 是整体补充，可以为空，但 `text` 和所有 `comment` 不能同时为空（400 `请写下要怎么改。`）。各处的 `target.versionId` 必须相同。主核心写入一条带 `targets` 的作者消息（`mode=execute`）和一条 Agent 回复消息（`plan.state=ready`，条目由 Harness 运行时推送），以 `target.versionId` 作为起点。`element` 和 `region` 目标的 `screenshot` 是前端从游戏 canvas 裁出的目标区域；目标区域里没有 canvas 时省略。每处的截图存到 `{dataDir}/targets/{taskId}-{序号}.png`，消息里的 `targets[]` 保存为 `{"target","comment","screenshotUrl"}`。`kind=file` 时 `path` 必须存在于该提交中，否则 404。 |
+| `git` | `{"kind":"git","operation":"rebase","subjectId":"…","baseVersionId":"…","harnessId":"…","agentId":"…"}` | 不经过 AI 的 git 操作，Agent 只在出现冲突时使用。前置条件见下表，不满足时返回 409 并给出原因。 |
+
+| operation | 前置条件 |
+| --- | --- |
+| `rebase` | `subjectId` 是某个草稿分支的最新提交，且 main 不是它的祖先。 |
+| `cherry-pick` | `subjectId` 不在 `baseVersionId` 的历史里，且不是初始提交。 |
+| `revert` | `subjectId` 在 `baseVersionId` 的历史里，且不是初始提交。 |
+
+`POST /v1/projects/{id}/permissions/{requestId}`：作者回复权限请求，请求体为 `{"optionId":"allow_once"}`。`requestId` 必须等于某个 `running` 任务当前的 `permission.requestId`，`optionId` 必须在 `options` 里。主核心清空该任务的 `permission`，把选择发给 Harness，返回 200 和任务。
+
+### 4.6 版本
+
+`GET /v1/projects/{id}/versions` 返回：
+
+```json
+{"currentVersionId":"…","commits":[{"id":"…","parents":["…"],"branch":"draft/2","message":"雾再浓一点","createdAt":"…","changedFiles":[{"path":"src/player.ts","added":38,"removed":6}],"playable":true,"taskId":25}]}
+```
+
+- 按 `git log --topo-order --all` 的顺序返回，泳道由前端计算。
+- `branch` 的取值：只有当提交可以从某个草稿分支到达、但不能从 main 到达时，才填该分支名，否则为 `null`。
+- `changedFiles` 取自该提交与第一个父提交之间的 `git diff --numstat`，初始提交为 `[]`。
+- `playable` 表示 `{dataDir}/artifacts/{id}/{commit}/index.html` 是否存在。
+- `taskId` 取自提交信息里的 trailer，初始提交为 `null`。
+
+`GET /v1/projects/{id}/versions/{versionId}` 返回单个提交，字段同上。
+
+`PUT /v1/projects/{id}/current-version`：合并到 main，请求体为 `{"versionId":"…"}`。
+- 先执行 `git merge-base --is-ancestor <main> <versionId>`，不成立时返回 409 `这个分支落后 main，需要先 rebase。`。
+- 再执行 `git update-ref refs/heads/main <versionId> <旧 main>`。这一步是比较并交换，失败时同样返回 409。
+- 成功后删除最新提交等于 `versionId` 的草稿分支，返回 `{"currentVersionId":"…"}`。
+- `versionId` 已经是 main 时直接返回成功。
+
+### 4.7 试玩
+
+`GET /play/{projectId}/{versionId}/{path...}` 以静态文件形式返回 `{dataDir}/artifacts/{projectId}/{versionId}/` 下的内容，路径为空时返回 `index.html`。前端在试玩面板用 iframe 加载它。产物和页面同源，所以画面截图可以直接从游戏的 canvas 读取。
+
+### 4.8 实时事件
+
+`GET /v1/projects/{id}/events` 是 WebSocket 连接（`golang.org/x/net/websocket`），主核心单向推送 `{"type","data"}` 帧。数据库事务提交之后才推送。
+
+| type | data | 前端处理 |
+| --- | --- | --- |
+| `message.created`、`message.updated` | 完整消息 | 更新 `messages` 查询 |
+| `task.created`、`task.updated` | 完整任务 | 更新 `tasks` 查询 |
+| `task.stream` | `{"taskId","update"}`，`update` 是 ACP `session/update` 的 `update` 原文 | 工具调用写入「日志」面板，不持久化 |
+| `versions.changed` | `{}` | 重新读取 `versions` |
+| `main.updated` | `{"currentVersionId"}` | 更新页头和版本图 |
+| `project.updated` | 完整项目 | 更新页头的游戏名 |
+| `terminal.created`、`terminal.updated` | 完整终端 | 更新终端面板 |
+| `terminal.output` | `{"terminalId","data"}` | 追加到对应终端的输出 |
+
+每个项目在内存里维护一组订阅者，连接断开就移除。日志面板只显示连接期间收到的内容，刷新后为空。
+
+## 5. 项目仓库
+
+### 5.1 存放与访问
+
+| 路径 | 内容 |
+| --- | --- |
+| `{dataDir}/repos/{projectId}.git` | bare 仓库，`git config http.receivepack true` |
+| `{dataDir}/artifacts/{projectId}/{commit}/` | 该提交的可试玩产物 |
+| `{dataDir}/targets/{taskId}.png` | 指哪改哪的画面截图 |
+
+主核心通过 `os/exec` 调用 `git` 命令。`/git/` 前缀下用标准库 `net/http/cgi` 运行 `git http-backend`，环境变量为 `GIT_PROJECT_ROOT={dataDir}/repos` 和 `GIT_HTTP_EXPORT_ALL=1`，Harness 通过它 clone、fetch 和 push。按约定，Harness 只推送 `refs/heads/draft/*`，main 只由主核心修改。容器基础镜像因此从 `scratch` 改为带 `git` 的 alpine。
+
+### 5.2 初始提交
+
+`projectTemplate` 目录下必须有：
+- `opengamebox.yaml`，内容为 `build: [npm, run, build]` 和 `output: dist` 这类构建命令与产物目录。
+- 构建好的产物目录。
+
+建项目时，主核心依次执行：
+1. `git init --bare`。
+2. 在临时工作树里复制模板、提交到 main，提交说明为「初始工程」，作者为 `openGameBox <studio@opengamebox.local>`，然后推回仓库。
+3. 把模板中的产物目录复制到该提交的 artifacts 目录。
+
+启动时，为还没有仓库的已有项目做同样的初始化。
+
+### 5.3 分支规则
+
+主核心在创建任务时确定分支，并写入任务：
+
+| 情况 | `branch` | `expectedTip` |
+| --- | --- | --- |
+| 起点是某个草稿分支的最新提交 | 该分支 | 起点哈希 |
+| 起点是 main、历史提交，或草稿分支中间的提交 | `draft/<项目的 NextDraft>`，同时把 `NextDraft` 加一 | 空串 |
+| `rebase` | 被操作提交所在的分支 | 该分支当前的最新提交 |
+
+| 任务类型 | 起点 |
+| --- | --- |
+| `build` | `baseVersionId` |
+| `target` | `target.versionId` |
+| `cherry-pick`、`revert` | `baseVersionId` |
+| `rebase` | main |
+
+Harness 推送时使用 `git push --force-with-lease=refs/heads/<branch>:<expectedTip> origin HEAD:refs/heads/<branch>`。两个任务同时写同一分支时，后一个推送会失败，该任务以 `failed` 结束。
+
+## 6. 插件宿主
+
+`internal/plugin` 使用 `github.com/extism/go-sdk`，每个插件一个 `extism.Plugin` 实例和一把互斥锁，所有调用串行执行。Manifest 的写法如下：
+- `Wasm` 为 `{pluginDir}/<名字>.wasm`。
+- `AllowedHosts` 取自配置。
+- `Config` 为 `{"config": <配置序列化后的 JSON 字符串>}`。
+
+启动时调用插件导出的 `apply`。只有在 `apply` 期间，下列宿主函数里的登记类调用才有效；`apply` 返回后再调用，宿主报错。
+
+| 宿主函数 | 输入（JSON） | 输出 |
+| --- | --- | --- |
+| `ctx_inject` | `["store","auth"]` | 无。依赖的服务不存在时 `apply` 失败，主核心启动失败。 |
+| `ctx_route` | `{"method":"POST","path":"/login","export":"login"}` | 无 |
+| `ctx_login_entry` | `{"id":"local","label":"账号密码","kind":"password","path":"/login","registerPath":"/register"}` | 无。`url` 和 `registerUrl` 由宿主拼成 `/v1/plugins/<名字><path>`，`registerPath` 可省略。 |
+| `store_get` | `{"key":"user:alice"}` | `{"value":"<base64>"}`，键不存在时为 `{"value":null}` |
+| `store_put` | `{"key":"…","value":"<base64>"}` | 无 |
+| `store_delete` | `{"key":"…"}` | 无 |
+| `auth_sign_in` | `{"provider":"github","subject":"12345","name":"阿岚"}` | `{"authorId":7}`。宿主找到或创建身份和作者，签发会话，并在当前请求的响应上设置 Cookie。只能在路由处理函数里调用。 |
+
+插件路由的调用方式：宿主把请求编码为 `{"method","path","query":{…},"headers":{…},"body":"<base64>"}` 传给登记的导出函数，函数返回 `{"status":302,"headers":{"Location":"/"},"body":"<base64>"}`，宿主按此写出 HTTP 响应。插件路由的响应不套用 `status/message/data` 格式。
+
+首批插件放在 `plugins/<名字>/`，每个是一个 Rust crate，使用 `extism-pdk`，编译目标为 `wasm32-unknown-unknown`：
+
+| 插件 | 路由 | 要点 |
+| --- | --- | --- |
+| `auth-local` | `POST /register`、`POST /login` | 表单字段为 `username`、`password`，前端以 `application/x-www-form-urlencoded` 提交。Argon2id 哈希存到 `store` 的 `user:<username>` 键下，`subject` 取 `username`。成功返回 302 到 `/`；账号已存在返回 409，账号或密码不对返回 401，错误响应用 `{"status","message","data":null}`，前端直接显示 `message`。 |
+| `auth-github` | `GET /start`、`GET /callback` | 授权码流程。`state` 存在 `store` 的 `state:<值>` 键下，回调时校验后删除。用 `GET https://api.github.com/user` 返回的 `id` 作为 `subject`。 |
+| `auth-oidc` | `GET /start`、`GET /callback` | 读取 `{issuer}/.well-known/openid-configuration`，走授权码加 PKCE 流程，`code_verifier` 与 `state` 一起存在 `store` 里。校验 ID Token 的签名、`iss`、`aud` 和 `exp`，以 `sub` 作为 `subject`。 |
+
+## 7. Harness 协议
+
+Harness 用 `GET /harness/v1/connect?id=<harnessId>` 建立 WebSocket 连接。`id` 不在配置里时拒绝，同一 `id` 已有连接时关闭旧连接。双方都发送 `{"type","data"}` 帧。
+
+### 7.1 Harness → 主核心
+
+| type | data | 主核心处理 |
+| --- | --- | --- |
+| `hello` | `{"agents":[{"id":"claude","name":"Claude Code","skills":[…]}]}` | 记录在线状态和 Agent 列表，然后补发该 Harness 所有 `queued` 状态的任务。 |
+| `task.started` | `{"taskId"}` | 任务改为 `running`，推送 `task.updated`。 |
+| `task.update` | `{"taskId","update"}`，`update` 是 ACP 的 `SessionUpdate` | 按类型处理，见下表，同时向页面推送 `task.stream`。 |
+| `permission.request` | `{"taskId","requestId","toolCall","options"}` | 写入任务的 `permission`，推送 `task.updated`。 |
+| `task.finished` | `{"taskId","versionId"}` 或 `{"taskId","error"}` | 见下文。 |
+
+`task.update` 的处理：
+
+| `update.sessionUpdate` | 处理 |
+| --- | --- |
+| `agent_message_chunk` | 只用于 `plan` 任务：把文字追加到回复消息的 `text`，推送 `message.updated`。 |
+| `plan` | 任务有 `messageId` 时，用 `entries` 整体替换该消息上的 `plan.entries`，推送 `message.updated`。 |
+| 其他 | 只转发，不持久化。 |
+
+`task.finished` 的处理：
+- **`plan` 任务成功**：把回复消息的 `plan.state` 改为 `ready`，任务改为 `succeeded`。
+- **其他任务成功**：主核心先校验三件事：
+  - `refs/heads/<branch>` 指向 `versionId`。
+  - 提交信息里有 `OpenGameBox-Task: <taskId>`。
+  - 产物已上传。
+
+  校验通过后，任务改为 `succeeded`，填入 `resultVersionId`，推送 `task.updated` 和 `versions.changed`。任一项不满足就改为 `failed`。
+- **失败**：任务改为 `failed` 并写入 `errorMessage`。`plan` 任务失败时，`plan.state` 同时改为 `failed`。
+
+Harness 断开时，它名下所有 `running` 的任务都改为 `failed`，`errorMessage` 为「Harness 连接中断」。
+
+### 7.2 主核心 → Harness
+
+`task.assign`：
+
+```json
+{"type":"task.assign","data":{
+  "id":24,"kind":"build","projectId":7,"agentId":"claude",
+  "repo":"/git/7.git","baseVersionId":"4c5d6e7…","branch":"draft/2","expectedTip":"",
+  "input":{…}
+}}
+```
+
+| kind | input |
+| --- | --- |
+| `discuss` | 同 `plan`。 |
+| `plan` | `{"text","attachments":[…],"history":[{"author":"coauthor","text":"…"}]}`，`attachments` 见第 11.2 节。`history` 是本项目按时间排列的全部消息，用于 Agent 不支持 `session/load` 时重建上下文。 |
+| `build` | `{"request","attachments":[…],"plan":{"entries":[…]}}`。`mode=agent` 时没有 `plan`，Harness 只发原话，并说明需要时才改动工程。 |
+| `target` | `{"text","targets":[{"target":{…},"comment","screenshotUrl":"/harness/v1/tasks/24/screenshots/1"}],"attachments":[…]}`，没有截图的那一处没有 `screenshotUrl`。提示词按序号列出各处目标和批注。 |
+| `git` | `{"operation","subjectId"}` |
+
+`permission.answer`：`{"taskId","requestId","optionId"}`，Harness 原样回给 Agent。
+
+### 7.3 Harness 用到的 HTTP 接口
+
+| 请求 | 说明 |
+| --- | --- |
+| `GET /harness/v1/tasks/{taskId}/screenshots/{序号}` | 返回该处目标的 PNG。 |
+| `PUT /harness/v1/tasks/{taskId}/artifact?versionId=…` | 请求体为构建产物目录的 tar.gz，主核心解压到 `{dataDir}/artifacts/{projectId}/{versionId}/`。`versionId` 必须是推到该任务分支上的提交。 |
+| `/git/{projectId}.git/…` | Git smart HTTP。 |
+
+### 7.4 Harness 执行一次任务
+
+`cmd/harness` 读取环境变量 `OPENGAMEBOX_HARNESS_CONFIG` 指向的 YAML 配置：
+
+```yaml
+core: http://127.0.0.1:8080
+id: local-dev
+workDir: /var/lib/opengamebox-harness
+agents:
+  claude:
+    name: Claude Code
+    command: [claude-code-acp]
+    sandbox: isolated
+    image: ghcr.io/example/claude-code-acp:1
+    permission: allow
+    modes: { plan: plan, execute: default }
+```
+
+`modes` 把规划和执行映射到该 Agent 的 ACP 模式 ID。`sandbox: isolated` 时必须提供 `image`，在 gVisor 中运行。
+
+| 步骤 | 做法 |
+| --- | --- |
+| 1. 准备仓库 | 第一次遇到某个项目时，`git clone --bare` 到 `{workDir}/repos/{projectId}.git`；之后每次任务先 fetch。 |
+| 2. 工作树 | `git worktree add --detach {workDir}/tasks/{taskId} <baseVersionId>`。 |
+| 3. 拉起 Agent | `local` 时直接运行 `command`，cwd 为工作树。`isolated` 时运行 `podman run --rm -i --runtime=runsc -v <工作树>:/workspace -w /workspace <image> <command>`，cwd 为 `/workspace`。stdin/stdout 走 ACP，使用 `coder/acp-go-sdk`。 |
+| 4. 会话 | 每个项目对应一个 ACP 会话，按 projectId 记在内存里。Agent 支持 `session/load` 时恢复原会话，否则新建会话，并把 `history` 放进第一次 prompt。 |
+| 5. 执行 | 见下表。 |
+| 6. 提交 | `plan` 之外的任务：`git add -A`，再 `git commit -m "<说明>" --trailer "OpenGameBox-Task: <taskId>"`。提交说明：`build` 用 `request`，`target` 用 `text`，`git` 用 git 自己生成的说明。 |
+| 7. 构建与上传 | 按工作树里的 `opengamebox.yaml` 运行 `build`，按第 5.3 节推送草稿分支，再把 `output` 目录打成 tar.gz 上传。主核心按第 7.3 节校验分支上的提交。 |
+| 8. 结束 | 发送 `task.finished`，删除工作树。 |
+
+| kind | 执行 |
+| --- | --- |
+| `discuss`、`plan` | `session/set_mode` 切到 `modes.plan`，发送 `session/prompt`。所有 `session/request_permission` 一律以 `reject_once` 回复。`discuss` 不需要计划条目，只回传文字。 |
+| `build` | 切到 `modes.execute`，提示词为已确认方案的 `entries` 加上原需求。 |
+| `target` | 切到 `modes.execute`。文件目标作为 `resource_link` 内容块。元素目标把 `selector`、`tag`、`html` 写进提示词；区域目标写入区域和其中各元素的这些信息。有截图时下载后作为 `image` 内容块。提示词要求只改目标处。 |
+| `git` | 不调用 Agent，直接执行 `git rebase`、`git cherry-pick` 或 `git revert`。有冲突时切到 `modes.execute`，把冲突文件作为 `resource_link` 交给 Agent 解决，然后 `git add -A`，再执行该操作的 `--continue`。 |
+
+执行阶段的权限请求按 `permission` 策略处理：
+- `allow`：选第一个 `allow_once` 选项。
+- `rules`：按 `kind` 和路径或命令前缀匹配规则，命中就允许，否则选 `reject_once`。
+- `ask`：发送 `permission.request` 给主核心，等待 `permission.answer`。
+
+ACP 推送的 `session/update` 原样作为 `task.update` 转给主核心。
+
+## 8. 新增依赖
+
+引入前确认所选版本发布至少 7 天。
+
+| 依赖 | 用途 | 位置 |
+| --- | --- | --- |
+| `github.com/extism/go-sdk` | 运行 WASM 插件 | 主核心 |
+| `golang.org/x/net/websocket` | 浏览器事件和 Harness 连接 | 主核心、Harness |
+| `github.com/coder/acp-go-sdk` | ACP Client | Harness |
+| `git` 命令 | 仓库操作和 smart HTTP | 主核心镜像（alpine）、Harness 所在机器 |
+| `extism-pdk`、`argon2` 等 crate | 登录插件 | `plugins/` |
+| `runsc`、`podman` | 隔离运行 | Harness 所在机器，仅 `sandbox: isolated` 需要 |
+
+## 9. 实施顺序与验收
+
+| 步骤 | 交付 | 验收 |
+| --- | --- | --- |
+| 1. 配置与仓库 | 扩展设置，建项目时初始化仓库，`/play`，`GET /versions`，`PUT /current-version` | 新建项目后能玩到初始工程。手动在仓库里造一个 draft 分支，接口能列出它并合并；用落后的分支合并时返回 409。 |
+| 2. 身份与插件 | `internal/auth`、`internal/plugin`，以及三个登录插件 | 三种方式都能登录，`/auth/me` 返回作者，退出后返回 401。在 YAML 里给 `auth-github` 加上 `~` 前缀并重启后，`/auth/entries` 只剩两个入口。 |
+| 3. 消息与任务 | `internal/collab`、`/events`、Harness 连接与派发 | 用一个按协议回放固定数据的假 Harness，跑通 plan → ready → build → succeeded，页面能收到事件。断开 Harness 后，运行中的任务变为 `failed`。 |
+| 4. Harness | `cmd/harness`，含 ACP、两种运行方式和三种权限策略 | 对应 PLAN 第三阶段的验收场景：只出方案时不改文件，制作后能试玩并合并，gVisor 下宿主机不留残留，`ask` 策略下作者批准后任务继续，rebase、cherry-pick、revert 不调用 Agent。 |
+
+## 10. 前端对接要点
+
+| 原型 | 改为 |
+| --- | --- |
+| `Commit`、`rootCommit`、`newHash` | `GET /versions` 返回的 `commits`，`currentVersionId` 即 main |
+| `samplePlan`、`planMs`，以及 `setTimeout` 模拟的进度 | `POST /messages` 加上 `message.updated` 事件 |
+| `build()` | `POST /tasks` 的 `build`、`target` 两种请求 |
+| `rebase`、`cherryPick`、`revert` | `POST /tasks` 的 `git` 请求 |
+| `merge()` | `PUT /current-version` |
+| 试玩画面占位 | `<iframe src="/play/{projectId}/{versionId}/">` |
+| 指哪改哪 | 元素选择和区域圈选，截图从 iframe 里的 canvas 裁出，作为 `screenshot` 提交 |
+| 日志 | `task.stream` 事件 |
+| HEAD | 仍然只在前端保存，不写入后端 |
+
+### 10.1 前端控件约定（后端返回的数据要能套进这些控件）
+
+前端统一使用以下控件，不使用浏览器原生的勾选框、单选框和下拉框。后端接口里的枚举值和布尔值都按这里的方式展示，新增设置项时请沿用。
+
+| 场景 | 控件 | 位置 | 说明 |
+| --- | --- | --- | --- |
+| 开关（布尔） | `Switch` | `web/src/controls.tsx` | 40×24 圆角轨道，开启时天蓝底，圆点滑过去。 |
+| 少量互斥选项（不超过 4 个） | `Choice` | `web/src/controls.tsx` | 胶囊分段按钮，选中块是带轻阴影的白色块，滑动切换；选项可以单独禁用并给出提示。 |
+| 较长列表、带说明的选项 | `Picker` | `web/src/Picker.tsx` | Material 3 菜单，支持分组、说明文字、在线状态和键盘方向键。 |
+| 图标按钮的名称 | `data-tip` | `web/src/Tooltip.tsx` | 悬停或聚焦显示提示，不用 `title`。 |
+| 图标 | Lucide | `lucide-react@1.82.0` | 统一 16 到 18px。 |
+
+因此后端返回的选项都要带上 `id` 和面向作者的中文 `name`，例如 `agents[].modes: [{"id","name"}]`，前端直接拿来渲染，不在前端里翻译。
+
+## 11. 第二轮补充
+
+前端已按本节实现，代码在 `web/src/`：`api.ts` 是全部类型和请求，`Composer.tsx` 是方案区输入框，`pick.tsx` 是元素选择，`terminal.tsx` 是终端。
+
+### 11.1 对话模式
+
+见第 4.4 节。前端在输入框下方切换「讨论 / 计划 / 执行」，选择保存在浏览器本地；指定了目标时固定为执行。
+
+### 11.2 附件
+
+作者消息和 `target` 任务都可以带 `attachments`，前端提交的四种形态：
+
+| kind | 提交 | 主核心保存为 | 交给 Harness |
+| --- | --- | --- | --- |
+| `image` | `{"kind":"image","name","mime","data":"<base64>"}`，单张不超过 5 MB | 写到 `{dataDir}/attachments/{messageId}-{序号}.{扩展名}`，消息里改存 `{"kind":"image","name","url":"/v1/projects/{id}/attachments/{文件名}"}` | `{"kind":"image","name","url":"/harness/v1/attachments/{文件名}"}`，Harness 下载后作为 ACP `image` 内容块 |
+| `skill` | `{"kind":"skill","id","name"}` | 原样 | 原样，Harness 在提示词开头写 `/<id>` |
+| `file` | `{"kind":"file","versionId","path"}` | 原样，`path` 必须存在于该提交 | 原样，Harness 作为 `resource_link` |
+| `link` | `{"kind":"link","source":"figma","url","title"}` | 原样 | 原样，Harness 按第 11.4 节写进提示词 |
+
+新增接口：
+- `GET /v1/projects/{id}/attachments/{文件名}` 返回图片。
+- `GET /harness/v1/attachments/{文件名}` 供 Harness 下载。
+- `GET /v1/projects/{id}/versions/{versionId}/files` 返回该提交的全部文件路径（`git ls-tree -r --name-only`），用于选择工程文件。
+- `GET /v1/projects/{id}/compare?base={versionId}&head={versionId}`：返回 `{"files":[{"path","added","removed","patch"}]}`，即 `git diff --numstat` 和 `git diff -U3 <base>...<head>` 按文件拆开的结果，`patch` 从第一个 `@@` 行开始。前端「查看改动」弹窗先展示差异，作者确认后再把文件加入对话或设为修改目标。二进制文件的 `patch` 为空串。
+- `PUT /v1/projects/{id}/versions/{versionId}/files/{path...}`：作者在文件页直接编辑并保存，请求体 `{"content","message"}`。主核心不经过 Harness，直接用 git 底层命令在 `versionId` 之上生成一次提交（`hash-object -w`、`read-tree`、`update-index --cacheinfo`、`write-tree`、`commit-tree`），提交信息为 `message`，作者为当前作者。分支按 5.3 规则：`versionId` 是某个草稿分支的最新提交时提交到该分支，否则新开 `draft/<n>`；用 `update-ref` 做比较并交换，失败时返回 409 `这个分支刚被更新，请刷新后再保存。`。成功后推送 `versions.changed`，并写一条 `commit` 系统消息到最近活跃的对话，返回 `{"versionId","branch"}`。
+- `GET /v1/projects/{id}/versions/{versionId}/files/{path...}` 返回 `{"content"}`，即 `git show <versionId>:<path>` 的文本内容，供左侧文件树打开只读查看。路径不存在返回 404；二进制文件返回 415 `这个文件不是文本，无法预览。`。
+
+### 11.3 Skill
+
+Skill 就是 Agent 通过 ACP `available_commands_update` 公布的命令。Harness 在 `hello` 里给每个 Agent 带上 `skills: [{"id","name","description"}]`：`id` 取命令名，`name` 和 `description` 取命令说明。命令列表变化时，Harness 重新发送 `hello`，主核心更新在线信息。
+
+### 11.4 从外部导入（Figma 走官方 MCP）
+
+Figma 链接是「导入自」的素材，openGameBox 自己不调 Figma API，也不做插件，由 Agent 通过 Figma 官方 MCP 读取。Figma 官方 MCP 只接受目录里的客户端（如 Claude Code、Codex），openGameBox 主核心不是 MCP 客户端，所以连接放在 Agent 一侧。
+
+- **Harness 配置**：每个 Agent 增加 `imports: [figma]`，表示这个 Agent 已经配好了 Figma 远程 MCP（`https://mcp.figma.com/mcp`，在 Agent 自己的客户端里用 Figma 账号授权一次）。Harness 在 `hello` 里把 `imports` 带上，`GET /v1/harnesses` 原样返回 `agents[].imports`。
+- **前端**：只有当前 Agent 的 `imports` 含 `figma` 时，附件菜单里才出现「导入自 Figma」，粘贴 Figma 链接也会自动转成附件。标题由前端从链接解析（文件名和 `node-id`），不需要后端解析接口。
+- **附件形态**：`{"kind":"link","source":"figma","url","title"}`，主核心原样保存，原样交给 Harness。
+- **Harness**：把链接写进提示词，并明确要求 Agent 用 Figma MCP 的 `get_design_context` 和 `get_screenshot` 读取该节点，再按需求修改游戏。
+- **隔离运行**：沙箱镜像里的 Agent 也要能用 Figma MCP。部署者把该 Agent 的 MCP 配置和 Figma 授权凭据以只读方式挂进容器，并在网络放行里加上 `mcp.figma.com`。
+
+第 6 节原来的 `ctx_context_source`、`integration-figma` 插件，以及 `GET /v1/integrations`、`POST /v1/integrations/{plugin}/{id}/resolve` 两个接口都取消，不需要实现。
+
+### 11.5 终端
+
+项目页的「终端」面板可以在某个版本的工作目录里运行命令，Agent 通过 ACP 开的终端也显示在这里。
+
+```go
+type Terminal struct {
+	ID        uint64    `json:"id" gorm:"primaryKey"`
+	ProjectID uint64    `json:"-" gorm:"not null;index"`
+	Source    string    `json:"source" gorm:"not null"` // author | agent
+	TaskID    *uint64   `json:"taskId"`                 // source=agent
+	VersionID string    `json:"versionId" gorm:"not null"`
+	HarnessID string    `json:"harnessId" gorm:"not null"`
+	AgentID   string    `json:"agentId" gorm:"not null"`
+	Command   string    `json:"command" gorm:"not null"`
+	State     string    `json:"state" gorm:"not null"` // running | exited
+	ExitCode  *int      `json:"exitCode"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+```
+
+| 请求 | 说明 |
+| --- | --- |
+| `GET /v1/projects/{id}/terminals` | 按 `id` 升序返回全部终端 |
+| `POST /v1/projects/{id}/terminals` | 请求体 `{"versionId","command","harnessId","agentId"}`。主核心建记录，向 Harness 发 `terminal.start`，返回 201。Harness 离线时返回 409。 |
+| `GET /v1/projects/{id}/terminals/{terminalId}/output` | 返回 `{"output"}`，即 `{dataDir}/terminals/{terminalId}.log` 的全部内容 |
+| `POST /v1/projects/{id}/terminals/{terminalId}/kill` | 向 Harness 发 `terminal.kill`，返回 200 和终端。终端已退出时返回 409。 |
+
+Harness 协议的增补：
+
+| 方向 | type | data | 处理 |
+| --- | --- | --- | --- |
+| 主核心 → Harness | `terminal.start` | `{"terminalId","projectId","agentId","versionId","command"}` | 为 `versionId` 建一个独立工作树，按该 Agent 的 `sandbox` 配置运行 `sh -c <command>`，stdout 和 stderr 合并。不支持标准输入。 |
+| 主核心 → Harness | `terminal.kill` | `{"terminalId"}` | 结束进程。 |
+| Harness → 主核心 | `terminal.opened` | `{"requestId","taskId","command","versionId"}` | Agent 调用 ACP `terminal/create` 时，Harness 用自己生成的 `requestId` 发来，主核心建 `source=agent` 的记录并回 `terminal.bound` `{"terminalId","requestId"}`。Harness 在 `initialize` 时声明 `terminal` 能力。 |
+| Harness → 主核心 | `terminal.output` | `{"terminalId","data"}` | 追加到日志文件，推送 `terminal.output` 事件 |
+| Harness → 主核心 | `terminal.exit` | `{"terminalId","exitCode"}` | 更新记录，推送 `terminal.updated` |
+
+Harness 断开时，它名下 `running` 的终端都改为 `exited`，`exitCode` 为 `null`。
+
+### 11.6 方案审阅与修改
+
+方案出来后，前端在弹窗里把方案渲染成一份完整的 Markdown 文档，询问作者「按这个方案执行」还是「修改方案」。作者可以直接编辑这份文档，再按修改后的版本执行。
+
+**方案要足够详细。** Harness 在规划模式的提示词里要求 Agent 输出以下 JSON，解析后写入 `Plan`；ACP 的 plan 更新只用来刷新步骤状态：
+
+```json
+{"summary":"目标与思路，Markdown，至少三段：现状、目标、做法",
+ "entries":[{"content":"步骤标题","priority":"high","detail":"具体做法，Markdown，写清改哪些函数、数据怎么变","files":["src/player.ts"]}],
+ "risks":["可能影响的其他关卡或玩法"],
+ "acceptance":["怎样算做完，作者试玩时看什么"]}
+```
+
+`Plan` 增加：
+
+```go
+	Risks      []string `json:"risks,omitempty"`
+	Acceptance []string `json:"acceptance,omitempty"`
+	Document   string   `json:"document,omitempty"` // 作者修改后的整份方案，Markdown；未修改时为空
+	EditedBy   *uint64  `json:"editedBy,omitempty"` // 修改方案的作者
+```
+
+**执行时带上修改。** `POST /v1/projects/{id}/tasks` 的 `build` 请求体增加可选的 `document`：
+
+```json
+{"kind":"build","messageId":19,"baseVersionId":"…","document":"# 方案\n…"}
+```
+
+- 带 `document` 时，主核心在同一事务里把它写进该 Agent 回复的 `plan.document` 和 `plan.editedBy`，推送 `message.updated`，然后再派发任务。
+- 派发给 Harness 的 `build` 输入增加 `document`。有 `document` 时，Harness 把它作为唯一的方案交给 Agent，提示词里写明「作者已修改方案，按此执行」；没有时沿用 `summary` 和 `entries`。
+- 作者也可以不执行，直接回复修改意见，这仍是普通的 `plan` 消息，Agent 会重新出方案。
+
+### 11.7 终端改为常驻会话
+
+作者终端不再是「每条命令开一个终端」，而是作者手动新建的常驻 Shell 会话，命令按顺序写进同一个会话。
+
+- **Harness 上报可用 Shell**：`hello` 增加 `shells: [{"id","name"}]`，`GET /v1/harnesses` 原样返回。Harness 按本机实际情况探测：
+  - Windows：`git var GIT_SHELL_PATH` 得到的 bash（`{"id":"bash","name":"Git Bash"}`）、`pwsh`（PowerShell 7）、`powershell`（Windows PowerShell）。
+  - 其他系统：`bash`、`zsh`、`sh`、`pwsh`，按 `PATH` 里存在的列出。
+  - 隔离模式：容器镜像里的 `bash` 和 `sh`。
+- **新建**：`POST /v1/projects/{id}/terminals` 请求体改为 `{"versionId","shell","harnessId","agentId"}`。`shell` 必须是该 Harness 上报的 id，否则返回 400 `这台机器上没有这个 Shell。`。Harness 为该版本准备工作树，以交互方式启动 Shell（stdin、stdout、stderr 走管道，不需要 PTY），会话一直保持到被关闭。`Terminal` 增加 `Shell string`（JSON 为 `shell`），`command` 等于 `shell`。
+- **输入**：新增 `POST /v1/projects/{id}/terminals/{terminalId}/input`，请求体 `{"data":"ls -la\n"}`，主核心转给 Harness（`terminal.input {"terminalId","data"}`），Harness 写进 Shell 的 stdin。为了让输出里看得到命令，Harness 先往输出里追加一行回显 `❯ <命令>`，再写入 stdin。终端已退出时返回 409。
+- **关闭**：沿用 `POST .../kill`，前端的标签关闭按钮调用它。Shell 自己退出（例如输入 `exit`）时，照常上报 `terminal.exit`。
+- **Agent 终端**不变，仍是只读的单次命令。前端只显示运行中的作者会话和全部 Agent 终端。
+
+## 12. 资料与账号
+
+| 请求 | 说明 |
+| --- | --- |
+| `GET /v1/auth/me` | 返回 `{"id","name","avatarUrl","identities":[{"provider","subject"}]}`，`avatarUrl` 未设置时为 `null`。 |
+| `PATCH /v1/auth/me` | 请求体 `{"name"}`，去掉首尾空白后为空返回 400，成功返回作者。 |
+| `PUT /v1/auth/me/avatar` | 请求体 `{"mime","data":"<base64>"}`，图片不超过 2 MB，存到 `{dataDir}/avatars/{authorId}.{扩展名}`，`avatarUrl` 为 `/v1/authors/{authorId}/avatar?v=<更新时间>`，成功返回作者。 |
+| `GET /v1/authors/{authorId}/avatar` | 返回头像图片。 |
+| `GET /v1/authors` | 全部作者 `[{"id","name","avatarUrl","identities"}]`，按 `id` 升序。前端账号菜单的「成员」弹窗用它列出作者，并在下方提供「添加本地账号」。 |
+
+`Author` 模型增加 `AvatarPath string` 和 `UpdatedAt`。
+
+`auth-local` 插件增加两条需要登录的路由，并登记到登录入口：`ctx_login_entry` 增加 `passwordPath` 和 `createPath`，`/v1/auth/entries` 返回 `passwordUrl` 和 `createUrl`。
+
+| 路由 | 表单字段 | 说明 |
+| --- | --- | --- |
+| `POST /password` | `current`、`next` | 修改当前作者的本地密码。当前密码不对返回 401 `当前密码不正确。`。 |
+| `POST /users` | `username`、`password` | 创建一个本地账号，不切换当前会话。账号已存在返回 409。 |
+
+插件需要知道当前请求是谁，宿主新增 `auth_current` 宿主函数，返回 `{"authorId","identities":[{"provider","subject"}]}`，没有会话时插件路由由宿主直接返回 401。前端只在当前作者有 `provider=local` 的身份时显示「修改密码」。
+
+### 12.1 邮箱注册与 Gravatar
+
+本地账号改为用邮箱注册和登录，不再使用用户名。
+
+- `auth-local` 的表单字段：`POST /register` 为 `name`、`email`、`password`；`POST /login` 为 `email`、`password`；`POST /users`（成员弹窗添加账号）为 `email`、`password`，名称默认取邮箱 `@` 前的部分。`subject` 取规范化后的邮箱（去掉首尾空白并转为小写），存储键为 `user:<邮箱>`。邮箱格式不对返回 400 `请填写有效的邮箱。`，已注册返回 409 `这个邮箱已经注册。`，登录失败返回 401 `邮箱或密码不正确。`。
+- `POST /v1/setup/admin` 的请求体改为 `{"name","email","password"}`。
+- `Author` 增加 `Email *string`（JSON 为 `email`，外部登录拿不到邮箱时为 `null`）。GitHub 和 OIDC 登录时，取提供方返回的已验证邮箱。
+- `PATCH /v1/auth/me` 的请求体改为 `{"name","email"}`。改邮箱时同步更新该作者 `local` 身份的 `subject` 和存储键，新邮箱已被别人使用时返回 409。
+- `avatarUrl`：作者上传过头像时返回上传的地址；否则有邮箱时返回 `https://www.gravatar.com/avatar/<sha256(规范化邮箱)>?s=160&d=identicon`；都没有时为 `null`。主核心只拼地址，不访问 Gravatar，图片由浏览器直接加载。
+
+## 13. 试玩公开链接（ngrok / cloudflared）
+
+默认走匿名方案，不要求作者一开始就注册任何隧道服务：
+
+- `tunnel: { provider: quick }`：主核心启动时运行 `cloudflared tunnel --no-autoupdate --url http://127.0.0.1:<listen 端口>`（Cloudflare Quick Tunnel，不需要账号），从它的标准错误输出里匹配第一个 `https://*.trycloudflare.com` 作为 `publicUrl`，地址每次启动都会变。主核心镜像需要带上 `cloudflared`，固定版本，从官方 GitHub Release 下载。
+- 需要固定地址时，作者在向导或设置里选「自己的隧道」，只填必需的凭据，启动命令由主核心生成。主核心同样把隧道作为子进程拉起，退出时一起结束：
+
+```yaml
+tunnel:
+  provider: cloudflared    # cloudflared | ngrok
+  token: "<token>"         # cloudflared 为 Tunnel Token，ngrok 为 Authtoken
+  domain: play.example.com # cloudflared 必填；ngrok 可选
+  command: []              # 可选，高级覆盖，非空时直接用它
+```
+
+| provider | 主核心生成的命令 | publicUrl |
+| --- | --- | --- |
+| `cloudflared` | `cloudflared tunnel --no-autoupdate run --token <token>` | `https://<domain>`，`domain` 为空时 PUT 返回 400 `请填写对外域名。` |
+| `ngrok` | `ngrok http <listen 端口> --authtoken <token>`，`domain` 非空时追加 `--url=<domain>` | `domain` 非空时为 `https://<domain>`；为空时轮询 `http://127.0.0.1:4040/api/tunnels`，取第一个 `public_url` |
+
+- `token` 只存在实例设置里，`GET /v1/setup` 返回时置为 `""`，并带上 `"tokenSet": true`，前端据此显示「已保存」，作者不改时不要求重新填写。
+- 不配置 `tunnel` 时不启动。
+
+- `GET /v1/tunnel` 返回 `{"publicUrl"}`；未配置时返回 404；`quick` 还没拿到地址时返回 503 `公开链接正在建立。`。
+- 前端在试玩工具栏显示「复制公开链接」，复制 `{publicUrl}/play/{projectId}/{versionId}/`。未配置时不显示。
+- 隧道把整个主核心暴露出去；`/play` 不需要登录，其余接口仍要求会话。
+
+## 14. 启动与部署
+
+### 14.1 主核心
+
+1. 准备实例设置（第 1 节），首次启动时从 `config/studio.yaml` 导入数据库。
+2. 容器：`docker compose up --build -d`（或 Podman 的 compose），命名卷 `studio-data` 挂到 `/data`，镜像基于带 `git` 的 alpine。
+3. 主机直接运行：`npm --prefix web ci && npm --prefix web run build && go build -o opengamebox ./cmd/studio`，然后 `OPENGAMEBOX_DATABASE_URL=file:opengamebox.db ./opengamebox`。
+4. 插件：把 `.wasm` 放进 `pluginDir`，在 `plugins` 里登记后重启。
+
+### 14.2 Harness（本机运行）
+
+1. 安装 Agent 本体（如 `claude-code-acp`），完成 Agent 自己的登录和 MCP 配置。
+2. 写 Harness 配置（第 7.4 节），`sandbox: local`。
+3. `go build -o opengamebox-harness ./cmd/harness`，然后 `OPENGAMEBOX_HARNESS_CONFIG=harness.yaml ./opengamebox-harness`。Harness 主动连主核心，不需要开放端口。
+
+### 14.3 Harness（gVisor 隔离运行）
+
+只支持 Linux 5.6+ 的 x86_64 和 ARM64。Windows、macOS 需要在 WSL2 或 Linux 虚拟机里跑 Harness。
+
+1. 安装 runsc：按 gVisor 官方文档用 apt 源安装 `runsc`，或下载发行包解压到 `/usr/local/bin`（`runsc`、`containerd-shim-runsc-v1` 和 `gvisor-bin/` 放在一起）。
+2. 注册运行时：
+   - Docker：执行 `sudo runsc install`，重启 `dockerd`。
+   - Podman：在 `/etc/containers/containers.conf` 的 `[engine.runtimes]` 下加 `runsc = ["/usr/local/bin/runsc"]`。
+3. 自检：`podman run --rm --runtime=runsc docker.io/library/alpine uname -a` 能输出内核信息即可。
+4. 构建沙箱镜像：基于 Agent 需要的运行时（如 `node:24`），装好 Agent 本体和 `git`，把 Agent 命令设为入口。示例：
+
+```dockerfile
+FROM docker.io/library/node:24-bookworm
+RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+RUN npm install -g @zed-industries/claude-code-acp
+WORKDIR /workspace
+```
+
+5. Agent 的凭据（API Key、MCP 配置、Figma 授权）以只读挂载或环境变量提供，写在 Harness 配置里该 Agent 的 `mounts` 和 `env` 两个字段中（新增）：
+
+```yaml
+agents:
+  claude:
+    name: Claude Code
+    command: [claude-code-acp]
+    sandbox: isolated
+    image: localhost/opengamebox-claude:1
+    runtime: runsc
+    mounts: ["/home/dev/.claude:/root/.claude:ro"]
+    env: { ANTHROPIC_API_KEY: "…" }
+    network: [api.anthropic.com, mcp.figma.com]
+    permission: allow
+    modes: { plan: plan, execute: default }
+    imports: [figma]
+```
+
+6. Harness 运行容器的完整命令：`podman run --rm -i --runtime=<runtime> -v <工作树>:/workspace -w /workspace <mounts…> <env…> <image> <command>`。`network` 是出站白名单，由部署者在宿主防火墙或容器网络上按这份清单放行，Harness 不负责实现。
+
+### 14.4 Agent 接入：在向导里配置，Harness 只认主核心
+
+Agent、运行环境、权限和模式都在首次启动向导（14.5）第三步配置，存到实例设置，由主核心下发给 Harness。Harness 本地只需要知道主核心地址和自己的 id，不再手写 Agent 配置。
+
+**Harness 启动**
+
+```sh
+opengamebox-harness --core http://127.0.0.1:8080 --id local-dev
+```
+
+- 也接受 `OPENGAMEBOX_HARNESS_CONFIG` 指向的 YAML，内容只有 `core`、`id`、`workDir` 三项（见 `config/harness.yaml`）。命令行参数和 YAML 二选一，都缺时报错退出。
+- Harness 连上后，主核心回 `config` 帧：`{"agents":{"codex":{"name","preset","command","sandbox","permission","modes":{"plan","execute"},"rules"}}}`，字段含义同 7.4 原来的 Agent 配置。设置变化时主核心再次推送 `config`，Harness 按新配置重建会话。
+- `hello` 增加两项探测结果，主核心经 `GET /v1/harnesses` 原样返回：
+  - `platform`：如 `Windows x64`、`Linux 6.6（WSL2）`。
+  - `sandboxes`：`["local"]`，或在检测到 `podman` 且 `podman info` 的运行时列表里有 `runsc` 时为 `["local","isolated"]`。
+- 收到 `config` 后，Harness 对每个 Agent 执行一次 `initialize` 加 `session/new`，把 `modes.availableModes` 作为 `agents[].modes: [{"id","name"}]` 上报，向导据此让作者选规划模式和执行模式。探测失败时该 Agent 不在 `agents` 里，并在 Harness 日志里写明原因。
+
+**预设**
+
+| preset | command | 隔离镜像 |
+| --- | --- | --- |
+| `codex` | `npx -y @agentclientprotocol/codex-acp@2.12.1` | `localhost/opengamebox-codex:1` |
+| `claude-code` | `npx -y @agentclientprotocol/claude-agent-acp@0.113.0` | `localhost/opengamebox-claude:1` |
+| `custom` | 作者填写 | 不支持隔离运行，向导里只能选本机 |
+
+- 隔离运行时，镜像不存在就由 Harness 用 `config/sandbox/Containerfile`（随 Harness 发布）构建。构建参数 `AGENT_PACKAGE` 取预设的 npm 包，凭据目录按预设挂载：Codex 挂 `~/.codex`，Claude 挂 `~/.claude`，都是只读。
+- 本机终端：Windows 用 `git var GIT_SHELL_PATH` 得到的 bash，其他系统用 `sh`。隔离终端改为 `bash -lc`，镜像里已装 bash。
+- `codex-acp` 旧包 `@zed-industries/codex-acp` 已经弃用，而且读不了新版 Codex 配置里的 `max` 推理档位，不要再用。
+- gVisor 的 `runsc` 由部署者按 14.3 安装，Harness 只负责检测。
+
+### 14.5 首次启动向导
+
+前端进站先读 `GET /v1/setup`，`completed=false` 时整页显示设置向导，不显示登录页。向导分五步：创建管理员、登录方式、Agent 与 Harness、公开链接、确认完成。
+
+| 请求 | 鉴权 | 说明 |
+| --- | --- | --- |
+| `GET /v1/setup` | 无 | 返回 `{"completed","hasAdmin","settings"}`。`settings` 为 `{"plugins":{"auth-github":{"enabled","config":{…}}},"harnesses":[{"id","name","agents":[{"id","name","preset","command","sandbox","permission","modes":{"plan","execute"}}]}],"tunnel":…}`，取自当前实例设置。`tunnel` 为 `{"provider":"quick"}`、`{"provider":"cloudflared"|"ngrok","command","publicUrl"}` 或 `null`；全新实例默认 `{"provider":"quick"}`。 |
+| `POST /v1/setup/admin` | 无，仅 `hasAdmin=false` 时可用，否则 409 | 请求体 `{"name","username","password"}`。通过 `auth-local` 建本地账号，作者名用 `name`，标记为管理员，签发会话 Cookie，返回 201 和作者。 |
+| `PUT /v1/setup` | 管理员会话 | 请求体即 `settings`。写回实例设置的 YAML：`plugins` 里 `enabled=false` 的插件名加 `~` 前缀保留配置；`auth-local` 始终启用。Harness 登记立即生效（`GET /v1/harnesses` 马上反映），插件和隧道在主核心重启后生效。返回 200 和最新状态。 |
+| `POST /v1/setup/complete` | 管理员会话 | 设置 `completed=true`，返回 200 和最新状态。 |
+
+- `Author` 增加 `Admin bool`。第一个通过向导创建的作者是管理员，`GET /v1/auth/me` 和 `/v1/authors` 都带上 `admin` 字段。
+- `completed` 存在 `settings` 表另一行 `name=setup`（值为 `completed`）。**已有实例升级时，只要已有作者就视为已完成**，并把 id 最小的作者设为管理员，所以 8080 现有实例不会被打回向导。
+- `config/studio.yaml` 默认只登记 `local-dev`，向导第三步可以增删 Harness 和其中的 Agent，见 14.4。向导里的 Harness 启动命令由前端按当前地址生成。
+- 实例设置写库时一并处理旧库升级：库里的 YAML 缺少新字段时，用 `config/studio.yaml` 里的对应字段补齐后写回，不再因旧库启动失败（8080 替换时遇到过）。
+
+### 14.6 运行环境：本机、Docker、gVisor、远程服务器
+
+Agent 的 `sandbox` 取值扩展为四种，向导第三步用分段选项选择，Harness 在 `hello` 的 `sandboxes` 里上报本机可用的种类：
+
+| sandbox | 说明 | Harness 检测条件 |
+| --- | --- | --- |
+| `local` | 直接在 Harness 所在机器上运行 | 始终可用 |
+| `docker` | 普通容器（不换运行时） | `docker` 或 `podman` 在 `PATH` 中，且 `info` 成功 |
+| `isolated` | gVisor 容器，`--runtime=runsc` | 同上，且运行时列表里有 `runsc` |
+| `remote` | 通过 SSH 在另一台服务器上运行 | 始终可用（由主核心下发连接信息） |
+
+- **容器引擎**：`docker` 和 `isolated` 都同时支持 Docker 与 Podman，Harness 优先用 `podman`，没有时用 `docker`；参数一致（`run --rm -i -v <工作树>:/workspace -w /workspace …`），`isolated` 额外加 `--runtime=runsc`。镜像构建同 14.4。
+- **远程服务器**：`SetupAgent` 增加 `remote: {"host","port","user","workDir"}`。
+  - 主核心生成并保存一对 Ed25519 部署密钥：`POST /v1/setup/deploy-key`（管理员）返回 `{"publicKey"}`，已存在时返回现有公钥。私钥存在 `{dataDir}/keys/deploy_ed25519`，只在主核心和 Harness 之间经 `config` 帧下发给需要它的 Harness，不返回给浏览器。
+  - 部署者把公钥加到远程用户的 `~/.ssh/authorized_keys`，并在远程机器上装好 git 和 Agent 本体。
+  - Harness 用 `ssh -i <私钥> -p <port> <user>@<host>` 在 `workDir/<projectId>-<taskId>` 下拉取工作树（`git clone` 主核心的 `/git/{projectId}.git`，远程机器需能访问主核心地址），再通过同一条 SSH 连接启动 Agent，ACP 的 stdin/stdout 走 SSH 通道；结束后推回并删除目录。作者终端同理在远程启动 Shell。
+  - 首次连接时 Harness 记录远程主机指纹到 `workDir/known_hosts`，之后指纹变化时任务失败并写明原因。
+
+### 14.7 作者 UUID 与实例设置
+
+- `Author` 增加 `UUID string`（JSON 为 `uuid`，建作者时用 v4 生成，已有作者迁移时补齐，唯一索引）。前端账号菜单显示 UUID 作为唯一凭据，不再显示 `#id`。
+- 实例设置增加 `thinkingWords []string`（Agent 工作时轮换显示的提示词），经 `GET /v1/setup` 的 `settings` 返回、`PUT /v1/setup` 保存。前端放在管理员的「实例设置 → 高级」里，对所有作者生效；为空时前端用内置默认值。`GET /v1/setup` 已完成后仍可由已登录作者读取，`PUT` 仍要求管理员。
+- 12.1 之后，第 12 节和 14.5 表格里出现的 `username` 字段一律以 12.1 为准，改为 `email`。登录表单的邮箱框接受旧的用户名，前端不再限制为邮箱格式。
+
+### 14.8 项目模板
+
+首页改为「先选模板，再写想法」，项目列表直接放在首页下方，不再有「游戏目录」抽屉。
+
+- 模板放在 `projectTemplate` 指向的目录下，每个子目录是一个模板：`template/<id>/opengamebox.yaml` 加工程文件。`opengamebox.yaml` 增加 `name` 和 `description` 两项，用于展示。
+- 首批四个模板，由主核心随镜像提供：
+
+| id | name | description | 内容 |
+| --- | --- | --- | --- |
+| `threejs` | Three.js 3D | 3D 场景、相机和光照，适合探索与动作类 | Vite + three，一个可旋转的场景和第一人称移动示例 |
+| `2d` | 2D 游戏 | Canvas 渲染的平台跳跃示例，带键盘操作 | 原生 Canvas，角色、平台、碰撞和计分 |
+| `galgame` | 互动叙事 | 对话、立绘和分支选项，适合视觉小说 | 原生 HTML，剧本用 JSON 描述，支持选项分支和存档 |
+| `blank` | 空白模板 | 只有一个 canvas，从零开始 | 一个全屏 canvas 和构建脚本 |
+
+- 所有模板都渲染到单个 canvas（指哪改哪截图依赖这一点），`opengamebox.yaml` 的 `build` 和 `output` 规则同 5.2。
+- `GET /v1/templates` 返回 `[{"id","name","description"}]`，按上表顺序排列。
+- `POST /v1/projects` 增加必填的 `template`，初始提交用该模板的文件生成。模板不存在时返回 400 `没有这个模板。`。
+- `GET /v1/projects` 的每一项带上 `updatedAt`，首页按 `updatedAt` 倒序显示。
+- **预览图**：每个模板目录带一张 `preview.png`（建议 640×400，即模板运行后的画面截图），`GET /v1/templates/{id}/preview` 返回它。首页模板卡片显示这张小图，描述放在悬停提示里。
+- **创建时带上想法和素材**：`POST /v1/projects` 增加 `attachments`，形态同 11.2（`image`、`upload`、`link`）。新增 `upload` 类型，用于图片以外的任意文件：提交 `{"kind":"upload","name","mime","data"}`，存到 `{dataDir}/attachments/project-{id}-{序号}`，保存为 `{"kind":"upload","name","url"}`，交给 Harness 时下载后作为 ACP `resource` 内容块。`Project` 增加 `Attachments []Attachment`（JSON 为 `attachments`），这些素材连同 `description` 一起作为每个对话第一轮的上下文交给 Agent。前端第一行仍作为游戏名，其余作为 `description`。
+
+## 15. 对话、活动流与上下文压缩
+
+### 15.1 对话
+
+一个项目可以有多个对话，每个对话对应 Harness 上一个独立的 ACP 会话。新开对话等于给 Agent 一个干净的上下文，代码和版本仍然共享。
+
+```go
+type Conversation struct {
+	ID        uint64    `json:"id" gorm:"primaryKey"`
+	ProjectID uint64    `json:"-" gorm:"not null;index"`
+	Title     string    `json:"title" gorm:"not null"` // 取第一条作者消息的前 40 字，作者可改
+	SeedID    *uint64   `json:"seedId"`                // 从哪个对话的摘要继续，没有为 null
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+```
+
+- `Message` 和 `Task` 增加 `ConversationID uint64`（JSON 为 `conversationId`）。创建项目时自动建第一个对话。
+- `GET /v1/projects/{id}/conversations`：按 `updatedAt` 倒序返回。
+- `POST /v1/projects/{id}/conversations`：请求体 `{"seedId":null}` 或 `{"seedId":3}`。带 `seedId` 时，新对话的第一条消息是该对话最新摘要的副本（见 15.3），Agent 从摘要继续。
+- `PATCH /v1/projects/{id}/conversations/{conversationId}`：改 `title`。
+- `GET /v1/projects/{id}/messages?conversation={conversationId}`：只返回该对话的消息。`POST /messages` 和 `target` 任务的请求体增加 `conversationId`。
+- 事件：`conversation.created`、`conversation.updated`，data 为完整对话。
+
+### 15.2 活动流
+
+工具调用要持久化，刷新后仍能在对话里看到：
+
+- `Task` 增加 `ToolCalls []ToolCallRecord`（JSON 为 `toolCalls`，GORM 用 json serializer，空为 `[]`）。Harness 收到 ACP `tool_call` 时追加，收到 `tool_call_update` 时按 `toolCallId` 更新，主核心推送 `task.updated`。
+- `ToolCallRecord` 为 `{"toolCallId","title","kind","status","locations":[{"path","line"}],"command","input","output"}`，`status` 取 ACP 原值：`pending | in_progress | completed | failed`。`rawInput` 带 `command` 时写入 `command`，否则原样写入 `input`（JSON 文本）。`output` 取 `content` 中文本块，用换行连接，超过 4000 字符截断。前端每条工具调用可展开查看。
+- 前端把工具调用折叠显示在对应 Agent 回复的气泡里。`task.stream` 仍用于实时刷新，不再是唯一来源。
+
+分支类操作作为系统消息出现在对话里，由主核心写入：
+
+- `MessageAuthor.Kind` 增加 `system`，`Message` 增加 `Event *SystemEvent`（JSON 为 `event`）。
+- `SystemEvent` 为 `{"kind","branch","versionId","subjectId","operation","summary","coversUntil"}`，`kind` 取值：
+  - `branch`：任务新开了 `draft/<n>`。
+  - `commit`：任务产生了提交。
+  - `merge`：合并到 main。
+  - `git`：rebase / cherry-pick / revert 完成。
+  - `summary`：上下文摘要，见 15.3。
+- 写入时机：派发任务确定了新分支时写 `branch`；任务成功时写 `commit` 或 `git`；`PUT current-version` 成功时写 `merge`。都写到触发它的对话里，合并写到最近活跃的对话。
+- 浏览器本地的检出（切换 HEAD）只在前端显示，不入库。
+
+### 15.3 上下文压缩
+
+目标是长对话不丢关键信息，也不把全部历史塞给 Agent。分三层：
+
+1. **Agent 自带的压缩**：Claude Code 等 Agent 会在自己的会话里自动压缩，Harness 不干预。
+2. **对话摘要**：openGameBox 自己维护一份结构化摘要，作为重建会话和新对话继续的依据。
+   - 触发：摘要之后的消息累计超过 `compactAfter` 个字符（实例设置，代码常量 `defaultCompactAfter = 24000` 作为默认值），或作者点「压缩上下文」。
+   - 执行：主核心派发 `kind=compact` 任务，Harness 在规划模式下让 Agent 输出 JSON `{"goal","decisions":[…],"done":[…],"open":[…],"files":[…]}`，不允许改文件。
+   - 存储：写一条 `author.kind=system`、`event.kind=summary` 的消息，`event.summary` 保存上面的 JSON，`event.coversUntil` 为被压缩的最后一条消息 id，并推送 `message.created`。
+   - 前端显示为「已压缩前 N 条消息」的分隔卡片，可以展开看摘要。
+   - 手动压缩：`POST /v1/projects/{id}/conversations/{conversationId}/compact`，返回 201 和任务。
+3. **重建会话的上下文**：Harness 需要新建 ACP 会话时（Harness 重启、Agent 不支持 `session/load`、新对话带 `seedId`），`history` 只包含最新摘要、摘要之后的全部消息和当前基线的 `git log --oneline -20`，不再发送全部历史。
+
+`discuss`、`plan`、`build`、`target`、`compact` 任务派发给 Harness 时都带上 `conversationId`，Harness 按对话复用 ACP 会话。
+
+### 15.4 上下文用量
+
+方案区输入框旁显示当前对话的上下文用量（环形进度和百分比），悬停显示已用、上限、缓存输入、本轮输入和提示缓存剩余时间。数据由 Harness 提供：
+
+- `Conversation` 增加 `usage`（JSON，可为 `null`）：`{"used","limit"}`，单位为 token。
+- Harness 照常把 ACP 的 `session/update` 经 `task.update` 转给主核心。主核心收到 `usage_update` 时把 `used` 和 `size` 写入该任务所在对话的 `usage`（`size` 记为 `limit`），并推送 `conversation.updated`。Agent 不发 `usage_update` 时 `usage` 保持 `null`，前端不显示。
+- 超过 `compactAfter` 的自动压缩仍按 15.3。
+
+### 15.5 模型与推理强度
+
+- Harness 探测 Agent 时读取 `session/new` 返回的 `configOptions`，先应用向导里的默认值（`AgentConfig.options`，键为选项 id），再把结果随 `hello` 上报为 `agents[].options`：`[{"id","name","category","current","values":[{"value","name","group","description"}]}]`。只上报 `select` 类选项，`category=mode` 的不上报（模式仍由 `modes` 管理）。
+- 后台的 Agent 卡片对每个上报的选项给出默认值选择，写入 `AgentConfig.options`，保存后重新探测。
+- 输入框在 Agent 旁边显示 `category` 为 `model` 和 `thought_level` 的选项。`POST /messages` 和 `target`、`git` 任务的请求体带 `options`（`{"<选项 id>":"<值>"}`），主核心按该 Agent 上报的选项校验，不在其中时返回 400。确认方案后的 `build` 沿用出方案任务的 `options`，`compact` 沿用上一个任务的。
+- `Task` 增加 `options`，派发时写入 `Assignment.options`。Harness 在会话建立或恢复后，把向导默认值和任务的 `options` 合并，先设 `category=model` 的选项，再逐个 `session/set_config_option`。Agent 拒绝时任务失败。
+
+### 15.6 附件与 Agent 的提示能力
+
+Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图片块，声明 `embeddedContext` 才发送嵌入资源。未声明时，把图片或资源写成文件放进本次任务的附件目录（容器内为 `/attachments`），改发指向该文件的 `resource_link`。
+
+### 15.7 权限模式
+
+- 权限模式从谨慎到宽松依次为 `ask`（每次询问）、`review`（自动审核）、`rules`（按规则）、`allow`（全部允许）。向导里的 `permission` 是该 Agent 允许的最宽松模式，Harness 随 `hello` 上报为 `agents[].permission`。
+- 输入框可以选择不超过该上限的模式。`POST /messages` 和 `target`、`git` 任务的请求体带 `permissionMode`，超过上限或不在上述取值中时返回 400。确认方案后的 `build` 沿用出方案任务的模式，`compact` 沿用上一个任务的。`Task` 增加 `permissionMode`，派发时写入 `Assignment.permissionMode`，Harness 按它而不是向导设置处理权限请求。
+- `review`：Harness 为该任务另开一个同一 Agent 的会话（规划模式，拒绝它自己的所有权限请求），把工具调用交给它判断，要求回复 `{"allow","reason"}`。通过时以 `allow_once` 回复，不通过时按 `ask` 转给作者，`permission` 增加 `reason` 字段，方案区显示「自动审核未通过」及理由。
+
+### 15.8 自定义 Skill
+
+作者把常用的要求存成 Skill，在输入框输入 `/名称` 调用，调用时把提示词放进输入框，发送前可以再改。
+
+- 模型 `skills.Skill`：`{"id","scope","name","description","prompt","createdAt","updatedAt"}`。`scope` 为 `project`（这个项目的所有作者可用）或 `account`（只属于创建者，所有项目可用）。名称为小写字母、数字和连字符，最长 32 个字符，同一项目或同一作者下不能重名，重名返回 409。
+- `GET /v1/projects/{id}/skills`：返回该项目的 Skill 和当前作者的账号 Skill。
+- `POST /v1/projects/{id}/skills`：请求体 `{"scope","name","description","prompt"}`，返回 201。
+- `PUT /v1/projects/{id}/skills/{skillId}`、`DELETE /v1/projects/{id}/skills/{skillId}`：只能改动该项目的 Skill 或自己的账号 Skill，否则返回 404。改成 `account` 时归当前作者。
+- 同名时的优先级：项目 Skill 高于账号 Skill，二者都高于内置指令和 Agent 上报的 Skill。
+
+### 15.9 停止任务
+
+- `POST /v1/projects/{id}/tasks/{taskId}/stop`：只能停止 `queued` 或 `running` 的任务，否则返回 409。任务还没派给 Harness 时，主核心直接把它结束，返回 200。已派给 Harness 时，主核心发 `task.stop {"taskId"}` 帧，返回 202。
+- Harness 收到 `task.stop` 时，Agent 正在 `session/prompt` 中就发 ACP `session/cancel`，这一轮的待批权限请求以 `cancelled` 回复；其他阶段（检出、构建、git 操作）直接取消。之后照常发 `task.finished`，带 `"stopped": true`，没有提交。
+- 主核心把这样结束的任务记为 `state=stopped`、`errorMessage="已停止。"`，出方案的回复记为 `failed`，不写 `commit` 系统消息，推送 `task.updated`。
+- 前端：Agent 工作时输入框显示停止按钮，停止后待发队列暂停，需作者点「继续发送」。待发队列只在浏览器里，可拖动排序，点一条放回输入框修改（附件一起放回）。
+
+### 15.10 游戏属性与金手指
+
+- `opengamebox.yaml` 增加两个可选项，解析时校验，不合法时构建和读取都报错：
+  - `properties: [{key, name, min, max, step, default}]`：要求 `min < max`、`step > 0`、`default` 在范围内。
+  - `cheats: [{id, name, kind}]`：`kind` 为 `toggle` 或 `action`。
+- `GET /v1/projects/{id}/versions/{version}/game-config`：返回该版本声明的 `{"properties":[…],"cheats":[…]}`，没有声明时为空数组。
+- `/play/{projectId}/{versionId}/index.html` 返回时，主核心在 `<head>` 开头注入桥接脚本，游戏里可用 `window.openGameBox`：
+  - `properties(defaults)` 返回带上创作室数值的对象，之后原地更新。
+  - `cheat(id, handler)`：toggle 收到 `true/false`，action 无参数调用。
+- 试玩页与游戏之间用 `postMessage`：游戏加载后发 `{source:"opengamebox-game",type:"ready"}`；创作室发 `{source:"opengamebox-studio",type:"property",key,value}` 和 `{source:"opengamebox-studio",type:"cheat",id,kind,value}`。
+- 试玩工具栏的「游戏属性」面板实时调整，数值只在浏览器里。点「交给 Agent 写回工程」时，把改动整理成一条消息放进输入框，由 Agent 修改 `default` 和代码。Harness 的制作提示词说明了这个约定。2D 模板带了三个属性和两个金手指作为示例。
+
+### 15.11 对话标题
+
+对话的第一轮（build、plan 或 target）成功后，主核心为该对话派一个 kind=title 的任务：Harness 在单独的会话里把第一条作者消息交给同一个 Agent，要求只输出不超过 20 字的标题，结果放在 task.finished 的 title 字段。主核心检查非空且不超过 20 字后写入对话标题，并推送 conversation.updated；不合格时任务失败，标题保持原样。每个对话只派一次。
+
+### 15.12 功能分支
+
+- 从 main 开始的改动新建 opengamebox-feat/<需求前 20 个字>-<编号> 分支，需求里的空格和标点换成连字符；编号沿用项目的自增计数（next_draft），保证不重名。从功能分支的最新提交继续改时，提交接在这条分支后面（快进），不另开分支。
+- 以前的 draft/* 分支照常列出、照常可推送；主核心启动时为所有已有仓库重写 update 钩子，允许 opengamebox-feat/* 和 draft/*。
+- 文件目标（kind=file）在发给 Agent 的提示里明确要求只改这一个文件。
+- 版本列表的右键菜单和「加备注给 Agent」只在前端，把备注整理成文字放进输入框，不新增接口。
+
+### 15.13 对话置顶与删除、项目标题
+
+- Conversation 增加 pinned（布尔）。列表按 pinned、updatedAt、id 倒序。
+- PUT /v1/projects/{id}/conversations/{conversationId}/pinned，请求体 {"pinned":true|false}，推送 conversation.updated。
+- DELETE /v1/projects/{id}/conversations/{conversationId}：删除对话及其消息和任务，做出的版本留在 Git 里。对话还有 queued/running 任务时返回 409，项目只剩这一个对话时返回 409。成功后推送 conversation.deleted {"id"}。
+- 标题任务完成时，如果项目名仍是第一条消息的第一行（从创意创建、作者没改过），用同一个标题给项目改名，并推送 project.updated。
+- 前端：对话列表里正在工作的对话显示跳动的三个点；输入框草稿按对话保存在浏览器本地，切换对话不会丢。
+
+### 15.14 Agent 自行提出方案、保存方案修改
+
+- Agent 模式下，Agent 判断需要先确认方向时不修改文件，用 ACP plan 列出步骤，回复最后一行写 [需要确认方案]（wire.ProposalMarker）。主核心在这样的回合结束时（没有新版本、带标记、有步骤）把任务的 kind 改成 plan，回复去掉标记作为方案思路，plan.state=ready。前端随后按普通方案自动打开「审阅方案」。
+- PUT /v1/projects/{id}/messages/{messageId}/plan-document，请求体 {"document"}：保存作者改过的方案文档，不开始制作。方案须为 ready 且还没有制作任务，否则 409；文档为空返回 400。之后点执行时，Harness 拿到的就是这份文档。
+
+### 15.15 分享地址
+
+- 实例设置增加 shareUrl（studio.yaml 的 shareUrl，可不填），GET/PUT 设置时随 settings 一起读写，保存时去掉首尾空格和末尾的 /。
+- 前端拼试玩分享链接时：有公开链接（隧道）用公开链接，否则用 shareUrl，都没有就用当前访问地址。地址是本机、纯 IP 或 http 时，提示开启公开链接、配置域名和 HTTPS，或发布到免费静态托管。
+- 试玩工具栏可在新页面打开当前版本（/play/{projectId}/{versionId}/，不需要登录）。
+
+### 15.16 实时协作（光标、跟随、共同编辑）
+
+- WebSocket GET /v1/projects/{id}/live，需要登录。每帧是一个 JSON 文本：{type, peer?, doc?, update?, updates?, seed?, data?, peers?, self?}。主核心只转发，不解析 data 和 Yjs 内容。
+- 连上或有人离开时，主核心给房间里每人发 {type:"peers", peers:[{id,name,uuid,color}], self}，颜色按进入顺序从 8 种里轮流分配。
+- presence：浏览器发 {type:"presence", data}，主核心加上 peer 转给其他人。data 为 {view:{atom,versionId,file?}, pointer:{atom,x,y}|null, region:{x,y,width,height}|null}。pointer 的 x、y 是相对锚点的比例：锚点为工作区面板（atom=talk/play/history/terminal/logs），或游戏画面（atom=game）；region 是在游戏画面上圈的区域，用百分比。
+- 共同编辑文件：文档键为 <versionId>:<path>。
+  - doc.join：主核心回 doc.state {updates:[已收到的 Yjs 更新，base64], seed}；文档第一次被打开时 seed=true，由这个人把文件内容写进文档。
+  - doc.update：主核心追加保存并转给同一文档里的其他人。
+  - doc.awareness：光标和选区，只转发不保存。
+  - doc.leave：最后一个人离开时丢弃这个文档。
+  - 保存时，前端照常 PUT 文件生成一次提交，再发 doc.saved {data:{versionId}}；主核心转给其他人并丢弃这个文档，大家一起切到新版本。
+- 前端依赖：yjs 13.6.33、y-codemirror.next 0.3.6、y-protocols 1.0.7、lib0 0.2.120。
+
+### 15.17 重新构建、自动压缩时机
+
+- POST /v1/projects/{id}/tasks 支持 {kind:"rebuild", conversationId, subjectId, harnessId, agentId, ...}：为已经提交、但没有试玩产物的版本重新构建。版本必须是 main 或某条功能分支的最新提交，否则返回 409；已经能玩也返回 409。任务不经过 Agent、不产生新提交：Harness 检出这一版，按 opengamebox.yaml 构建，再把产物上传到这一版。完成时主核心检查产物确实存在，并写入 resultVersionId，推送 versions.changed。
+- 主核心接收产物时如果出错，会先读完这次上传再返回错误并写日志，Harness 不再只看到 EOF。
+- 自动压缩只在对话里没有 queued/running 任务时触发，不会在一轮还在进行时整理摘要。
+
+### 15.18 上下文不够时
+
+- 开始前检查：作者发新消息时，如果这段对话最近一次上报的上下文用量（usage.used/usage.limit）达到 80%，主核心先排一个 compact 任务，再排这一轮，这一轮基于摘要进行。
+- 压缩真正生效：compact 任务成功后，Harness 丢掉这段对话的 ACP 会话，下一轮新建会话，带上主核心给的摘要和最近的消息。以前会话会被 session/load 接着用，摘要并不能让 Agent 的上下文变小。
+- 中途超限：Agent 的 session/prompt 报错，且错误里有上下文超限的字样时，Harness 丢掉会话；如果是 build 或 target，再把工作区已有的改动提交为「未完成：…」并推送到任务分支。task.finished 带 overflow:true 和 progress（保存的提交，可能为空）。主核心把任务记为 failed，errorMessage 以「上下文用完了」开头；有 progress 时写入 resultVersionId，并立即发起压缩。前端在运行卡片上给出「压缩后继续」，点击后从这条分支的最新提交发一条继续的消息。
+- DeepSeek 用 todo_write 工具记录步骤。Harness 把它转成 ACP plan 更新，方案进度和「完成 N/M 步」因此能更新。
+- 方案执行默认从这段对话最近一次改动所在分支的最新提交开始；没有这样的分支时，才用页面当前的版本。
+- 分支名去掉 # + = ! $ % & ; 和反引号。
+
+### 15.19 项目成员与分享链接
+
+- 项目改为成员制。projects.Member {projectId, authorId, role}，role 为 viewer（只读）、editor（编辑）、admin（管理员）。创建项目的人是 admin。启动时，还没有成员的旧项目把所有作者补为成员：实例管理员为 admin，其余为 editor，保持原来人人可改的状态。实例管理员在所有项目里都按 admin 处理。
+- GET /v1/projects 只返回自己是成员的项目（实例管理员返回全部）。
+- 项目路由不再强制登录，由项目加载器判断角色：成员按成员角色；没有成员身份但请求带有效的分享令牌（请求头 X-Share-Token，WebSocket 用查询参数 share）时按 viewer，没登录的访客显示为「访客」；都没有时，未登录返回 401，已登录返回 403。非 GET 请求至少要 editor，否则返回 403「你在这个项目里只能查看」。
+- 分享链接 projects.ShareLink {token, role: viewer|editor}：
+  - 管理员：POST /v1/projects/{id}/shares {role} 新建，DELETE /v1/projects/{id}/shares/{token} 作废。
+  - POST /v1/shares/{token}（登录可选）：返回 {projectId, role, signedIn}；已登录时把这个人加为成员（只升级不降级）。
+- GET /v1/projects/{id}/access：返回 {role, members:[{id,name,uuid,role}], links}，links 只对管理员返回。PUT/DELETE /v1/projects/{id}/members/{authorId} 修改角色、移出成员，只有管理员能做，不能让项目没有管理员（409）。
+- 实时协作房间：viewer 只能发 presence 和光标，不能改共享文档、不能发 doc.saved（第一个打开文件的人负责写入初始内容这一次除外），违反时断开连接。
+- 前端：/share/{token} 打开链接；未登录时把令牌存在 sessionStorage，之后的请求都带上它，以只读方式进入项目页。
+
+### 15.20 组织、账号管理、跟随弹窗
+
+- 组织：projects.Org {id,name}、projects.OrgMember {orgId, authorId, role: viewer|editor|admin}，项目增加 orgId（可为空）。作者在项目里的角色取项目成员角色和所属组织角色中较高的一个。GET /v1/projects 返回作者是成员的项目，以及作者所在组织的项目。
+  - GET /v1/orgs：返回 [{id,name,role,members}]。实例管理员看到全部组织，在每个组织里都按 admin 处理。
+  - POST /v1/orgs {name}：创建者成为组织管理员。
+  - PATCH、DELETE /v1/orgs/{orgId}：改名、删除，只有组织管理员能做。删除组织时，项目保留，只是不再属于这个组织。
+  - GET /v1/orgs/{orgId}/members：组织成员都能看。PUT /v1/orgs/{orgId}/members/{authorId} {role} 添加成员或改角色，DELETE 移出，只有组织管理员能做，并且至少保留一位管理员。
+  - PUT /v1/projects/{id}/org {orgId|null}：调用者必须是项目管理员；把项目放进某个组织时，还必须是这个组织的编辑或管理员。
+- 实例账号管理（只有实例管理员）：PUT /v1/authors/{id}/admin {admin}，DELETE /v1/authors/{id}，两者都返回最新的作者列表。不能删除自己，也不能去掉最后一位实例管理员。删除账号时一并删除会话、登录身份、项目成员和组织成员记录，写过的消息保留。
+- 跟随：presence.view 增加 overlay（file|changes|plan）和 plan（正在审阅的方案消息 id）。跟随者会打开或关闭同一个弹窗。光标层放在浏览器顶层，弹窗也可以作为光标的锚点（data-atom=file/changes/plan）。
+
+## 16. 变更记录
+
+前端已按以下变更实现，后端需要配合：
+
+| 日期 | 变更 | 涉及章节 |
+| --- | --- | --- |
+| 2026-12-04 | 指哪改哪改为多处目标，每处带批注和截图 | 3、4.5、7.2、7.3 |
+| 2026-12-04 | Figma 改为 Agent 侧官方 MCP，取消内容源插件和集成接口 | 6、11.2、11.4 |
+| 2026-12-04 | 资料与账号：改名、头像、改密码、创建用户 | 12 |
+| 2026-12-04 | 试玩公开链接，ngrok 或 cloudflared 在实例设置中配置 | 13 |
+| 2026-12-04 | 对话、活动流（工具调用持久化、分支系统消息）、上下文压缩 | 15 |
+| 2026-12-04 | 工作区侧边栏：文件树与只读查看，新增按路径读取文件内容的接口 | 11.2 |
+| 2026-12-04 | 成员列表 `GET /v1/authors`；创建本地账号移到「成员」弹窗 | 12 |
+| 2026-12-04 | 首个接入方案：Codex（codex-acp 2.12.1），本机与 gVisor 两个 Harness，沙箱镜像 | 14.4 |
+| 2026-12-04 | 首次启动向导：/v1/setup 系列接口、管理员标记、旧库设置自动补齐 | 14.5 |
+| 2026-12-04 | Agent 改为在向导里配置，Harness 只需 `--core` 和 `--id`；探测平台、gVisor 可用性和 Agent 模式；预设 Codex 与 Claude Code | 14.4 |
+| 2026-12-04 | 公开链接默认走 cloudflared 匿名 Quick Tunnel；自有隧道只填 token 和域名，命令由主核心生成，`command` 仅作高级覆盖 | 13、14.5 |
+| 2026-12-04 | 前端控件约定：Switch、Choice、Picker、data-tip、Lucide | 10.1 |
+| 2026-12-04 | 文件页可直接编辑保存，`PUT .../files/{path}` 由主核心直接生成提交 | 11.2 |
+| 2026-12-04 | 查看改动弹窗：`GET /compare` 返回按文件拆分的 diff | 11.2 |
+| 2026-12-04 | 方案详情：`Plan.summary`、`PlanEntry.detail` 和 `files`。ACP 的 plan 只有 `content`，Harness 在规划模式的提示词里要求 Agent 最后输出一段 JSON `{"summary","entries":[{"content","priority","detail","files"}]}`（即 `planFormat: json`），解析后写入；`planFormat: acp` 时只用 ACP plan，`summary` 留空。前端用 Markdown 渲染 summary、detail 和 Agent 回复 | 3 |
+| 2026-12-04 | 方案审阅弹窗：方案增加 risks、acceptance、document、editedBy；build 可带作者修改后的 document | 11.6 |
+| 2026-12-04 | 本地账号改为邮箱注册与登录，Author 增加 email，未上传头像时用 Gravatar | 12.1、14.5 |
+| 2026-12-04 | 终端改为手动新建的常驻会话：Harness 上报 shells，新建时选 Shell，新增 /input | 11.7 |
+| 2026-12-04 | 运行环境增加 Docker（兼容 Podman）与远程服务器（SSH 部署密钥）| 14.6 |
+| 2026-12-04 | 作者 UUID；思考提示词移入实例设置 thinkingWords；ACP 格式 summary 留空 | 14.7 |
+| 2026-12-04 | 项目模板：threejs、2d、galgame、blank；GET /v1/templates；创建项目必填 template；首页列出项目 | 14.8 |
+| 2026-12-04 | 模板预览图 /v1/templates/{id}/preview；创建项目可带 attachments，新增 upload 附件类型 | 14.8 |
+| 2026-12-04 | 对话上下文用量 usage，由 Harness 按 Agent 实际提供的数据上报 | 15.4 |
+| 2026-12-04 | 启动与部署，含 gVisor 隔离运行步骤，Harness 配置新增 `runtime`、`mounts`、`env`、`network`、`imports` | 14 |
+| 2026-12-05 | 组织与组织角色、项目归属组织；实例账号管理；跟随同步弹窗 | 15.20 |
+| 2026-12-05 | 项目成员制（只读/编辑/管理员）、分享链接、访客只读 | 15.19 |
+| 2026-12-05 | 上下文不够时：开始前压缩、中途超限保存进度并压缩后继续；todo_write 转方案进度 | 15.18 |
+| 2026-12-05 | rebuild 任务；产物上传错误可见；自动压缩等对话空闲 | 15.17 |
+| 2026-12-05 | 实时协作：/live 房间、光标、跟随、Yjs 共同编辑 | 15.16 |
+| 2026-12-05 | 分享地址 shareUrl；新页面打开试玩；不安全地址的提示 | 15.15 |
+| 2026-12-05 | Agent 模式可提出方案（[需要确认方案]）；方案修改可只保存（plan-document） | 15.14 |
+| 2026-12-05 | 对话置顶与删除（pinned、PUT pinned、DELETE、conversation.deleted）；项目名跟随首个对话标题 | 15.13 |
+| 2026-12-05 | 功能分支改名 opengamebox-feat/<功能>，同分支快进；文件目标只改该文件 | 15.12 |
+| 2026-12-05 | 对话标题由 Agent 生成，限 20 字（kind=title） | 15.11 |
+| 2026-12-05 | 游戏属性与金手指：`opengamebox.yaml` 声明、`game-config` 接口、试玩桥接脚本 | 15.10 |
+| 2026-12-05 | 停止任务：`/stop` 接口、`task.stop` 帧、`stopped` 状态 | 15.9 |
+| 2026-12-05 | 自定义 Skill：项目和账号两种范围，可覆盖同名指令 | 15.8 |
+| 2026-12-05 | 上下文用量改由主核心读取 ACP `usage_update` | 15.4 |
+| 2026-12-05 | Agent 未声明图片或嵌入资源能力时改发文件链接 | 15.6 |
+| 2026-12-05 | 权限模式：输入框按任务选择，向导设上限，新增自动审核 `review` | 15.7 |
+| 2026-12-05 | 模型与推理强度：Agent 上报 ACP config options，后台设默认值，输入框按任务选择 | 15.5 |
+| 2026-12-05 | 讨论和执行合并为 `agent` 模式：可以只回答不改动，无改动时不提交、不算失败，回复文字流式显示 | 4 |
+| 2026-12-05 | 工具调用记录增加 `input`、`output`；`planFormat: json` 的方案也转发文本片段，解析成功后主核心清空回复的 `text` | 3、15.2 |
+
+## 17. 待确认
+
+1. 游戏工程模板和首个 ACP Agent。画面截图要求游戏渲染到单个 canvas，模板需要满足这一点。
+2. 账号关联。目前每个外部身份对应一个独立作者。
+3. Extism Go SDK 的最新版本仍是 2025 年 3 月的 v1.7.1。第二步开工前先确认它在 Go 1.26 下编译和运行正常。

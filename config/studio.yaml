@@ -1,0 +1,15 @@
+listen: "127.0.0.1:8080"
+dataDir: ./data
+pluginDir: ./plugins/dist
+projectTemplate: ./template
+tunnel: { provider: quick }
+harnesses:
+  - { id: local-dev, name: 本机 Harness }
+plugins:
+  auth-local: { config: {} }
+  ~auth-github:
+    allowedHosts: [github.com, api.github.com]
+    config: {}
+  ~auth-oidc:
+    allowedHosts: []
+    config: {}

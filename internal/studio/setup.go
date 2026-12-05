@@ -1,0 +1,195 @@
+package studio
+
+import (
+	"errors"
+	"net/http"
+	"strings"
+	"sync"
+
+	"github.com/MoYoez/openGameBox/internal/api"
+	"github.com/MoYoez/openGameBox/internal/auth"
+	"github.com/MoYoez/openGameBox/internal/collab"
+	"github.com/MoYoez/openGameBox/internal/deploykey"
+	"github.com/MoYoez/openGameBox/internal/plugin"
+	"github.com/MoYoez/openGameBox/internal/settings"
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+const setupKey = "setup"
+const setupPending = "pending"
+const setupAdminCreated = "admin-created"
+const setupComplete = "completed"
+
+var adminExists = api.Problem{Status: http.StatusConflict, Message: "实例管理员已经创建。"}
+var adminRequired = api.Problem{Status: http.StatusForbidden, Message: "只有管理员可以修改实例设置。"}
+var adminFieldsMissing = api.Problem{Status: http.StatusBadRequest, Message: "请填写管理员名称、邮箱和密码。"}
+
+type setup struct {
+	auth    *auth.Service
+	plugins *plugin.Host
+	rooms   *collab.Service
+	mu      sync.Mutex
+	cfg     settings.Config
+}
+
+func registerSetup(v1 *gin.RouterGroup, identity *auth.Service, plugins *plugin.Host, rooms *collab.Service, cfg settings.Config) error {
+	s := &setup{auth: identity, plugins: plugins, rooms: rooms, cfg: cfg}
+	err := identity.DB.Transaction(func(tx *gorm.DB) error {
+		state := settings.Setting{Name: setupKey, YAML: setupPending}
+		insert := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&state)
+		if insert.Error != nil || insert.RowsAffected == 0 {
+			return insert.Error
+		}
+		var first auth.Author
+		r := tx.Order("id").Limit(1).Find(&first)
+		if r.Error != nil || r.RowsAffected == 0 {
+			return r.Error
+		}
+		if err := tx.Model(&first).Update("admin", true).Error; err != nil {
+			return err
+		}
+		return tx.Model(&state).Update("yaml", setupComplete).Error
+	})
+	if err != nil {
+		return err
+	}
+	v1.GET("/setup", s.read)
+	v1.POST("/setup/admin", s.createAdmin)
+	admin := v1.Group("/setup", identity.Require, func(c *gin.Context) {
+		if !auth.Current(c).Admin {
+			api.Abort(c, adminRequired)
+			return
+		}
+		c.Next()
+	})
+	admin.PUT("", s.save)
+	admin.POST("/complete", s.complete)
+	admin.POST("/deploy-key", s.deployKey)
+	return nil
+}
+
+func (s *setup) state(c *gin.Context, admin bool) {
+	var row settings.Setting
+	if err := s.auth.DB.WithContext(c.Request.Context()).Take(&row, "name = ?", setupKey).Error; err != nil {
+		api.Abort(c, err)
+		return
+	}
+	api.Success(c, http.StatusOK, gin.H{"completed": row.YAML == setupComplete, "hasAdmin": row.YAML == setupAdminCreated || row.YAML == setupComplete, "settings": s.cfg.Choices(admin)})
+}
+func (s *setup) read(c *gin.Context) {
+	a, err := s.auth.SessionAuthor(c)
+	var p api.Problem
+	if err != nil && !(errors.As(err, &p) && p.Status == http.StatusUnauthorized) {
+		api.Abort(c, err)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state(c, a.Admin)
+}
+func (s *setup) createAdmin(c *gin.Context) {
+	var input struct{ Name, Email, Password string }
+	if !api.ReadJSON(c, &input) {
+		return
+	}
+	input.Name = strings.TrimSpace(input.Name)
+	email, valid := auth.NormalizeEmail(input.Email)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	db := s.auth.DB.WithContext(c.Request.Context())
+	var row settings.Setting
+	if err := db.Take(&row, "name = ?", setupKey).Error; err != nil {
+		api.Abort(c, err)
+		return
+	}
+	if row.YAML != setupPending {
+		api.Abort(c, adminExists)
+		return
+	}
+	if input.Name == "" || input.Password == "" {
+		api.Abort(c, adminFieldsMissing)
+		return
+	}
+	if !valid {
+		api.Abort(c, auth.EmailInvalid)
+		return
+	}
+	credential, err := s.plugins.LocalCredential(c.Request.Context(), email, input.Password)
+	if err != nil {
+		api.Abort(c, err)
+		return
+	}
+	var author auth.Author
+	var token string
+	err = db.Transaction(func(tx *gorm.DB) error {
+		r := tx.Model(&row).Where("yaml = ?", setupPending).Update("yaml", setupAdminCreated)
+		if r.Error != nil {
+			return r.Error
+		}
+		if r.RowsAffected != 1 {
+			return adminExists
+		}
+		r = tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&credential)
+		if r.Error != nil {
+			return r.Error
+		}
+		if r.RowsAffected != 1 {
+			return auth.EmailTaken
+		}
+		var err error
+		author, err = auth.CreateAuthor(tx, "local", email, input.Name, email, true)
+		if err != nil {
+			return err
+		}
+		token, err = auth.NewSession(tx, author.ID)
+		return err
+	})
+	if err != nil {
+		api.Abort(c, err)
+		return
+	}
+	auth.SetSession(c, token)
+	api.Success(c, http.StatusCreated, auth.ProfileOf(author, []auth.IdentityRef{{Provider: "local", Subject: email}}))
+}
+func (s *setup) save(c *gin.Context) {
+	var input settings.Choices
+	if !api.ReadJSON(c, &input) {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cfg, err := settings.SaveChoices(s.auth.DB.WithContext(c.Request.Context()), s.cfg, input)
+	if err != nil {
+		api.Abort(c, err)
+		return
+	}
+	s.cfg = cfg
+	s.rooms.SetHarnesses(cfg.Harnesses)
+	s.state(c, true)
+}
+
+// The private key stays on the core and reaches only Harnesses with remote Agents.
+func (s *setup) deployKey(c *gin.Context) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	public, created, err := deploykey.Public(s.auth.DataDir)
+	if err != nil {
+		api.Abort(c, err)
+		return
+	}
+	if created {
+		s.rooms.DeployKeyCreated()
+	}
+	api.Success(c, http.StatusOK, gin.H{"publicKey": public})
+}
+func (s *setup) complete(c *gin.Context) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.auth.DB.WithContext(c.Request.Context()).Model(&settings.Setting{}).Where("name = ?", setupKey).Update("yaml", setupComplete).Error; err != nil {
+		api.Abort(c, err)
+		return
+	}
+	s.state(c, true)
+}

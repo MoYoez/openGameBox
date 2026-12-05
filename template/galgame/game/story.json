@@ -1,0 +1,51 @@
+{
+  "title": "雾岭来信",
+  "start": "opening",
+  "characters": {
+    "lin": { "name": "林雾", "color": "#7d9cc0" },
+    "zhou": { "name": "周老板", "color": "#c08a5d" }
+  },
+  "scenes": {
+    "opening": {
+      "background": "#2c3a4a",
+      "cast": ["lin"],
+      "lines": [
+        { "text": "清晨的雾还没散，山脚的邮局里只亮着一盏灯。" },
+        { "speaker": "lin", "text": "今天的信只有一封，寄往山顶的灯塔。" },
+        { "speaker": "lin", "text": "走大路要绕一整天，抄近路得过那座断桥。" }
+      ],
+      "choices": [
+        { "text": "走大路，稳妥一些", "next": "road" },
+        { "text": "抄近路，过断桥", "next": "bridge" }
+      ]
+    },
+    "road": {
+      "background": "#4a5a3c",
+      "cast": ["lin", "zhou"],
+      "lines": [
+        { "speaker": "zhou", "text": "哟，邮差姑娘，又往山上去？歇歇脚吧。" },
+        { "speaker": "lin", "text": "谢谢周老板，不过今天的信有点急。" },
+        { "text": "傍晚时分，林雾终于看见了灯塔的光。" }
+      ],
+      "next": "ending"
+    },
+    "bridge": {
+      "background": "#3c2f3a",
+      "cast": ["lin"],
+      "lines": [
+        { "text": "断桥下是看不见底的雾。风一吹，木板吱呀作响。" },
+        { "speaker": "lin", "text": "……一、二、三，跳！" },
+        { "text": "她稳稳落在对岸，太阳才刚刚升起。" }
+      ],
+      "next": "ending"
+    },
+    "ending": {
+      "background": "#1f2d3d",
+      "cast": [],
+      "lines": [
+        { "text": "灯塔的门开了，守塔人接过信，久久没有说话。" },
+        { "text": "（完）" }
+      ]
+    }
+  }
+}

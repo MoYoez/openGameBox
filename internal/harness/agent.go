@@ -1,0 +1,520 @@
+package harness
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/MoYoez/openGameBox/internal/wire"
+	"github.com/bytedance/sonic"
+	acp "github.com/coder/acp-go-sdk"
+)
+
+type execution struct {
+	r               *runner
+	ctx             context.Context
+	task            wire.Assignment
+	agent           agentConfig
+	dir, visibleDir string
+	attachmentDir   string
+	caps            acp.PromptCapabilities
+	reviewer        *reviewer
+	prompting       bool          // guarded by r.mu
+	stopped         chan struct{} // closed when the author stops the task during a prompt
+	outputMu        sync.Mutex
+	outputText      strings.Builder
+	replay          atomic.Bool
+	probe           *wire.Agent
+	permissionMu    sync.Mutex
+	container       string
+	remote          *remoteHost // sandbox=remote; dir and visibleDir are then paths on that server
+	process         *exec.Cmd
+	input           io.WriteCloser
+	client          *acp.ClientSideConnection
+	session         acp.SessionId
+}
+
+var errStopped = errors.New("stopped by the author")
+
+// forgetSession drops the conversation's ACP session, so its next turn starts a new one from the history the core sends.
+func (t *execution) forgetSession() {
+	t.r.mu.Lock()
+	delete(t.r.sessions, strconv.FormatUint(t.task.ConversationID, 10)+"/"+t.task.AgentID)
+	t.r.mu.Unlock()
+}
+
+func (t *execution) readOnly() bool {
+	return t.task.Kind == "plan" || t.task.Kind == "discuss" || t.task.Kind == "compact" || t.task.Kind == "title"
+}
+
+func (t *execution) command(ctx context.Context, args []string) *exec.Cmd {
+	if t.remote != nil {
+		return t.remote.in(ctx, t.dir, t.agent.environment(), args)
+	}
+	if t.agent.contained() {
+		if t.process != nil {
+			return t.sandboxExec(ctx, "/workspace", nil, args)
+		}
+		t.container = "opengamebox-" + strings.ToLower(rand.Text())
+		mount := t.dir + ":/workspace"
+		if t.readOnly() {
+			mount += ":ro"
+		}
+		run := t.agent.containerArgs(t.container, mount)
+		if t.attachmentDir != "" {
+			run = append(run, "-v", t.attachmentDir+":/attachments:ro")
+		}
+		args = append(append(run, t.agent.Image), args...)
+		return exec.CommandContext(ctx, t.r.engine, args...)
+	}
+	cmd := localTerminal(ctx, args[0], args[1:]...)
+	cmd.Dir = t.dir
+	cmd.Env = append(cmd.Environ(), t.agent.environment()...)
+	return cmd
+}
+
+// sandboxExec runs argv in dir inside the running container or on the remote server.
+func (t *execution) sandboxExec(ctx context.Context, dir string, env, argv []string) *exec.Cmd {
+	if t.remote != nil {
+		return t.remote.in(ctx, dir, append(t.agent.environment(), env...), argv)
+	}
+	args := []string{"exec", "-w", dir}
+	for _, e := range env {
+		args = append(args, "-e", e)
+	}
+	return exec.CommandContext(ctx, t.r.engine, append(append(args, t.container), argv...)...)
+}
+
+// git runs in the task worktree, on the remote server for remote Agents.
+func (t *execution) git(ctx context.Context, args ...string) (string, error) {
+	if t.remote == nil {
+		return git(ctx, t.dir, args...)
+	}
+	return t.remote.run(ctx, "cd "+shellQuote(t.dir)+" && env "+shellWords(gitEnv)+" git "+shellWords(args))
+}
+func (t *execution) resource(path string) acp.ContentBlock {
+	full := filepath.ToSlash(t.visibleDir) + "/" + filepath.ToSlash(path)
+	return fileResource(path, full)
+}
+func fileResource(name, full string) acp.ContentBlock {
+	if !strings.HasPrefix(full, "/") {
+		full = "/" + full
+	}
+	u := url.URL{Scheme: "file", Path: full}
+	return acp.ResourceLinkBlock(name, u.String())
+}
+func (t *execution) taskPrompt(ctx context.Context) ([]acp.ContentBlock, error) {
+	in := t.task.Input
+	switch t.task.Kind {
+	case "title":
+		return []acp.ContentBlock{acp.TextBlock(titlePrompt + in.Text)}, nil
+	case "compact":
+		return []acp.ContentBlock{acp.TextBlock("将本次提供的对话记录压缩为一个 JSON 对象。goal 是字符串，decisions、done、open、files 是字符串数组。保留目标、已定决策、已完成工作、待处理事项和相关文件。仅输出 JSON。")}, nil
+	case "discuss":
+		return []acp.ContentBlock{acp.TextBlock("与作者讨论游戏设计，直接回复文字。\n" + in.Text)}, nil
+	case "plan":
+		if t.agent.planFormat() == "json" {
+			return []acp.ContentBlock{acp.TextBlock(jsonPlanPrompt + in.Text)}, nil
+		}
+		return []acp.ContentBlock{acp.TextBlock("与作者讨论制作方案，使用 ACP plan 更新列出步骤。\n" + in.Text)}, nil
+	case "build":
+		if in.Plan == nil {
+			return []acp.ContentBlock{acp.TextBlock(agentPrompt + in.Request)}, nil
+		}
+		return []acp.ContentBlock{acp.TextBlock(buildPrompt(in))}, nil
+	case "target":
+		notes := in.Targets
+		if len(notes) == 0 && in.Target != nil {
+			notes = []wire.TargetNote{{Target: in.Target, ScreenshotURL: in.ScreenshotURL}}
+		}
+		if len(notes) == 0 {
+			return nil, errors.New("missing targets")
+		}
+		blocks := []acp.ContentBlock{acp.TextBlock("只修改作者标注的目标。\n" + in.Text)}
+		for i, note := range notes {
+			blocks = append(blocks, acp.TextBlock(fmt.Sprintf("目标 %d\n%s", i+1, note.Comment)))
+			part, err := t.targetBlocks(ctx, note)
+			if err != nil {
+				return nil, err
+			}
+			blocks = append(blocks, part...)
+		}
+		return blocks, nil
+	}
+	return nil, fmt.Errorf("unsupported prompt for %q", t.task.Kind)
+}
+
+const agentPrompt = "与作者一起制作游戏。作者要求改动时直接修改工程；只是提问或讨论时直接回答，不要改动文件。\n" + proposalPrompt + gameConfigPrompt
+
+// proposalPrompt lets the Agent stop at a plan when the author should confirm the direction first; the core turns that reply into a plan to review.
+const proposalPrompt = "作者要你先出方案、计划，或者需求较大、方向不明确时，不要修改文件：用 ACP plan 列出完整步骤，回复里写清思路，最后一行单独写 " + wire.ProposalMarker + "，作者确认后再执行。\n"
+
+const titlePrompt = "为下面这段对话起一个标题，不超过 20 个字，只输出标题本身，不加引号和标点。不要调用任何工具。\n"
+
+// gameConfigPrompt tells the Agent how to lay out a game and how it exposes tunable numbers and cheats to the play page.
+const gameConfigPrompt = "按职责把代码拆成多个模块文件，例如 src/main.ts、src/player.ts、src/level.ts、src/render.ts，不要把所有代码堆在一个文件里。" +
+	"优先用 TypeScript 写，保证类型安全，走编译流程。JavaScript 运行环境优先用 Bun：依赖用 bun install，opengamebox.yaml 的 build 写 bun run build（用 bun build 打包 TypeScript 到 output 目录），工程里写好 package.json 和 tsconfig.json。" +
+	"现有工程是单个 JavaScript 文件时，等作者要求较大改动时再顺带迁移，迁移后行为保持不变。\n" +
+	"手感、难度这类作者可能想调的数值写成游戏属性：在 opengamebox.yaml 的 properties 里声明 {key, name, min, max, step, default}，" +
+	"代码里用 const config = openGameBox.properties({key: 默认值}) 读取，并且每帧从 config 取值。" +
+	"便于测试的金手指在 cheats 里声明 {id, name, kind: toggle 或 action}，代码里用 openGameBox.cheat(id, 处理函数) 注册，toggle 的处理函数收到 true 或 false。\n"
+
+const jsonPlanPrompt = `和作者制定游戏制作方案。本轮只读，不要修改任何文件。回复只包含一个 JSON 对象，不要加代码块或其他文字，格式为：
+{"summary":"目标与思路，Markdown，至少三段：现状、目标、做法","entries":[{"content":"步骤标题","priority":"high","detail":"具体做法，Markdown，写清改哪些函数、数据怎么变","files":["src/player.ts"]}],"risks":["可能影响的其他关卡或玩法"],"acceptance":["怎样算做完，作者试玩时看什么"]}
+entries 至少一项，priority 取 high、medium 或 low。
+作者的需求：
+`
+
+func buildPrompt(in wire.Input) string {
+	var b strings.Builder
+	b.WriteString(gameConfigPrompt + "作者的需求：\n" + in.Request + "\n\n")
+	switch {
+	case in.Document != "":
+		b.WriteString("作者已修改方案，按此执行，这是唯一的方案：\n" + in.Document + "\n")
+	case len(in.Plan.Entries) == 0:
+		b.WriteString("直接制作。先用 ACP plan 列出步骤，并在执行中更新每一步的状态。\n")
+		return b.String()
+	default:
+		b.WriteString("按作者确认的方案制作。\n")
+		if in.Plan.Summary != "" {
+			b.WriteString("\n## 思路\n" + in.Plan.Summary + "\n")
+		}
+		b.WriteString("\n## 步骤\n")
+		for i, entry := range in.Plan.Entries {
+			fmt.Fprintf(&b, "%d. %s（优先级：%s）\n", i+1, entry.Content, entry.Priority)
+			if entry.Detail != "" {
+				b.WriteString(entry.Detail + "\n")
+			}
+			if len(entry.Files) > 0 {
+				b.WriteString("涉及文件：" + strings.Join(entry.Files, "、") + "\n")
+			}
+		}
+		for _, part := range []struct {
+			title string
+			items []string
+		}{{"风险", in.Plan.Risks}, {"验收标准", in.Plan.Acceptance}} {
+			if len(part.items) > 0 {
+				b.WriteString("\n## " + part.title + "\n- " + strings.Join(part.items, "\n- ") + "\n")
+			}
+		}
+	}
+	b.WriteString("\n用 ACP plan 汇报进度，步骤与方案一一对应、顺序相同，只更新每一步的状态。\n")
+	return b.String()
+}
+func (t *execution) targetBlocks(ctx context.Context, note wire.TargetNote) ([]acp.ContentBlock, error) {
+	target := note.Target
+	if target == nil {
+		return nil, errors.New("missing target")
+	}
+	var blocks []acp.ContentBlock
+	switch target.Kind {
+	case "file":
+		block, err := t.fileAttachment(ctx, wire.Attachment{Kind: "file", Path: target.Path, VersionID: target.VersionID})
+		if err != nil {
+			return nil, err
+		}
+		blocks = append(blocks, acp.TextBlock("只改 "+target.Path+" 这一个文件，不要改动其他文件。"), block)
+	case "screen":
+		if target.X == nil || target.Y == nil {
+			return nil, errors.New("missing screen coordinates")
+		}
+		blocks = append(blocks, acp.TextBlock(fmt.Sprintf("画面坐标 x=%d%%, y=%d%%", *target.X, *target.Y)))
+	case "element", "region":
+		metadata, e := sonic.MarshalString(target)
+		if e != nil {
+			return nil, e
+		}
+		blocks = append(blocks, acp.TextBlock(metadata))
+	default:
+		return nil, fmt.Errorf("unsupported target %q", target.Kind)
+	}
+	if note.ScreenshotURL != "" {
+		block, e := t.downloadImage(ctx, note.ScreenshotURL)
+		if e != nil {
+			return nil, e
+		}
+		blocks = append(blocks, block)
+	}
+	return blocks, nil
+}
+func (t *execution) close(ctx context.Context) error {
+	t.closeTerminals()
+	var err error
+	if t.reviewer != nil {
+		err = t.reviewer.close()
+	}
+	if t.process != nil {
+		_ = t.input.Close()
+		err = errors.Join(err, t.process.Wait())
+	}
+	if t.container != "" {
+		err = errors.Join(err, t.r.removeContainer(context.WithoutCancel(ctx), t.container))
+	}
+	if t.attachmentDir != "" && t.remote != nil {
+		err = errors.Join(err, t.remote.remove(context.WithoutCancel(ctx), t.attachmentDir))
+	} else if t.attachmentDir != "" {
+		err = errors.Join(err, os.RemoveAll(t.attachmentDir))
+	}
+	return err
+}
+
+func (t *execution) startAgent(ctx context.Context) error {
+	cmd := t.command(ctx, t.agent.Command)
+	cmd.Stderr = os.Stderr
+	stdin, e := cmd.StdinPipe()
+	if e != nil {
+		return e
+	}
+	out, e := cmd.StdoutPipe()
+	if e != nil {
+		return e
+	}
+	if e = cmd.Start(); e != nil {
+		return e
+	}
+	t.process, t.input = cmd, stdin
+	c := acp.NewClientSideConnection(t, stdin, out)
+	init, e := c.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber, ClientCapabilities: acp.ClientCapabilities{Terminal: !t.readOnly()}})
+	if e != nil {
+		return fmt.Errorf("ACP initialize: %w", e)
+	}
+	if init.ProtocolVersion != acp.ProtocolVersionNumber {
+		return fmt.Errorf("unsupported ACP protocol version %d", init.ProtocolVersion)
+	}
+	t.caps = init.AgentCapabilities.PromptCapabilities
+	key := strconv.FormatUint(t.task.ConversationID, 10) + "/" + t.task.AgentID
+	session := t.r.sessions[key]
+	servers := []acp.McpServer{}
+	var options []acp.SessionConfigOption
+	// A title is asked in a session of its own, so it never enters the conversation's context.
+	if t.probe == nil && t.task.Kind != "title" && session != "" && init.AgentCapabilities.LoadSession {
+		t.replay.Store(true)
+		loaded, e := c.LoadSession(ctx, acp.LoadSessionRequest{SessionId: session, Cwd: t.visibleDir, McpServers: servers})
+		t.replay.Store(false)
+		options = loaded.ConfigOptions
+		if e != nil {
+			return fmt.Errorf("ACP session/load: %w", e)
+		}
+		if t.task.Kind != "compact" {
+			t.task.Input.History = nil
+		}
+	} else {
+		fresh, e := c.NewSession(ctx, acp.NewSessionRequest{Cwd: t.visibleDir, McpServers: servers})
+		if e != nil {
+			return fmt.Errorf("ACP session/new: %w", e)
+		}
+		session, options = fresh.SessionId, fresh.ConfigOptions
+		if t.probe != nil {
+			if fresh.Modes != nil {
+				for _, mode := range fresh.Modes.AvailableModes {
+					t.probe.Modes = append(t.probe.Modes, wire.Mode{ID: string(mode.Id), Name: mode.Name})
+				}
+			}
+			if options, e = setOptions(ctx, c, session, options, t.agent.Options); e != nil {
+				return e
+			}
+			t.probe.Options = configOptions(options)
+			return nil
+		}
+		if t.task.Kind != "title" {
+			t.r.sessions[key] = session
+		}
+	}
+	chosen := map[string]string{}
+	maps.Copy(chosen, t.agent.Options)
+	maps.Copy(chosen, t.task.Options)
+	if _, e = setOptions(ctx, c, session, options, chosen); e != nil {
+		return e
+	}
+	t.r.mu.Lock()
+	t.client, t.session = c, session
+	t.r.mu.Unlock()
+	mode := t.agent.Modes.Execute
+	if t.readOnly() {
+		mode = t.agent.Modes.Plan
+	}
+	if mode == "" && t.agent.planFormat() == "json" {
+		return nil
+	}
+	if mode == "" {
+		return errors.New("请在向导里选择该 Agent 的规划和执行模式。")
+	}
+	if _, e = c.SetSessionMode(ctx, acp.SetSessionModeRequest{SessionId: session, ModeId: acp.SessionModeId(mode)}); e != nil {
+		return fmt.Errorf("ACP session/set_mode %s: %w", mode, e)
+	}
+	return nil
+}
+
+func (t *execution) agentPrompt(ctx context.Context, blocks []acp.ContentBlock) error {
+	if t.client == nil {
+		if slices.ContainsFunc(blocks, func(b acp.ContentBlock) bool { return b.Image != nil || b.Resource != nil }) {
+			if _, err := t.attachmentRoot(ctx); err != nil {
+				return err
+			}
+		}
+		if err := t.startAgent(ctx); err != nil {
+			return err
+		}
+		if history := t.task.Input.History; len(history) != 0 {
+			var b strings.Builder
+			for _, m := range history {
+				fmt.Fprintf(&b, "%s: %s\n", m.Author, m.Text)
+			}
+			prefix := 0
+			for _, a := range t.task.Input.Attachments {
+				if a.Kind == "skill" {
+					prefix++
+				}
+			}
+			blocks = slices.Insert(blocks, prefix, acp.TextBlock("项目讨论记录\n"+b.String()))
+		}
+	}
+	blocks, e := t.supported(ctx, blocks)
+	if e != nil {
+		return e
+	}
+	t.r.mu.Lock()
+	t.prompting = true
+	t.r.mu.Unlock()
+	result, e := t.client.Prompt(ctx, acp.PromptRequest{SessionId: t.session, Prompt: blocks})
+	t.r.mu.Lock()
+	t.prompting = false
+	t.r.mu.Unlock()
+	if t.r.stopRequested(t.task.ID) {
+		return errStopped
+	}
+	if e != nil {
+		return fmt.Errorf("ACP session/prompt: %w", e)
+	}
+	if result.StopReason != acp.StopReasonEndTurn {
+		return fmt.Errorf("ACP prompt stopped: %s", result.StopReason)
+	}
+	return nil
+}
+func (t *execution) SessionUpdate(_ context.Context, n acp.SessionNotification) error {
+	if t.probe != nil {
+		return nil
+	}
+	if update := n.Update.AvailableCommandsUpdate; update != nil {
+		skills := make([]wire.Skill, 0, len(update.AvailableCommands))
+		for _, cmd := range update.AvailableCommands {
+			skills = append(skills, wire.Skill{ID: cmd.Name, Name: cmd.Description, Description: cmd.Description})
+		}
+		t.r.mu.Lock()
+		for i := range t.r.agents {
+			if t.r.agents[i].ID == t.task.AgentID {
+				t.r.agents[i].Skills = skills
+				break
+			}
+		}
+		err := wire.Send(t.r.ws, "hello", wire.Hello{Agents: t.r.agents, Platform: t.r.platform, Sandboxes: t.r.sandboxes, Shells: t.r.shells, ConfigID: t.r.configID})
+		t.r.mu.Unlock()
+		if err != nil {
+			return err
+		}
+	}
+	if t.replay.Load() {
+		return nil
+	}
+	jsonPlan := t.task.Kind == "plan" && t.agent.planFormat() == "json"
+	if jsonPlan && n.Update.Plan != nil {
+		return nil
+	}
+	if chunk := n.Update.AgentMessageChunk; (t.task.Kind == "compact" || t.task.Kind == "title" || jsonPlan) && chunk != nil && chunk.Content.Text != nil {
+		t.outputMu.Lock()
+		t.outputText.WriteString(chunk.Content.Text.Text)
+		t.outputMu.Unlock()
+	}
+	raw, e := sonic.Marshal(n.Update)
+	if e != nil {
+		return e
+	}
+	// Authors read paths inside the task worktree relative to the project root.
+	for _, prefix := range []string{t.visibleDir + `\`, t.visibleDir + "/", filepath.ToSlash(t.visibleDir) + "/"} {
+		quoted, e := sonic.MarshalString(prefix)
+		if e != nil {
+			return e
+		}
+		raw = bytes.ReplaceAll(raw, []byte(quoted[1:len(quoted)-1]), nil)
+	}
+	if e = wire.Send(t.r.ws, "task.update", wire.Report{TaskID: t.task.ID, Update: raw}); e != nil {
+		return e
+	}
+	plan, e := todoPlan(n.Update.ToolCall)
+	if e != nil || plan == nil {
+		return e
+	}
+	return wire.Send(t.r.ws, "task.update", wire.Report{TaskID: t.task.ID, Update: plan})
+}
+
+// todoPlan turns a todo_write call into an ACP plan update. Some Agents track their steps with
+// that tool instead of plan updates, and the author follows the plan's progress either way.
+func todoPlan(call *acp.SessionUpdateToolCall) ([]byte, error) {
+	if call == nil || call.Title != "todo_write" {
+		return nil, nil
+	}
+	var in struct {
+		Todos []struct {
+			Content string `json:"content"`
+			Status  string `json:"status"`
+		} `json:"todos"`
+	}
+	if err := sonic.Unmarshal(call.RawInput, &in); err != nil {
+		return nil, fmt.Errorf("todo_write input: %w", err)
+	}
+	entries := make([]map[string]string, len(in.Todos))
+	for i, todo := range in.Todos {
+		entries[i] = map[string]string{"content": todo.Content, "status": todo.Status, "priority": "medium"}
+	}
+	return sonic.Marshal(map[string]any{"sessionUpdate": "plan", "entries": entries})
+}
+func (t *execution) gitOperation(ctx context.Context) error {
+	in := t.task.Input
+	verb := in.Operation
+	var args []string
+	switch verb {
+	case "rebase":
+		args = []string{verb, t.task.BaseVersionID}
+	case "cherry-pick", "revert":
+		args = []string{verb, "--no-edit", in.SubjectID}
+	default:
+		return fmt.Errorf("unsupported Git operation %q", verb)
+	}
+	for {
+		_, opErr := t.git(ctx, args...)
+		if opErr == nil {
+			return nil
+		}
+		files, e := t.git(ctx, "diff", "--name-only", "--diff-filter=U", "-z")
+		if e != nil {
+			return e
+		}
+		if files == "" {
+			return opErr
+		}
+		blocks := []acp.ContentBlock{acp.TextBlock("解决本次 " + verb + " 的文件冲突，保留两边意图，仅编辑冲突文件。")}
+		for _, p := range strings.Split(strings.TrimSuffix(files, "\x00"), "\x00") {
+			blocks = append(blocks, t.resource(p))
+		}
+		if e = t.agentPrompt(ctx, blocks); e != nil {
+			return e
+		}
+		if _, e = t.git(ctx, "add", "-A"); e != nil {
+			return e
+		}
+		args = []string{verb, "--continue"}
+	}
+}

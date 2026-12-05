@@ -1,0 +1,1176 @@
+import { Fragment, useEffect, useRef, useState } from 'react'
+import type { FormEvent } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useParams } from '@tanstack/react-router'
+import '@material/web/button/filled-button.js'
+import '@material/web/ripple/ripple.js'
+import {
+  answerPermission, eventsUrl, getTunnel, killTerminal, terminalInput, listTerminals, startTerminal, terminalOutput, terminalsKey, getVersions, harnessesKey, listHarnesses, listMessages, listTasks, meKey,
+  mergeVersion, messagesKey, stopTask, savePlanDocument, accessKey, getAccess, shareToken, compactConversation, conversationsKey, pinConversation, deleteConversation, createConversation, listConversations, playUrl, postMessage, postTask, tasksKey, versionsKey,
+} from './api'
+import type {
+  AgentChoice, Attachment, Author, ChatMode, Commit, Conversation, PlanEntry, SystemEvent, Terminal, ToolCallRecord, FileChange, GitOperation, Message, ProjectEvent, StreamUpdate, Task, TaskInput, TaskState,
+} from './api'
+import { buildGraph } from './graph'
+import type { Row } from './graph'
+import { PickLayer, TargetBox, TargetSummary, targetBox, targetDetail, targetLabel } from './pick'
+import type { PickResult, Picked } from './pick'
+import { ChevronRight, Pencil, X, LoaderCircle, RotateCcwSquare, ShieldCheck, Cherry, Crosshair, FoldVertical, GitCommitHorizontal, Link2, Wrench, Gamepad2, GitBranch, GitMerge, GitPullRequestArrow, LayoutDashboard, ListTodo, Maximize, RotateCw, ScrollText, SquareTerminal, Undo2, Bot, Copy, FileDiff, ExternalLink, Share2 } from 'lucide-react'
+import { AttachmentChip } from './Attachment'
+import { ChangesDialog } from './Changes'
+import { Composer } from './Composer'
+import { defaultThinkingWords } from './GameIdea'
+import { listSkills, permissionLabel, permissionModes, setupKey, skillsKey } from './api'
+import type { PermissionMode, SetupState } from './api'
+import { activate, defaultLayout } from './layout'
+import type { AtomId, Column } from './layout'
+import { Workspace } from './Workspace'
+import type { AtomView } from './Workspace'
+import { Picker } from './Picker'
+import { AgentMenu } from './AgentMenu'
+import { QueueList } from './Queue'
+import type { Queued } from './Queue'
+import { SelectionMenu } from './SelectionMenu'
+import { LiveCursors, PeerBar, useLive, usePeers, useView } from './Presence'
+import { LiveContext, ReadOnlyContext } from './LiveContext'
+import { ShareDialog } from './ShareDialog'
+import type { Presence } from './live'
+import type { ComposerDraft } from './Composer'
+import { SkillDialog } from './Skills'
+import { shareHint } from './Profile'
+import { GamePanel } from './GamePanel'
+import { CommitMenu } from './CommitMenu'
+import type { CommitAction } from './CommitMenu'
+import { TargetView } from './TargetView'
+import { DeviceScreen, devices } from './Device'
+import type { DeviceId } from './Device'
+import { Rail } from './Rail'
+import { Markdown } from './Markdown'
+import { PlanReview } from './PlanReview'
+import { FileView, Sidebar } from './Sidebar'
+import { TerminalPane } from './terminal'
+import { getProject, projectsKey, renameProject } from './projects'
+import type { Project } from './projects'
+
+const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
+const stateLabel: Record<TaskState, string> = { queued: '排队中', running: '制作中', succeeded: '已完成', failed: '失败', stopped: '已停止' }
+const operationLabel: Record<GitOperation, string> = { rebase: 'rebase', 'cherry-pick': 'cherry-pick', revert: 'revert' }
+const short = (id: string) => id.slice(0, 7)
+
+const layoutKey = 'opengamebox.layout.v6'
+const agentKey = 'opengamebox.agent'
+const agentOptionsKey = 'opengamebox.agent-options'
+const permissionKey = 'opengamebox.permission'
+const reconnectDelay = 3000
+const followSlack = 48
+// overflowMessage starts the error of a turn that ran out of context, as the core writes it.
+const overflowMessage = '上下文用完了'
+const continuePrompt = '上一轮做到一半时上下文用完了，已做的改动已经保存在当前版本里。先看看现在的工程状态，再接着把方案里还没完成的步骤做完，不要重做已经完成的部分。'
+const publishPrompt = '看看这个游戏适合发布到哪种托管，先不要改文件：只有 HTML、JS 和资源文件、不需要后端的，推荐合适的免费静态托管（比如 Cloudflare Pages、GitHub Pages、Netlify）并写出发布步骤；需要后端、联机或存档服务的，说明需要什么样的托管和要准备什么。'
+const pollPeriod = 5000
+const deviceKey = 'opengamebox.device'
+const permissionDetail: Record<PermissionMode, string> = {
+  ask: '改文件、运行命令前都先问你',
+  review: 'Agent 先自行审核，拿不准的再问你',
+  rules: '按后台规则自动批准，其余拒绝',
+  allow: '全部自动批准',
+}
+const optionLabel: Record<string, string> = { model: '模型', thought_level: '推理强度' }
+
+const modeKey = 'opengamebox.chat-mode'
+
+interface LogLine {
+  at: Date
+  text: string
+}
+
+
+export function GameDetails() {
+  const { projectId } = useParams({ from: '/projects/$projectId' })
+  const game = useQuery({ queryKey: ['projects', projectId], queryFn: () => getProject(projectId) })
+
+  if (game.isPending) return <p className="page-note" role="status">正在打开游戏…</p>
+  if (game.isError) return <p className="page-note error" role="alert">{game.error.message}</p>
+  return <ProjectStudio key={projectId} game={game.data} />
+}
+
+function Time({ at }: { at: Date | string }) {
+  const date = new Date(at)
+  return <time className="mono" dateTime={date.toISOString()}>{clock.format(date)}</time>
+}
+
+function Dots() {
+  return <span className="dots" aria-hidden="true"><i /><i /><i /></span>
+}
+
+function ChangeSummary({ changes }: { changes: FileChange[] }) {
+  const added = changes.reduce((sum, change) => sum + change.added, 0)
+  const removed = changes.reduce((sum, change) => sum + change.removed, 0)
+  return <span className="diff">{changes.length} 个文件 <ins>+{added}</ins> <del>−{removed}</del></span>
+}
+
+
+function streamLine(taskId: number, update: StreamUpdate) {
+  switch (update.sessionUpdate) {
+    case 'agent_message_chunk':
+      return undefined
+    case 'tool_call':
+      return `#${taskId} 工具调用 ${update.title}`
+    case 'tool_call_update':
+      return `#${taskId} ${update.title ?? update.toolCallId} ${update.status ?? ''}`
+    case 'plan':
+      return `#${taskId} 方案进度 ${update.entries!.filter(entry => entry.status === 'completed').length}/${update.entries!.length}`
+    default:
+      return `#${taskId} ${update.sessionUpdate}`
+  }
+}
+
+const upsert = <T extends { id: number }>(list: T[] | undefined, item: T) =>
+  list && (list.some(entry => entry.id === item.id) ? list.map(entry => entry.id === item.id ? item : entry) : [...list, item])
+
+function Graph({ row, top }: { row: Row; top: boolean }) {
+  const { lane, above, below, commit } = row
+  return <svg className="graph" viewBox="0 0 28 34" aria-hidden="true">
+    {(lane === 0 || top) && <line x1="8" x2="8" y1={top ? 0 : 17} y2={lane === 1 || commit.parents.length ? 34 : 17} />}
+    {above && <line x1="20" x2="20" y1="0" y2="17" />}
+    {lane === 1 && (below ? <line x1="20" x2="20" y1="17" y2="34" /> : <path d="M20 17 C20 28, 8 24, 8 34" />)}
+    <circle cx={lane === 0 ? 8 : 20} cy="17" r="4" />
+  </svg>
+}
+
+function PermissionCard({ task, onAnswer, pending }: { task: Task; onAnswer: (optionId: string) => void; pending: boolean }) {
+  const { toolCall, options } = task.permission!
+  const command = toolCall.rawInput?.command
+  return <div className="permission" role="group" aria-label="权限请求">
+    <p className="permission-title">Agent 请求权限 <span className="mono faint">#{task.id}</span></p>
+    <p>{toolCall.title ?? '执行一项操作'}{toolCall.kind && <span className="ref">{toolCall.kind}</span>}</p>
+    {task.permission!.reason && <p className="permission-reason">自动审核未通过：{task.permission!.reason}</p>}
+    {toolCall.locations?.map(location => <p key={location.path} className="mono permission-detail">{location.path}{location.line ? `:${location.line}` : ''}</p>)}
+    {command && <p className="mono permission-detail">$ {Array.isArray(command) ? command.join(' ') : command}</p>}
+    <div className="permission-actions">
+      {options.map(option => <button key={option.optionId} type="button" disabled={pending}
+        className={'tool-button' + (option.kind.startsWith('allow') ? ' allow' : '')} onClick={() => onAnswer(option.optionId)}>
+        <md-ripple aria-hidden="true" />{option.name}
+      </button>)}
+    </div>
+  </div>
+}
+
+
+const eventText = (event: SystemEvent) => event.kind === 'branch' ? `新开分支 ${event.branch}`
+  : event.kind === 'commit' ? `${event.branch} 提交了 ${event.versionId!.slice(0, 7)}`
+    : event.kind === 'merge' ? `${event.versionId!.slice(0, 7)} 合并到 main`
+      : `git ${event.operation} ${event.subjectId!.slice(0, 7)}`
+
+const reviewable = (message: Message) => message.plan?.state === 'ready' && message.plan.entries.length > 0
+
+interface RunCardProps {
+  summary?: string
+  onReview?: () => void
+  plan: PlanEntry[]
+  calls: ToolCallRecord[]
+  task?: Task
+  result?: Commit
+  waiting: boolean
+  onCheckout: (id: string) => void
+  onOpenFile: (versionId: string, path: string) => void
+  // onContinue starts the next turn after this one ran out of context.
+  onContinue?: () => void
+}
+
+const toolVerb: Record<string, string> = { read: '阅读', edit: '修改', delete: '删除', move: '移动', search: '搜索', execute: '运行', think: '思考', fetch: '获取' }
+
+function duration(ms: number) {
+  const seconds = Math.max(0, Math.round(ms / 1000))
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`
+}
+
+const thinkingPeriod = 2600
+
+export function Thinking({ step }: { step?: string }) {
+  const setup = useQueryClient().getQueryData<SetupState>(setupKey)
+  const [words] = useState(() => setup?.settings.thinkingWords?.length ? setup.settings.thinkingWords : defaultThinkingWords)
+  const [at, setAt] = useState(() => Math.floor(Math.random() * words.length))
+  useEffect(() => {
+    const timer = setInterval(() => setAt(index => (index + 1) % words.length), thinkingPeriod)
+    return () => clearInterval(timer)
+  }, [words])
+  return <span className="thinking">
+    <span className="thinking-cube" aria-hidden="true">{Array.from({ length: 9 }, (_, index) => <i key={index} />)}</span>
+    <span key={at} className="thinking-word">{words[at]}</span>
+    {step && <span className="run-step">{step}</span>}
+  </span>
+}
+
+function useNow(active: boolean) {
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    if (!active) return
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [active])
+  return now
+}
+
+function PlanStream({ text }: { text: string }) {
+  const box = useRef<HTMLPreElement>(null)
+  useEffect(() => { box.current!.scrollTop = box.current!.scrollHeight }, [text])
+  return <pre ref={box} className="plan-stream mono">{text}</pre>
+}
+
+const ansiCodes = /\x1b\[[0-9;?]*[ -/]*[@-~]/g
+const readResult = /^<path>([\s\S]*?)<\/path>\s*<type>[\s\S]*?<\/type>\s*<content>\n?([\s\S]*?)(?:<\/content>)?\s*$/
+
+// ToolOutput lays out a file the Agent read as numbered lines and colours diffs. Other output stays as text.
+function ToolOutput({ text }: { text: string }) {
+  const file = readResult.exec(text)
+  if (file) {
+    const lines = file[2].split('\n').map(line => /^(\d+): ?(.*)$/.exec(line) ?? line)
+    return <div className="tool-file">
+      <p className="tool-file-path mono">{file[1]}</p>
+      <div className="tool-file-body mono">{lines.map((line, index) => typeof line === 'string'
+        ? line && <p key={index} className="tool-file-note">{line}</p>
+        : <p key={index}><span className="line-no">{line[1]}</span><span>{line[2]}</span></p>)}</div>
+    </div>
+  }
+  const clean = text.replace(ansiCodes, '')
+  const diff = /^(diff --git|@@ )/m.test(clean)
+  return <pre className="tool-output mono">{diff ? clean.split('\n').map((line, index) => <span key={index}
+    data-diff={line.startsWith('+') && !line.startsWith('+++') ? 'add' : line.startsWith('-') && !line.startsWith('---') ? 'del' : line.startsWith('@@') ? 'hunk' : undefined}>{line}{'\n'}</span>) : clean}</pre>
+}
+
+function toolArgs(input: string): [string, string][] {
+  const value: unknown = JSON.parse(input)
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return [['', typeof value === 'string' ? value : input]]
+  return Object.entries(value).map(([key, item]) => [key, typeof item === 'string' ? item : JSON.stringify(item)])
+}
+
+function ToolCall({ call }: { call: ToolCallRecord }) {
+  const args = call.input ? toolArgs(call.input) : []
+  const paths = call.locations?.map(item => item.line ? `${item.path}:${item.line}` : item.path) ?? []
+  const brief = call.command ?? (args.length > 0 ? args.map(([, value]) => value).join('  ') : paths[0])
+  if (!brief && !call.output) return <span className="tool-title">{call.title}</span>
+  return <details className="tool-call">
+    <summary><span className="tool-title">{call.title}</span>{brief && <span className="tool-brief mono">{brief}</span>}</summary>
+    <div className="tool-body">
+      {call.command && <pre className="tool-command mono">{call.command}</pre>}
+      {args.length > 0 && <dl className="tool-args">{args.map(([key, value]) => <Fragment key={key}><dt>{key}</dt><dd className="mono">{value}</dd></Fragment>)}</dl>}
+      {paths.length > 0 && <p className="tool-paths mono">{paths.join('\n')}</p>}
+      {call.output && <ToolOutput text={call.output} />}
+    </div>
+  </details>
+}
+
+// A long run shows only its latest tool calls; the earlier ones open on request.
+const toolTail = 3
+const toolActive = (call: ToolCallRecord) => call.status === 'in_progress' || call.status === 'pending'
+
+// AuthorText shows lines quoted with > as a quote block above the author's own words.
+function AuthorText({ text, at }: { text: string; at: string }) {
+  const lines = text.split('\n')
+  const quoted = lines.filter(line => line.startsWith('>')).map(line => line.replace(/^(>\s?)+/, ''))
+  const own = lines.filter(line => !line.startsWith('>')).join('\n').trim()
+  return <div className="author-text" data-tip={clock.format(new Date(at))}>
+    {quoted.length > 0 && <blockquote>{quoted.join('\n')}</blockquote>}
+    {own && <p>{own}</p>}
+  </div>
+}
+
+function ToolRow({ call }: { call: ToolCallRecord }) {
+  return <li data-status={call.status}>
+    {call.status === 'failed' ? <X size={12} /> : toolActive(call) ? <LoaderCircle size={12} className="spin tool-spin" /> : <span className="tool-dot" />}
+    <ToolCall call={call} />
+  </li>
+}
+
+function RunCard({ summary, onReview, plan, calls, task, result, waiting, onCheckout, onOpenFile, onContinue }: RunCardProps) {
+  const [allCalls, setAllCalls] = useState(false)
+  const folded = !allCalls && calls.length > toolTail + 1
+  const active = calls.filter(toolActive).at(-1)
+  const working = task?.state === 'running' || task?.state === 'queued'
+  const now = useNow(working)
+  const elapsed = task ? duration((working ? now : Date.parse(task.updatedAt)) - Date.parse(task.createdAt)) : undefined
+  const current = plan.find(item => item.status === 'in_progress')
+  const lastCall = calls.at(-1)
+  const state = task?.state ?? (waiting ? 'waiting' : 'planning')
+  const text = state === 'succeeded' ? '已完成' : state === 'failed' ? '制作失败' : state === 'stopped' ? '已停止'
+    : state === 'running' ? `正在${toolVerb[lastCall?.kind ?? ''] ?? '处理'}` : state === 'queued' ? '排队中' : waiting ? `方案共 ${plan.length} 步，等你确认` : '正在整理方案'
+  return <details className="run" data-state={state} open={waiting || undefined}>
+    <summary>
+      <ChevronRight size={14} className="run-caret" />
+      <span className="run-text">{state === 'running' || state === 'planning' ? <Thinking step={current?.content ?? (state === 'planning' ? '整理方案' : undefined)} /> : text}</span>
+      {elapsed && <span className="run-time">{elapsed}</span>}
+      {result && <ChangeSummary changes={result.changedFiles} />}
+    </summary>
+    {onContinue && <div className="run-continue">
+      <span>上下文用完了，{result ? '已经做的改动保存好了' : '这一轮还没有改动'}，对话正在整理成摘要。</span>
+      <button type="button" className="tool-button" onClick={onContinue}><md-ripple aria-hidden="true" /><RotateCw size={14} />压缩后继续</button>
+    </div>}
+    <div className="run-body">
+      {plan.length > 0 && <ol className="steps">{plan.map((item, index) => <li key={item.content} data-status={item.status}>
+        <span className="step-node">{index + 1}</span>
+        {item.detail || item.files?.length ? <details className="step-detail">
+          <summary><span>{item.content}</span>{item.priority === 'high' && <span className="chip" data-priority="high">重要</span>}</summary>
+          {item.detail && <Markdown text={item.detail} />}
+          {item.files && item.files.length > 0 && <div className="run-result">{item.files.map(path => <button key={path} type="button" className="file-chip" data-tip="查看文件"
+            onClick={() => onOpenFile(task?.baseVersionId ?? '', path)}><span className="mono">{path}</span></button>)}</div>}
+        </details> : <><span>{item.content}</span>{item.priority === 'high' && <span className="chip" data-priority="high">重要</span>}</>}
+      </li>)}</ol>}
+      {(summary || plan.length > 0) && onReview && <button type="button" className="file-link review-link" onClick={onReview}>查看完整方案</button>}
+      {calls.length > 0 && <details className="tool-group">
+        <summary><Wrench size={12} />{calls.length} 次工具调用
+          {active && <><LoaderCircle size={12} className="spin" /><span className="tool-now">正在{toolVerb[active.kind ?? ''] ?? '处理'}：{active.title}</span></>}</summary>
+        <ul className="steps tools">
+          {folded && <li className="tool-more"><button type="button" className="file-link" onClick={() => setAllCalls(true)}>⋯ 展开前面的 {calls.length - toolTail} 次</button></li>}
+          {(folded ? calls.slice(-toolTail) : calls).map(call => <ToolRow key={call.toolCallId} call={call} />)}
+        </ul>
+      </details>}
+      {result && <div className="run-result">
+        {plan.length > 0 && <span className="run-done">完成 {plan.filter(item => item.status === 'completed').length}/{plan.length} 步，改了 {result.changedFiles.length} 个文件</span>}
+        <button type="button" className="file-link mono" data-tip="检出这一版" onClick={() => onCheckout(result.id)}>{task!.branch} {result.id.slice(0, 7)}</button>
+        {result.changedFiles.map(change => <button key={change.path} type="button" className="file-chip" data-tip="查看文件" onClick={() => onOpenFile(result.id, change.path)}>
+          <span className="mono">{change.path.split('/').at(-1)}</span><span className="diff"><ins>+{change.added}</ins> <del>−{change.removed}</del></span>
+        </button>)}
+      </div>}
+    </div>
+  </details>
+}
+
+function SystemRow({ at, event, count }: { at: string; event: SystemEvent; count: number }) {
+  if (event.kind === 'summary') return <li className="entry system summary">
+    <details>
+      <summary><span className="compact-line"><FoldVertical size={13} />以上 {count} 条消息已整理成摘要<span className="compact-open">查看摘要</span></span></summary>
+      <dl>
+        <dt>目标</dt><dd>{event.summary!.goal}</dd>
+        {(['decisions', 'done', 'open', 'files'] as const).map(key => event.summary![key].length > 0 && <div key={key}>
+          <dt>{{ decisions: '决定', done: '已完成', open: '待处理', files: '相关文件' }[key]}</dt>
+          <dd><ul>{event.summary![key].map(item => <li key={item}>{item}</li>)}</ul></dd>
+        </div>)}
+      </dl>
+    </details>
+  </li>
+  return <li className="entry system"><span className="system-line"><GitCommitHorizontal size={13} />{eventText(event)}<Time at={at} /></span></li>
+}
+
+function ProjectStudio({ game }: { game: Project }) {
+  const id = String(game.id)
+  const client = useQueryClient()
+  const me = client.getQueryData<Author>(meKey)!
+  const versions = useQuery({ queryKey: versionsKey(id), queryFn: () => getVersions(id) })
+  const conversations = useQuery({ queryKey: conversationsKey(id), queryFn: () => listConversations(id) })
+  const [chosenConversation, setConversation] = useState<number>()
+  const [openFile, setOpenFile] = useState<{ versionId: string; path: string }>()
+  const [hiddenChanges, setHiddenChanges] = useState<string>()
+  const [inject, setInject] = useState<Attachment[]>([])
+  const [changesOpen, setChangesOpen] = useState(false)
+  const changesDialog = useRef<HTMLDialogElement>(null)
+  const planDialog = useRef<HTMLDialogElement>(null)
+  const [reviewing, setReviewing] = useState<number>()
+  const seenPlans = useRef<Set<number>>(undefined)
+  const fileDialog = useRef<HTMLDialogElement>(null)
+  const conversation = chosenConversation ?? conversations.data?.[0]?.id
+  const messages = useQuery({ queryKey: messagesKey(id, conversation!), queryFn: () => listMessages(id, conversation!), enabled: conversation !== undefined })
+  const tasks = useQuery({ queryKey: tasksKey(id), queryFn: () => listTasks(id) })
+  const harnesses = useQuery({ queryKey: harnessesKey, queryFn: listHarnesses })
+  const [mode, setMode] = useState<ChatMode>(() => (localStorage.getItem(modeKey) as ChatMode | null) ?? 'agent')
+  const tunnel = useQuery({ queryKey: ['tunnel'], queryFn: getTunnel })
+  // A public tunnel lets anyone open a shared version; without one the link works for people on the same network.
+  const shareBase = tunnel.data?.publicUrl ?? (client.getQueryData<SetupState>(setupKey)?.settings.shareUrl || location.origin)
+  const shareWarning = tunnel.data ? undefined : shareHint(shareBase)
+  const customSkills = useQuery({ queryKey: skillsKey(id), queryFn: () => listSkills(id) })
+  const skillDialog = useRef<HTMLDialogElement>(null)
+  const [copied, setCopied] = useState(false)
+  const terminals = useQuery({ queryKey: terminalsKey(id), queryFn: () => listTerminals(id) })
+  const [outputs, setOutputs] = useState<Record<number, string>>({})
+  const [activeTerminal, setActiveTerminal] = useState<number>()
+  const [connection, setConnection] = useState<'connecting' | 'open' | 'closed'>('connecting')
+  const [logs, setLogs] = useState<LogLine[]>([])
+  const [head, setHead] = useState<string>()
+  const [follow, setFollow] = useState<number>()
+  const [picked, setPicked] = useState<Picked[]>([])
+  const [queued, setQueued] = useState<Queued[]>([])
+  const [paused, setPaused] = useState(false)
+  const [draft, setDraft] = useState<ComposerDraft>()
+  const headRef = useRef('')
+  const [opening, setOpening] = useState<number>()
+  const [picking, setPicking] = useState(false)
+  const [commitMenu, setCommitMenu] = useState<{ x: number; y: number; commit: Commit }>()
+  const [device, setDevice] = useState<DeviceId>(() => (localStorage.getItem(deviceKey) as DeviceId | null) ?? 'fit')
+  const [landscape, setLandscape] = useState(false)
+  const [choice, setChoice] = useState<AgentChoice | null>(() => JSON.parse(localStorage.getItem(agentKey) ?? 'null'))
+  const [optionChoice, setOptionChoice] = useState<Record<string, Record<string, string>>>(() => JSON.parse(localStorage.getItem(agentOptionsKey) ?? '{}'))
+  const [permissionChoice, setPermissionChoice] = useState<Record<string, PermissionMode>>(() => JSON.parse(localStorage.getItem(permissionKey) ?? '{}'))
+  const [run, setRun] = useState(0)
+  const [editing, setEditing] = useState(false)
+  const [title, setTitle] = useState(game.name)
+  const [pane, setPane] = useState<AtomId>('talk')
+  const [layout, setLayout] = useState<Column[]>(() => JSON.parse(localStorage.getItem(layoutKey) ?? 'null') ?? defaultLayout)
+  const [maximized, setMaximized] = useState<string>()
+  const talkLog = useRef<HTMLOListElement>(null)
+  const logList = useRef<HTMLOListElement>(null)
+  const stage = useRef<HTMLDivElement>(null)
+  const frame = useRef<HTMLIFrameElement>(null)
+  const access = useQuery({ queryKey: accessKey(id), queryFn: () => getAccess(id) })
+  const viewer = access.data?.role === 'viewer'
+  const shareDialog = useRef<HTMLDialogElement>(null)
+  // Live collaboration: who is here, what they look at, where they point.
+  const live = useLive(id)
+  const others = usePeers(live)
+  const [followPeer, setFollowPeer] = useState<number>()
+  const watched = useView(live, followPeer)
+  const [overlay, setOverlay] = useState<'file' | 'changes' | 'plan'>()
+  const viewRef = useRef<{ headId: string; apply: (view: NonNullable<Presence['view']>) => void }>({ headId: '', apply: () => {} })
+  useEffect(() => {
+    if (live && viewRef.current.headId) live.setPresence({ view: {
+      atom: pane, versionId: viewRef.current.headId, overlay,
+      file: overlay === 'file' ? openFile?.path : undefined, plan: overlay === 'plan' ? reviewing : undefined,
+    } })
+  }, [live, pane, head, openFile?.path, versions.data?.currentVersionId, overlay, reviewing])
+  // Which dialog is open is read from the dialogs themselves, however they were opened or closed.
+  useEffect(() => {
+    const read = () => setOverlay(fileDialog.current?.open ? 'file' : changesDialog.current?.open ? 'changes' : planDialog.current?.open ? 'plan' : undefined)
+    const observer = new MutationObserver(read)
+    observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open'] })
+    return () => observer.disconnect()
+  }, [])
+  useEffect(() => { if (watched) viewRef.current.apply(watched) }, [watched?.atom, watched?.versionId, watched?.file, watched?.overlay, watched?.plan])
+  useEffect(() => { if (followPeer !== undefined && !others.some(peer => peer.id === followPeer)) setFollowPeer(undefined) }, [others.length])
+  useEffect(() => {
+    if (!live) return
+    const move = (event: PointerEvent) => {
+      const body = (event.target as Element).closest?.('[data-atom]') as HTMLElement | null
+      if (!body) return live.setPresence({ pointer: null })
+      const box = body.getBoundingClientRect()
+      live.setPresence({ pointer: { atom: body.dataset.atom!, x: (event.clientX - box.left) / box.width, y: (event.clientY - box.top) / box.height } })
+    }
+    const leave = () => live.setPresence({ pointer: null })
+    document.addEventListener('pointermove', move)
+    document.documentElement.addEventListener('pointerleave', leave)
+    return () => {
+      document.removeEventListener('pointermove', move)
+      document.documentElement.removeEventListener('pointerleave', leave)
+    }
+  }, [live])
+  // The game runs in its own document, so its pointer is read there, as a fraction of the game screen.
+  function watchGame(element: HTMLIFrameElement) {
+    const game = element.contentWindow!
+    game.addEventListener('pointermove', event => live?.setPresence({ pointer: { atom: 'game', x: event.clientX / game.innerWidth, y: event.clientY / game.innerHeight } }))
+  }
+
+  const record = (line: string) => setLogs(lines => [...lines, { at: new Date(), text: line }])
+  const putTask = (task: Task) => client.setQueryData<Task[]>(tasksKey(id), list => upsert(list, task))
+  const putMessage = (message: Message) => client.setQueryData<Message[]>(messagesKey(id, message.conversationId), list => list && upsert(list, message))
+  const putConversation = (item: Conversation) => client.setQueryData<Conversation[]>(conversationsKey(id), list =>
+    [item, ...(list ?? []).filter(entry => entry.id !== item.id)].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt)))
+
+  // Live updates come over the project WebSocket. While it is down the page polls, keeps
+  // reconnecting, and reloads everything once it is back, so nothing missed stays stale.
+  useEffect(() => {
+    let socket: WebSocket
+    let retry = 0
+    let poll = 0
+    let reconnecting = false
+    let done = false
+    const refresh = () => {
+      for (const key of [versionsKey(id), conversationsKey(id), tasksKey(id), terminalsKey(id), ['projects', id, 'messages'], ['projects', id]]) client.invalidateQueries({ queryKey: key })
+    }
+    const connect = () => {
+      socket = new WebSocket(eventsUrl(id))
+      socket.onopen = () => {
+        setConnection('open')
+        clearInterval(poll)
+        poll = 0
+        if (reconnecting) refresh()
+      }
+      socket.onclose = () => {
+        if (done) return
+        setConnection('closed')
+        reconnecting = true
+        if (!poll) poll = setInterval(refresh, pollPeriod)
+        retry = setTimeout(connect, reconnectDelay)
+      }
+      socket.onmessage = receive
+    }
+    const receive = (event: MessageEvent) => {
+      const update = JSON.parse(event.data) as ProjectEvent
+      switch (update.type) {
+        case 'message.created':
+        case 'message.updated':
+          putMessage(update.data)
+          break
+        case 'task.created':
+        case 'task.updated':
+          putTask(update.data)
+          break
+        case 'task.stream': {
+          const line = streamLine(update.data.taskId, update.data.update)
+          if (line) record(line)
+          const change = update.data.update
+          if (change.sessionUpdate === 'tool_call' || change.sessionUpdate === 'tool_call_update') {
+            client.setQueryData<Task[]>(tasksKey(id), list => list?.map(item => item.id !== update.data.taskId ? item : {
+              ...item,
+              toolCalls: item.toolCalls.some(call => call.toolCallId === change.toolCallId)
+                ? item.toolCalls.map(call => call.toolCallId === change.toolCallId ? { ...call, title: change.title ?? call.title, status: change.status ?? call.status } : call)
+                : [...item.toolCalls, { toolCallId: change.toolCallId!, title: change.title ?? '', kind: change.kind, status: change.status ?? 'pending' }],
+            }))
+          }
+          break
+        }
+        case 'conversation.created':
+        case 'conversation.updated':
+          putConversation(update.data)
+          break
+        case 'conversation.deleted':
+          client.setQueryData<Conversation[]>(conversationsKey(id), list => list?.filter(entry => entry.id !== update.data.id))
+          break
+        case 'terminal.created':
+          setOutputs(all => update.data.id in all ? all : { ...all, [update.data.id]: '' })
+          client.setQueryData<Terminal[]>(terminalsKey(id), list => upsert(list, update.data))
+          break
+        case 'terminal.updated':
+          client.setQueryData<Terminal[]>(terminalsKey(id), list => upsert(list, update.data))
+          break
+        case 'terminal.output': {
+          const { terminalId, data } = update.data
+          setOutputs(all => terminalId in all ? { ...all, [terminalId]: all[terminalId] + data } : all)
+          break
+        }
+        case 'project.updated':
+          client.setQueryData(['projects', id], update.data)
+          break
+        case 'versions.changed':
+        case 'main.updated':
+          client.invalidateQueries({ queryKey: versionsKey(id) })
+          break
+      }
+    }
+    connect()
+    return () => {
+      done = true
+      clearTimeout(retry)
+      clearInterval(poll)
+      socket.close()
+    }
+  }, [id])
+  // The log follows new output only while the author is at the bottom; scrolling up to read leaves it in place.
+  const following = useRef(true)
+  useEffect(() => {
+    if (following.current) talkLog.current?.lastElementChild?.scrollIntoView({ block: 'nearest' })
+  }, [messages.data, tasks.data])
+  useEffect(() => {
+    logList.current?.lastElementChild?.scrollIntoView({ block: 'nearest' })
+  }, [logs])
+  useEffect(() => {
+    localStorage.setItem(layoutKey, JSON.stringify(layout))
+  }, [layout])
+  useEffect(() => {
+    if (!messages.data || !tasks.data) return
+    const ready = messages.data.filter(item => reviewable(item) && !tasks.data.some(task => task.messageId === item.id && task.kind === 'build'))
+    if (!seenPlans.current) {
+      seenPlans.current = new Set(ready.map(item => item.id))
+      return
+    }
+    const fresh = ready.find(item => !seenPlans.current!.has(item.id))
+    if (!fresh) return
+    seenPlans.current.add(fresh.id)
+    setReviewing(fresh.id)
+    planDialog.current?.showModal()
+  }, [messages.data, tasks.data])
+  const shownTerminal = activeTerminal ?? terminals.data?.at(-1)?.id
+  useEffect(() => {
+    if (shownTerminal === undefined || shownTerminal in outputs) return
+    terminalOutput(id, shownTerminal).then(result => setOutputs(all => ({ [shownTerminal]: result.output, ...all })))
+  }, [shownTerminal])
+
+  const graph = versions.data && buildGraph(versions.data.commits, versions.data.currentVersionId)
+  const followed = tasks.data?.find(task => task.id === follow)
+  useEffect(() => {
+    if (followed?.state === 'succeeded' && graph?.byId.has(followed.resultVersionId!)) {
+      setHead(followed.resultVersionId)
+      setFollow(undefined)
+      record(`git checkout ${short(followed.resultVersionId!)}`)
+    }
+  }, [followed?.state, versions.data])
+
+  const agents = harnesses.data?.flatMap(harness => harness.agents.map(agent => ({ harness, agent }))) ?? []
+  const online = agents.filter(({ harness }) => harness.online)
+  const active = online.find(({ harness, agent }) => harness.id === choice?.harnessId && agent.id === choice.agentId) ?? online[0]
+  const activeKey = active && `${active.harness.id}/${active.agent.id}`
+  const authorOptions = active?.agent.options.filter(option => option.category && option.category in optionLabel) ?? []
+  const model = authorOptions.find(option => option.category === 'model')
+  const effort = authorOptions.find(option => option.category === 'thought_level')
+  const picks = Object.fromEntries(authorOptions.map(option => {
+    const saved = optionChoice[activeKey!]?.[option.id]
+    return [option.id, option.values.some(item => item.value === saved) ? saved : option.current]
+  }))
+  // The admin's setting is the most permissive mode an author may pick for this Agent.
+  const allowedModes = active ? permissionModes.slice(0, permissionModes.indexOf(active.agent.permission) + 1) : []
+  const savedMode = permissionChoice[activeKey!]
+  const permissionMode = savedMode && allowedModes.includes(savedMode) ? savedMode : active?.agent.permission
+  const agent: AgentChoice | undefined = active && { harnessId: active.harness.id, agentId: active.agent.id, options: picks, permissionMode }
+
+  const send = useMutation({
+    mutationFn: (input: { text: string; attachments: Attachment[]; base: string; picked: Picked[]; mode?: ChatMode }): Promise<{ task: Task; message?: Message; reply?: Message }> => input.picked.length
+      ? postTask(id, {
+        kind: 'target', conversationId: conversation!, text: input.text, attachments: input.attachments, ...agent!,
+        targets: input.picked.map(item => ({ target: item.target, comment: item.comment.trim(), screenshot: item.screenshot })),
+      })
+        .then(task => ({ task }))
+      : postMessage(id, { conversationId: conversation!, text: input.text, mode: input.mode ?? mode, attachments: input.attachments, baseVersionId: input.base, ...agent! }),
+    onSuccess: (result, input) => {
+      if (result.message) {
+        putMessage(result.message)
+        putMessage(result.reply!)
+      } else {
+        client.invalidateQueries({ queryKey: messagesKey(id, conversation!) })
+        setFollow(result.task.id)
+      }
+      putTask(result.task)
+      if (result.task.kind === 'build') setFollow(result.task.id)
+      setPicked(list => list === input.picked ? [] : list)
+    },
+  })
+  const task = useMutation({
+    mutationFn: (input: TaskInput) => postTask(id, input),
+    onSuccess: created => {
+      putTask(created)
+      setFollow(created.id)
+      record(created.kind === 'git' ? `git ${created.operation} ${short(created.subjectId!)} → ${created.branch}` : `#${created.id} 开始制作 → ${created.branch}`)
+    },
+  })
+  const merge = useMutation({
+    mutationFn: (versionId: string) => mergeVersion(id, versionId),
+    onSuccess: (result, versionId) => {
+      client.invalidateQueries({ queryKey: versionsKey(id) })
+      record(`git merge --ff-only ${short(versionId)} → main ${short(result.currentVersionId)}`)
+    },
+  })
+  const renameGame = useMutation({
+    mutationFn: (name: string) => renameProject(id, name),
+    onSuccess: project => {
+      client.setQueryData(['projects', id], project)
+      client.invalidateQueries({ queryKey: projectsKey, exact: true })
+    },
+  })
+  const startConversation = useMutation({
+    mutationFn: (carry: boolean) => createConversation(id, carry && messages.data?.some(message => message.event?.kind === 'summary') ? conversation! : null),
+    onSuccess: item => {
+      putConversation(item)
+      setConversation(item.id)
+      record(`新对话 #${item.id}`)
+    },
+  })
+  const compact = useMutation({
+    mutationFn: () => compactConversation(id, conversation!),
+    onSuccess: item => { putTask(item); record(`压缩上下文 #${item.id}`) },
+  })
+  const runCommand = useMutation({
+    mutationFn: (shell: string) => startTerminal(id, { versionId: headId, shell, ...agent! }),
+    onSuccess: terminal => {
+      client.setQueryData<Terminal[]>(terminalsKey(id), list => upsert(list, terminal))
+      setOutputs(all => terminal.id in all ? all : { ...all, [terminal.id]: '' })
+      setActiveTerminal(terminal.id)
+      record(`新建终端 #${terminal.id}（${terminal.shell}）`)
+    },
+  })
+  const input = useMutation({ mutationFn: ({ terminalId, line }: { terminalId: number; line: string }) => terminalInput(id, terminalId, line + '\n') })
+  const kill = useMutation({
+    mutationFn: (terminalId: number) => killTerminal(id, terminalId),
+    onSuccess: terminal => client.setQueryData<Terminal[]>(terminalsKey(id), list => upsert(list, terminal)),
+  })
+  const answer = useMutation({
+    mutationFn: (input: { requestId: string; optionId: string }) => answerPermission(id, input.requestId, input.optionId),
+    onSuccess: putTask,
+  })
+
+  // A queued message starts from the version the previous turn produced, so it is posted only once that turn ends.
+  const busy = !!tasks.data?.some(item => item.conversationId === conversation && item.kind !== 'title' && (item.state === 'queued' || item.state === 'running'))
+  const waiting = queued.filter(item => item.conversation === conversation)
+  const stop = useMutation({
+    mutationFn: (taskId: number) => stopTask(id, taskId),
+    onSuccess: putTask,
+  })
+  function stopTurn() {
+    setPaused(true)
+    for (const item of tasks.data!.filter(task => task.conversationId === conversation && (task.state === 'queued' || task.state === 'running'))) stop.mutate(item.id)
+  }
+  function moveQueued(from: number, to: number) {
+    setQueued(list => {
+      const next = [...list]
+      const start = next.findIndex(item => item.id === from)
+      const [item] = next.splice(start, 1)
+      const target = next.findIndex(entry => entry.id === to)
+      next.splice(start <= target ? target + 1 : target, 0, item)
+      return next
+    })
+  }
+  function editQueued(item: Queued) {
+    setQueued(list => list.filter(entry => entry.id !== item.id))
+    setPicked(item.picked)
+    chooseMode(item.mode)
+    setDraft({ id: Date.now(), text: item.text, attachments: item.attachments })
+  }
+  function sendQueued(item: Queued) {
+    setQueued(list => list.filter(entry => entry.id !== item.id))
+    send.mutate({ text: item.text, attachments: item.attachments, base: headRef.current, picked: item.picked, mode: item.mode })
+  }
+  // The next message goes out when a turn ends. A message queued while the Agent is idle waits for the author.
+  const wasBusy = useRef(false)
+  useEffect(() => {
+    const ended = wasBusy.current && !busy
+    wasBusy.current = busy
+    if (ended && !paused && waiting.length > 0) sendQueued(waiting[0])
+  }, [busy])
+  if (versions.isPending || conversations.isPending || messages.isPending || tasks.isPending || terminals.isPending) return <p className="page-note" role="status">正在读取项目…</p>
+  if (versions.isError || conversations.isError || messages.isError || tasks.isError || terminals.isError) {
+    return <p className="page-note error" role="alert">{(versions.error ?? conversations.error ?? messages.error ?? tasks.error ?? terminals.error)!.message}</p>
+  }
+
+  const { byId, rows, tips, behind, history } = graph!
+  const main = versions.data.currentVersionId
+  const headId = head && byId.has(head) ? head : main
+  // A plan runs on from where this conversation's work got to: the tip of the branch its latest change was made on.
+  const progressTip = tasks.data.filter(item => item.conversationId === conversation && item.branch && (item.kind === 'build' || item.kind === 'target')).reverse()
+    .map(item => versions.data.commits.find(commit => commit.branch === item.branch && tips.has(commit.id))?.id).find(Boolean)
+  const lastRebuild = tasks.data.filter(item => item.kind === 'rebuild' && item.subjectId === headId).at(-1)
+  const rebuilding = lastRebuild?.state === 'queued' || lastRebuild?.state === 'running'
+  viewRef.current = {
+    headId,
+    apply: next => {
+      if (next.versionId !== headId && byId.has(next.versionId)) checkout(next.versionId)
+      if (next.atom !== pane) focus(next.atom as AtomId)
+      if (next.overlay !== 'file' && fileDialog.current!.open) fileDialog.current!.close()
+      if (next.overlay !== 'changes' && changesDialog.current!.open) changesDialog.current!.close()
+      if (next.overlay !== 'plan' && planDialog.current!.open) planDialog.current!.close()
+      if (next.overlay === 'file' && next.file && (openFile?.path !== next.file || !fileDialog.current!.open)) openFileAt(next.versionId, next.file)
+      if (next.overlay === 'changes' && !changesDialog.current!.open) { setChangesOpen(true); changesDialog.current!.showModal() }
+      if (next.overlay === 'plan' && next.plan && (reviewing !== next.plan || !planDialog.current!.open)) {
+        setReviewing(next.plan)
+        if (!planDialog.current!.open) planDialog.current!.showModal()
+      }
+    },
+  }
+  headRef.current = headId
+  const current = byId.get(headId)!
+  const headLine = history(headId)
+  const mainLine = history(main)
+  const branchChanges = [...[...headLine].filter(commitId => !mainLine.has(commitId)).flatMap(commitId => byId.get(commitId)!.changedFiles)
+    .reduce((all, change) => all.set(change.path, { path: change.path, added: (all.get(change.path)?.added ?? 0) + change.added, removed: (all.get(change.path)?.removed ?? 0) + change.removed }), new Map<string, FileChange>()).values()]
+  const mergeable = current.branch !== null && tips.has(current.id) && !behind(current)
+  const building = followed && (followed.state === 'queued' || followed.state === 'running') ? followed : undefined
+  const failedFollow = followed?.state === 'failed' ? followed : undefined
+  const taskFor = (message: Message) => tasks.data.find(item => item.messageId === message.id && (item.kind === 'build' || item.kind === 'target'))
+  const replyTaskFor = (message: Message) => tasks.data.find(item => item.messageId === message.id && (item.kind === 'plan' || item.kind === 'discuss'))
+  const looseRequests = tasks.data.filter(item => item.permission && item.messageId === null)
+  const activeGit = tasks.data.filter(item => item.kind === 'git' && (item.state === 'queued' || item.state === 'running' || item.id === failedFollow?.id))
+
+  const refs = (commit: Commit) => <>
+    {commit.id === main && <span className="ref">main</span>}
+    {commit.branch && tips.has(commit.id) && <span className="ref draft">{commit.branch}</span>}
+  </>
+  const savedAt = [game.updatedAt, ...messages.data.map(item => item.createdAt), ...tasks.data.map(item => item.updatedAt),
+    ...versions.data.commits.map(item => item.createdAt)].reduce((latest, at) => at > latest ? at : latest)
+
+  function rename(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const name = title.trim()
+    if (name && name !== game.name) renameGame.mutate(name)
+    setEditing(false)
+  }
+  function checkout(versionId: string) {
+    setHead(versionId)
+    setFollow(undefined)
+    setPicking(false)
+    record(`git checkout ${short(versionId)}`)
+  }
+  function chooseAgent(value: string) {
+    const [harnessId, agentId] = value.split('/')
+    setChoice({ harnessId, agentId })
+    localStorage.setItem(agentKey, JSON.stringify({ harnessId, agentId }))
+  }
+  function choosePermission(value: string) {
+    const next = { ...permissionChoice, [activeKey!]: value as PermissionMode }
+    setPermissionChoice(next)
+    localStorage.setItem(permissionKey, JSON.stringify(next))
+  }
+  function chooseOption(id: string, value: string) {
+    const next = { ...optionChoice, [activeKey!]: { ...optionChoice[activeKey!], [id]: value } }
+    setOptionChoice(next)
+    localStorage.setItem(agentOptionsKey, JSON.stringify(next))
+  }
+  function chooseDevice(next: DeviceId) {
+    setDevice(next)
+    localStorage.setItem(deviceKey, next)
+  }
+  function chooseMode(next: ChatMode) {
+    setMode(next)
+    localStorage.setItem(modeKey, next)
+  }
+  function addPicked(next: PickResult) {
+    const item = { ...next, id: Date.now(), comment: '' }
+    setPicked(list => [...list, item])
+    setOpening(item.id)
+    focus('talk')
+    record(`指定目标 ${targetLabel(next.target)}${next.screenshot ? '，已截图' : ''}`)
+  }
+  function pick(next: PickResult) {
+    setPicking(false)
+    addPicked(next)
+  }
+  function pickFile(versionId: string, path: string) {
+    addPicked({ target: { kind: 'file', versionId, path } })
+  }
+  function openFileAt(versionId: string, path: string) {
+    setOpenFile({ versionId, path })
+    fileDialog.current!.showModal()
+  }
+  function gitTask(operation: GitOperation, subject: Commit) {
+    task.mutate({ kind: 'git', conversationId: conversation!, operation, subjectId: subject.id, baseVersionId: headId, ...agent! })
+  }
+  function handToAgent(text: string) {
+    focus('talk')
+    setDraft({ id: Date.now(), text, append: true })
+  }
+  // commitActions lists what the right-click menu offers for a version, under the same conditions as its buttons.
+  function commitActions(commit: Commit): CommitAction[] {
+    const tip = !!commit.branch && tips.has(commit.id)
+    const usable = commit.parents.length > 0 && commit.playable && !!agent && !task.isPending
+    const actions: CommitAction[] = []
+    if (!commit.playable && agent) actions.push({ label: '重新构建', detail: '补上试玩产物', icon: <RotateCw size={15} />, run: () => task.mutate({ kind: 'rebuild', conversationId: conversation!, subjectId: commit.id, ...agent! }) })
+    if (commit.playable) actions.push({ label: '试玩这个版本', icon: <Gamepad2 size={15} />, run: () => { checkout(commit.id); focus('play') } })
+    if (commit.id !== main) actions.push({ label: '查看相对 main 的改动', icon: <FileDiff size={15} />, run: () => { checkout(commit.id); setChangesOpen(true); changesDialog.current!.showModal() } })
+    if (tip && !behind(commit) && !building) actions.push({ label: '合并到 main', detail: '满意了就合并', icon: <GitMerge size={15} />, run: () => merge.mutate(commit.id) })
+    if (tip && behind(commit) && usable) actions.push({ label: 'rebase 到 main', detail: '先接上 main 的新改动', icon: <GitPullRequestArrow size={15} />, run: () => gitTask('rebase', commit) })
+    if (tip && behind(commit)) actions.push({
+      label: '让 Agent 解决与 main 的冲突', icon: <Bot size={15} />,
+      run: () => handToAgent(`把分支 ${commit.branch}（最新提交 ${short(commit.id)}）接到最新的 main 上。遇到冲突时按两边各自的意图合并，保留双方的改动，改完运行一次构建确认能通过。`),
+    })
+    if (usable && current.playable && !headLine.has(commit.id)) actions.push({ label: 'cherry-pick 到 HEAD', detail: short(headId), icon: <Cherry size={15} />, run: () => gitTask('cherry-pick', commit) })
+    if (usable && current.playable && headLine.has(commit.id)) actions.push({ label: '在 HEAD 上 revert', detail: short(headId), icon: <Undo2 size={15} />, run: () => gitTask('revert', commit) })
+    actions.push({ label: '复制提交号', icon: <Copy size={15} />, run: () => navigator.clipboard.writeText(commit.id) })
+    return actions
+  }
+  function focus(atom: AtomId) {
+    setPane(atom)
+    setLayout(columns => activate(columns, atom))
+  }
+
+
+  const atoms: Record<AtomId, AtomView> = {
+    talk: {
+      title: '方案',
+      icon: <ListTodo size={16} />,
+      extra: <b className="pane-title">{conversations.data.find(item => item.id === conversation)?.title || '新对话'}</b>,
+      tip: `方案（${messages.data.length} 条消息）`,
+      body: <>
+        <div className="talk-wrap"><Rail list={talkLog} version={messages.data.length} />
+        <SelectionMenu onQuote={text => setDraft({ id: Date.now(), text, append: true })}
+          onQueue={text => setQueued(list => [...list, { id: Date.now(), conversation: conversation!, text, attachments: [], picked: [], mode }])} />
+        <ol className="talk-log" ref={talkLog} data-selectable
+          onWheel={event => { if (event.deltaY < 0) following.current = false }}
+          onScroll={event => {
+            const list = event.currentTarget
+            if (list.scrollHeight - list.scrollTop - list.clientHeight < followSlack) following.current = true
+          }}>
+          <li className="entry idea">
+            <Time at={game.createdAt} />
+            <span className="who">构想</span>
+            <div className="entry-body">{game.description ? <p>{game.description}</p> : <p className="empty">还没有玩法构想，在下方说说想做什么。</p>}</div>
+          </li>
+          {messages.data.map(entry => {
+            const covered = entry.id <= Math.max(0, ...messages.data.map(item => item.event?.kind === 'summary' ? item.event.coversUntil! : 0))
+            if (entry.author.kind === 'system' && (entry.event!.kind === 'branch' || entry.event!.kind === 'commit')) return null
+            if (entry.author.kind === 'system') return <SystemRow key={entry.id} at={entry.createdAt} event={entry.event!} count={messages.data.filter(item => item.id <= (entry.event!.coversUntil ?? 0)).length} />
+            const built = taskFor(entry)
+            const replyTask = replyTaskFor(entry)
+            const calls = tasks.data.filter(item => item.messageId === entry.id).flatMap(item => item.toolCalls)
+            return <li key={entry.id} className={'entry ' + (entry.author.kind === 'agent' ? 'agent' : 'you') + (covered ? ' covered' : '')}>
+              <div className="entry-meta">
+                <span className="who" title={entry.author.name}>{entry.author.kind === 'coauthor' && entry.author.authorId === me.id ? '你' : entry.author.name}</span>
+                {(entry.mode === 'discuss' || entry.mode === 'execute') && <span className="mode-tag">{entry.mode === 'discuss' ? '讨论' : '执行'}</span>}
+                <Time at={entry.createdAt} />
+              </div>
+              <div className="entry-body">
+              {entry.author.kind === 'coauthor' ? <>
+                {entry.text && <AuthorText text={entry.text} at={entry.createdAt} />}
+                {entry.targets.length + entry.attachments.length > 0 && <div className="attachments sent">
+                  {entry.targets.map((note, index) => <TargetView key={index} note={note} index={index} />)}
+                  {entry.attachments.map((item, index) => <AttachmentChip key={index} item={item} projectId={id} />)}
+                </div>}
+              </> : <>
+                {entry.text && (entry.plan?.state === 'planning' ? <PlanStream text={entry.text} /> : <Markdown className="bubble" text={entry.text} />)}
+                {!entry.plan && !entry.text && replyTask && replyTask.state !== 'failed' && <p className="entry-note"><Thinking /></p>}
+                {!entry.plan && replyTask?.state === 'failed' && <p className="error">回复失败：{replyTask.errorMessage}</p>}
+                {entry.plan?.state === 'planning' && !entry.plan.entries.length && calls.length === 0 && !built && <p className="entry-note"><Thinking step="整理方案" /></p>}
+                {entry.plan?.state === 'failed' && replyTask?.state !== 'stopped' && <p className="error">出方案失败：{replyTask?.errorMessage}</p>}
+                {(entry.plan?.entries.length || calls.length > 0 || built || replyTask?.state === 'stopped') && <RunCard summary={entry.plan?.summary} onReview={entry.plan ? () => { setReviewing(entry.id); planDialog.current!.showModal() } : undefined} plan={entry.plan?.entries ?? []} calls={calls} task={built ?? (entry.plan?.state === 'ready' ? undefined : replyTask)}
+                  result={built?.resultVersionId ? byId.get(built.resultVersionId) : undefined} waiting={reviewable(entry) && !built}
+                  onCheckout={checkout} onOpenFile={openFileAt}
+                  onContinue={built?.state === 'failed' && built.errorMessage?.startsWith(overflowMessage) && !busy ? () => {
+                    if (progressTip) checkout(progressTip)
+                    send.mutate({ text: continuePrompt, attachments: [], base: progressTip ?? headId, picked: [], mode: 'agent' })
+                  } : undefined} />}
+                {reviewable(entry) && !built && <div className="plan-actions">
+                  <button type="button" className="tool-button" onClick={() => { setReviewing(entry.id); planDialog.current!.showModal() }}>
+                    <md-ripple aria-hidden="true" />审阅方案
+                  </button>
+                  <span className="entry-note">确认后开始制作，也可以修改方案</span>
+                </div>}
+                {built?.state === 'failed' && <p className="error">{built.errorMessage}</p>}
+                {built?.permission && <PermissionCard task={built} pending={answer.isPending}
+                  onAnswer={optionId => answer.mutate({ requestId: built.permission!.requestId, optionId })} />}
+              </>}
+              </div>
+            </li>
+          })}
+          {looseRequests.map(item => <li key={`permission-${item.id}`} className="entry agent">
+            <Time at={item.updatedAt} />
+            <span className="who">git {item.operation}</span>
+            <div className="entry-body"><PermissionCard task={item} pending={answer.isPending}
+              onAnswer={optionId => answer.mutate({ requestId: item.permission!.requestId, optionId })} /></div>
+          </li>)}
+        </ol></div>
+        <PlanReview dialog={planDialog} plan={messages.data.find(item => item.id === reviewing)?.plan ?? undefined}
+          agent={messages.data.find(item => item.id === reviewing)?.author.name ?? 'Agent'} pending={task.isPending}
+          error={task.isError && task.variables?.kind === 'build' ? task.error.message : undefined}
+          onRun={document => task.mutate({ kind: 'build', messageId: reviewing!, baseVersionId: progressTip ?? headId, document }, { onSuccess: () => { planDialog.current!.close(); if (progressTip) checkout(progressTip) } })}
+          onSave={document => savePlanDocument(id, reviewing!, document).then(putMessage)}
+          onFeedback={text => send.mutate({ text, attachments: [], base: headId, picked: [], mode: 'plan' })} />
+        <ChangesDialog dialog={changesDialog} projectId={id} base={main} head={headId} open={changesOpen}
+          title={`${branchChanges.length} 个文件已修改`}
+          onAttach={paths => setInject(paths.map(path => ({ kind: 'file', versionId: headId, path })))} onTarget={path => pickFile(headId, path)} />
+        {viewer && <p className="viewer-note">你现在是只读，可以看对话、版本、文件和试玩，不能修改。{shareToken() ? '登录后用协作链接打开，就能一起改。' : '想一起改，请项目管理员把你设为编辑。'}</p>}
+        <SkillDialog dialog={skillDialog} projectId={id} />
+        <Composer key={conversation} conversation={conversation!} customSkills={customSkills.data ?? []} onManageSkills={() => skillDialog.current!.showModal()}
+          usage={conversations.data.find(item => item.id === conversation)?.usage} inject={inject} onInjected={() => setInject([])} commands={[
+          { name: 'clear', description: '清空上下文，开一个全新的对话', run: () => startConversation.mutate(false) },
+          { name: 'new', description: '新对话，带上当前对话的摘要继续', run: () => startConversation.mutate(true) },
+          { name: 'compact', description: '压缩上下文，把较早的消息整理成摘要', run: () => compact.mutate() },
+          { name: 'agent', description: '切到 Agent 模式', run: () => chooseMode('agent') },
+          { name: 'plan', description: '切到计划模式', run: () => chooseMode('plan') },
+          { name: 'pick', description: '指哪改哪：在试玩画面里选元素或圈区域', run: () => { focus('play'); setPicking(true) } },
+          { name: 'changes', description: '查看当前分支相对 main 的改动', run: () => { setChangesOpen(true); changesDialog.current!.showModal() } },
+          { name: 'play', description: '回到试玩画面并重新载入', run: () => { focus('play'); setRun(run + 1) } },
+          { name: 'history', description: '查看版本记录', run: () => focus('history') },
+          { name: 'terminal', description: '打开终端', run: () => focus('terminal') },
+          ...mergeable && !building ? [{ name: 'merge', description: `把 ${short(headId)} 合并到 main`, run: () => merge.mutate(headId) }] : [],
+          { name: 'publish', description: '让 AI 判断这个游戏适合发布到哪种托管', run: () => setDraft({ id: Date.now(), text: publishPrompt }) },
+          ...current.playable ? [{ name: 'share', description: '复制当前版本的试玩链接，发给别人玩', run: () => navigator.clipboard.writeText(shareBase + playUrl(id, headId)) }] : [],
+        ]}
+          header={<>{waiting.length > 0 && <QueueList items={waiting} paused={paused} busy={busy} onPause={() => setPaused(!paused)} onSendNext={() => sendQueued(waiting[0])}
+            onEdit={editQueued} onRemove={itemId => setQueued(list => list.filter(entry => entry.id !== itemId))} onMove={moveQueued} />}
+          {branchChanges.length > 0 && hiddenChanges !== headId && <div className="change-bar">
+          <Pencil size={14} /><span className="change-count">{branchChanges.length} 个文件已修改 <span className="diff"><ins>+{branchChanges.reduce((sum, change) => sum + change.added, 0)}</ins> <del>−{branchChanges.reduce((sum, change) => sum + change.removed, 0)}</del></span></span>
+          <button type="button" className="file-link" onClick={() => { setChangesOpen(true); changesDialog.current!.showModal() }}>查看改动</button>
+          <button type="button" className="icon-action small" aria-label="隐藏" data-tip="隐藏" onClick={() => setHiddenChanges(headId)}><md-ripple aria-hidden="true" /><X size={14} /></button>
+          </div>}</>}
+          projectId={id} versionId={picked[0]?.target.versionId ?? headId} mode={mode} onMode={chooseMode}
+          picked={picked} opening={opening} onOpened={() => setOpening(undefined)}
+          onComment={(itemId, comment) => setPicked(list => list.map(item => item.id === itemId ? { ...item, comment } : item))}
+          onRemovePicked={itemId => setPicked(list => list.filter(item => item.id !== itemId))}
+          onStartPick={() => { focus('play'); setPicking(true) }}
+          skills={active?.agent.skills ?? []} imports={active?.agent.imports ?? []} ready={!!agent} pending={send.isPending}
+          error={send.isError ? send.error.message : undefined}
+          busy={busy} onStop={stopTurn} draft={draft} onDraftApplied={() => setDraft(undefined)}
+          onSend={async (message, attachments) => {
+            following.current = true
+            if (!busy) return send.mutateAsync({ text: message, attachments, base: headId, picked })
+            setQueued(list => [...list, { id: Date.now(), conversation: conversation!, text: message, attachments, picked, mode }])
+            setPicked([])
+          }}
+          agentPicker={<>
+            {active && <Picker label="权限" className="permission-picker" value={permissionMode!} onChange={choosePermission}
+              groups={[{ label: '权限', options: permissionModes.map(mode => ({
+                value: mode, label: permissionLabel[mode], disabled: !allowedModes.includes(mode),
+                detail: allowedModes.includes(mode) ? permissionDetail[mode] : '后台未开放这个权限',
+              })) }]}>
+              <span data-tip={`权限：${permissionLabel[permissionMode!]}`}><ShieldCheck size={15} /></span>
+            </Picker>}
+            <AgentMenu harnesses={harnesses.data ?? []} agentKey={activeKey} model={model} effort={effort} picks={picks} pending={harnesses.isPending}
+              onAgent={chooseAgent} onOption={chooseOption} />
+          </>} />
+      </>,
+    },
+    play: {
+      title: '试玩',
+      icon: <Gamepad2 size={16} />,
+      extra: <Picker label="切换版本" className="version-picker" value={headId} onChange={checkout} groups={[{
+        options: rows.map(({ commit }) => ({
+          value: commit.id, detail: commit.playable ? commit.message : `还不能玩，${commit.message}`,
+          label: <><span className="mono hash">{short(commit.id)}</span>{refs(commit)}</>,
+        })),
+      }]}>
+        <span className="mono hash">{short(headId)}</span>
+        {current.branch && tips.has(current.id) && <span className="ref draft">{current.branch}</span>}
+        <small>{current.message}</small>
+      </Picker>,
+      tools: <>
+        <Picker label="试玩设备" className="device-picker" value={device} onChange={value => chooseDevice(value as DeviceId)}
+          groups={[{ label: '试玩设备', options: (Object.keys(devices) as DeviceId[]).map(key => ({
+            value: key, label: <>{devices[key].icon}{devices[key].name}</>, detail: devices[key].width ? `${devices[key].width}×${devices[key].height}` : '铺满试玩区',
+          })) }]}>
+          <span data-tip={`试玩设备：${devices[device].name}`}>{devices[device].icon}</span>
+        </Picker>
+        {(device === 'tablet' || device === 'phone') && <button type="button" className="icon-action" aria-pressed={landscape} aria-label="横屏"
+          data-tip={landscape ? '切回竖屏' : '切到横屏'} onClick={() => setLandscape(!landscape)}><md-ripple aria-hidden="true" /><RotateCcwSquare size={18} /></button>}
+        {current.playable && <GamePanel key={headId} projectId={id} versionId={headId} frame={frame} disabled={!!building}
+          onHandOff={text => { focus('talk'); setDraft({ id: Date.now(), text, append: true }) }} />}
+        <button type="button" className="icon-action" aria-pressed={picking} disabled={!current.playable || !!building}
+          aria-label="指哪改哪" data-tip="指哪改哪：点选元素或圈出区域" onClick={() => setPicking(!picking)}><md-ripple aria-hidden="true" /><Crosshair size={18} /></button>
+        <button type="button" className="icon-action" disabled={!current.playable || !!building} aria-label="重载" data-tip="重新载入"
+          onClick={() => { setRun(run + 1); record(`重新载入 ${short(headId)}`) }}><md-ripple aria-hidden="true" /><RotateCw size={18} /></button>
+        <button type="button" className="icon-action" disabled={!current.playable || !!building} aria-label="全屏" data-tip="全屏试玩"
+          onClick={() => stage.current!.requestFullscreen()}><md-ripple aria-hidden="true" /><Maximize size={18} /></button>
+        {current.playable && <a className="icon-action" href={playUrl(id, headId)} target="_blank" rel="noopener" aria-label="新页面打开" data-tip="在新页面打开这一版">
+          <md-ripple aria-hidden="true" /><ExternalLink size={18} />
+        </a>}
+        <button type="button" className="icon-action" disabled={!current.playable} aria-label="复制试玩链接"
+          data-tip={copied ? (shareWarning ? '已复制。' + shareWarning : '已复制') : tunnel.data ? '复制公开试玩链接，任何人都能打开这一版' : shareWarning ? '复制试玩链接。' + shareWarning : '复制试玩链接，发给别人玩这一版'}
+          onClick={() => navigator.clipboard.writeText(shareBase + playUrl(id, headId)).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500) })}>
+          <md-ripple aria-hidden="true" /><Link2 size={18} />
+        </button>
+        <button type="button" className="icon-action primary" disabled={!mergeable || merge.isPending || !!building} onClick={() => merge.mutate(headId)}
+          aria-label="合并到 main" data-tip={behind(current) ? '落后 main，暂时不能合并。先在版本列表右键这个提交选 rebase：把 main 上别人的新改动接到这条分支前面，有冲突时交给 Agent 解决，然后再合并' : current.branch && !tips.has(current.id) ? '只能合并分支上最新的一版' : '合并到 main'}>
+          <md-ripple aria-hidden="true" /><GitMerge size={18} />
+        </button>
+      </>,
+      body: <>
+        {merge.isError && <p className="banner error" role="alert">
+          {merge.error.message}
+          <button type="button" className="tool-button" onClick={() => merge.reset()}><md-ripple aria-hidden="true" />知道了</button>
+        </p>}
+        <div ref={stage} className="play-stage" data-status={building ? 'building' : 'done'} data-picking={picking || undefined}>
+          {building ? <p className="mono">#{building.id} {stateLabel[building.state]} → {building.branch}<Dots /></p>
+            : failedFollow ? <p className="mono">#{failedFollow.id} 失败：{failedFollow.errorMessage}</p>
+              : current.playable ? <DeviceScreen device={device} landscape={landscape}>
+                <iframe key={`${headId}-${run}`} ref={frame} onLoad={event => watchGame(event.currentTarget)} className="play-frame" src={playUrl(id, headId)} title={`试玩 ${short(headId)}`} />
+                {picking && <PickLayer frame={frame} versionId={headId} onPick={pick} onCancel={() => { setPicking(false); live?.setPresence({ region: null }) }}
+                  onRegion={region => live?.setPresence({ region: region ?? null })} />}
+                {!picking && picked.map((item, index) => item.target.versionId === headId && targetBox(item.target)
+                  && <TargetBox key={item.id} box={targetBox(item.target)!} label={String(index + 1)} />)}
+              </DeviceScreen>
+                : <div className="play-missing">
+                  <p>{rebuilding ? '正在重新构建这一版…' : '这一版还没有可试玩的产物，可能是上次构建或上传失败了。'}</p>
+                  {rebuilding ? <Dots /> : <button type="button" className="tool-button" disabled={!agent || task.isPending}
+                    data-tip="照 opengamebox.yaml 的构建命令重新构建，不经过 Agent，也不产生新提交"
+                    onClick={() => task.mutate({ kind: 'rebuild', conversationId: conversation!, subjectId: headId, ...agent! })}>
+                    <md-ripple aria-hidden="true" /><RotateCw size={15} />重新构建
+                  </button>}
+                  {task.isError && task.variables?.kind === 'rebuild' && <p className="error">{task.error.message}</p>}
+                  {lastRebuild?.state === 'failed' && <p className="error">上次重新构建失败：{lastRebuild.errorMessage}</p>}
+                </div>}
+        </div>
+      </>,
+    },
+    history: {
+      title: '版本',
+      icon: <GitBranch size={16} />,
+      tip: `版本（${versions.data.commits.length} 个提交）`,
+      body: <>
+        {(activeGit.length > 0 || task.isError) && <ul className="task-strip">
+          {activeGit.map(item => <li key={item.id}>
+            <span className="mono">git {operationLabel[item.operation!]} {short(item.subjectId!)}</span>
+            <span className="badge" data-status={item.state}>{stateLabel[item.state]}</span>
+            {item.errorMessage && <span className="error">{item.errorMessage}</span>}
+          </li>)}
+          {task.isError && task.variables?.kind === 'git' && <li><span className="error">{task.error.message}</span></li>}
+        </ul>}
+        <ol className="git-log">{rows.map((row, index) => {
+          const { commit } = row
+          const tip = tips.has(commit.id)
+          const usable = commit.parents.length > 0 && commit.playable && !!agent && !task.isPending
+          return <li key={commit.id} onContextMenu={event => { event.preventDefault(); setCommitMenu({ x: event.clientX, y: event.clientY, commit }) }}>
+            <button type="button" className="log-row" data-selected={commit.id === headId || undefined}
+              onClick={() => checkout(commit.id)}>
+              <md-ripple aria-hidden="true" />
+              <Graph row={row} top={index > 0} />
+              <span className="mono hash">{short(commit.id)}</span>
+              {commit.id === headId && <span className="ref head">HEAD</span>}
+              {commit.id === main && <span className="ref">main</span>}
+              {commit.branch && tip && <span className="ref draft">{commit.branch}</span>}
+              {commit.branch && tip && behind(commit) && <span className="ref stale">落后 main</span>}
+              <span className="log-message">{commit.message}</span>
+              {commit.changedFiles.length > 0 && <ChangeSummary changes={commit.changedFiles} />}
+              <Time at={commit.createdAt} />
+            </button>
+            <div className="log-actions">
+              {commit.branch && tip && behind(commit) && usable && <button type="button" className="icon-action small" aria-label="rebase"
+                data-tip={`rebase 到 main`} onClick={() => gitTask('rebase', commit)}><md-ripple aria-hidden="true" /><GitPullRequestArrow size={16} /></button>}
+              {usable && current.playable && !headLine.has(commit.id) && <button type="button" className="icon-action small" aria-label="cherry-pick"
+                data-tip={`cherry-pick 到 HEAD（${short(headId)}）`} onClick={() => gitTask('cherry-pick', commit)}><md-ripple aria-hidden="true" /><Cherry size={16} /></button>}
+              {usable && current.playable && headLine.has(commit.id) && <button type="button" className="icon-action small" aria-label="revert"
+                data-tip={`在 HEAD（${short(headId)}）上 revert`} onClick={() => gitTask('revert', commit)}><md-ripple aria-hidden="true" /><Undo2 size={16} /></button>}
+            </div>
+          </li>
+        })}</ol>
+        {commitMenu && <CommitMenu key={commitMenu.commit.id + commitMenu.x} at={commitMenu} title={`${short(commitMenu.commit.id)} ${commitMenu.commit.message}`}
+          actions={commitActions(commitMenu.commit)} onClose={() => setCommitMenu(undefined)}
+          onNote={note => handToAgent(`关于版本 ${short(commitMenu.commit.id)}（${commitMenu.commit.message}）：${note}`)} />}
+      </>,
+    },
+    terminal: {
+      title: '终端',
+      icon: <SquareTerminal size={16} />,
+      tip: `终端（${terminals.data.filter(item => item.state === 'running').length} 个运行中）`,
+      dot: terminals.data.some(item => item.state === 'running'),
+      body: <TerminalPane terminals={terminals.data} outputs={outputs} active={shownTerminal}
+        versionId={headId} branch={current.branch} ready={!!agent && current.playable && !runCommand.isPending}
+        shells={harnesses.data?.find(item => item.id === agent?.harnessId)?.agents.find(item => item.id === agent?.agentId)?.shells ?? []}
+        error={(runCommand.error ?? input.error ?? kill.error)?.message}
+        onSelect={setActiveTerminal} onOpen={shell => runCommand.mutate(shell)} onInput={(terminalId, line) => input.mutate({ terminalId, line })}
+        onClose={terminalId => kill.mutate(terminalId)} />,
+    },
+    logs: {
+      title: '日志',
+      icon: <ScrollText size={16} />,
+      tip: `日志（${logs.length} 条）`,
+      body: <ol className="log-lines" ref={logList}>
+        {logs.length === 0 && <li className="faint">打开项目后的操作和 Agent 的工具调用会显示在这里。</li>}
+        {logs.map((line, index) => <li key={index}><Time at={line.at} />{line.text}</li>)}
+      </ol>,
+    },
+  }
+
+
+  return <LiveContext.Provider value={live}><ReadOnlyContext.Provider value={viewer}><section className="project-view" data-viewer={viewer || undefined}>
+    <ShareDialog dialog={shareDialog} projectId={id} base={shareBase} />
+    {live && <LiveCursors live={live} frame={frame} overlay={overlay} />}
+    <header className="project-head">
+      {editing ? <form className="title-form" onSubmit={rename}>
+        <input className="title-input" value={title} autoFocus aria-label="游戏名" maxLength={80}
+          onChange={event => setTitle(event.target.value)} onBlur={event => event.currentTarget.form!.requestSubmit()}
+          onKeyDown={event => { if (event.key === 'Escape') { setTitle(game.name); setEditing(false) } }} />
+      </form> : <h1><button type="button" className="title-button" title="点击修改游戏名" onClick={() => { setTitle(game.name); setEditing(true) }}>
+        <md-ripple aria-hidden="true" />{game.name}
+      </button></h1>}
+      <span className="mono faint">#{game.id}</span>
+      {live && <PeerBar live={live} following={followPeer} onFollow={setFollowPeer} />}
+      <span className="live" data-live={connection} role="status">
+        {renameGame.isPending ? '正在保存…' : renameGame.isError ? `改名失败：${renameGame.error.message}`
+          : connection === 'open' ? <>已保存<Time at={savedAt} /></> : connection === 'connecting' ? '正在连接…' : <>连接已断开，正在重连，上次保存于<Time at={savedAt} /></>}
+      </span>
+      <button type="button" className="icon-action share-button" aria-label="分享" data-tip={viewer ? '成员' : '分享与成员'} onClick={() => shareDialog.current!.showModal()}>
+        <md-ripple aria-hidden="true" /><Share2 size={18} />
+      </button>
+      <span className="head-version">main <span key={main} className="mono">{short(main)}</span></span>
+      <button type="button" className="icon-action reset-layout" aria-label="重置布局" data-tip="重置布局"
+        onClick={() => { setLayout(defaultLayout); setMaximized(undefined) }}><md-ripple aria-hidden="true" /><LayoutDashboard size={18} /></button>
+    </header>
+    <dialog ref={fileDialog} data-atom="file" className="profile-dialog file-dialog" aria-label="查看文件" onClick={event => { if (event.target === event.currentTarget) event.currentTarget.close() }}>
+      <FileView onClose={() => fileDialog.current!.close()} projectId={id} versionId={openFile?.versionId ?? headId} path={openFile?.path} onTarget={path => pickFile(openFile!.versionId, path)}
+        onSaved={(versionId, path) => { setHead(versionId); setOpenFile({ versionId, path }); record(`编辑 ${path} → ${short(versionId)}`) }} />
+    </dialog>
+    <div className="project-body">
+      <Sidebar projectId={id} versionId={headId} openFile={openFile?.path} onOpenFile={path => openFileAt(headId, path)}
+        conversations={conversations.data} conversation={conversation} onConversation={setConversation} onNewConversation={() => startConversation.mutate(true)}
+        working={new Set(tasks.data.filter(item => item.kind !== 'title' && (item.state === 'queued' || item.state === 'running')).flatMap(item => item.conversationId === null ? [] : [item.conversationId]))}
+        onPin={(item, pinned) => pinConversation(id, item, pinned).then(putConversation)}
+        onDelete={item => deleteConversation(id, item).then(() => {
+          client.setQueryData<Conversation[]>(conversationsKey(id), list => list?.filter(entry => entry.id !== item))
+          if (item === conversation) setConversation(conversations.data.find(entry => entry.id !== item)!.id)
+        })} />
+      <Workspace atoms={atoms} layout={layout} onLayout={setLayout} focused={pane} onFocus={setPane}
+        maximized={maximized} onMaximize={setMaximized} />
+    </div>
+  </section></ReadOnlyContext.Provider></LiveContext.Provider>
+}

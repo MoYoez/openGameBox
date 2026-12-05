@@ -1,0 +1,4 @@
+# Harness 只需要知道主核心地址和自己的 id，Agent 在首次启动向导里配置，由主核心下发。
+core: http://127.0.0.1:8080
+id: local-dev
+workDir: ./harness-data

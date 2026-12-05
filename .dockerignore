@@ -1,0 +1,12 @@
+.git
+web/node_modules
+web/dist
+opengamebox
+opengamebox.exe
+opengamebox.db*
+config/*.env
+data
+harness-data
+plugins/target
+plugins/dist
+template/*/node_modules
