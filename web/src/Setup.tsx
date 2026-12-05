@@ -66,7 +66,7 @@ export function SetupWizard({ state }: { state: SetupState }) {
               <Switch checked={plugin(item.id).enabled} label={item.label} onChange={enabled => setPlugin(item.id, { ...plugin(item.id), enabled })} />
             </div>
             {plugin(item.id).enabled && <div className="setting-fields">{item.fields.map(field => <Field key={field.key} label={field.label}>
-              <input type={field.secret ? 'password' : 'text'} required value={plugin(item.id).config[field.key] ?? ''} placeholder={field.placeholder}
+              <input type={field.secret ? 'password' : 'text'} required value={String(plugin(item.id).config[field.key] ?? '')} placeholder={field.placeholder}
                 onChange={event => setPlugin(item.id, { ...plugin(item.id), config: { ...plugin(item.id).config, [field.key]: event.target.value } })} />
             </Field>)}</div>}
           </div>)}

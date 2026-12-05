@@ -8,12 +8,19 @@ const SIGN_IN_FAILED: &str = "邮箱或密码不正确。";
 
 #[plugin_fn]
 pub fn apply(_: ()) -> FnResult<()> {
+    // With registration off only the administrator adds accounts, through the members dialog.
+    let registration = host::config_json()?["registration"]
+        .as_bool()
+        .ok_or_else(|| Error::msg("auth-local config requires boolean registration"))?;
+    let mut entry = serde_json::json!({"id":"local","label":"账号密码","kind":"password","path":"/login","passwordPath":"/password","createPath":"/users"});
+    let mut public = vec![("POST", "/login", "login")];
+    if registration {
+        entry["registerPath"] = "/register".into();
+        public.push(("POST", "/register", "register"));
+    }
     host::register(
-        serde_json::json!({"id":"local","label":"账号密码","kind":"password","path":"/login","registerPath":"/register","passwordPath":"/password","createPath":"/users"}),
-        &[
-            ("POST", "/login", "login"),
-            ("POST", "/register", "register"),
-        ],
+        entry,
+        &public,
         &[
             ("POST", "/password", "password"),
             ("POST", "/users", "create_user"),

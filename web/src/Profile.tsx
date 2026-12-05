@@ -162,9 +162,17 @@ export function InstancePanel() {
   const value = words ?? (setup.data?.settings.thinkingWords ?? defaultThinkingWords).join('\n')
   const [share, setShare] = useState<string>()
   const shareUrl = share ?? setup.data?.settings.shareUrl ?? ''
+  const local = setup.data?.settings.plugins['auth-local']
+  const [open, setOpen] = useState<boolean>()
+  const registration = open ?? local?.config.registration === true
   const save = useMutation({
-    mutationFn: () => saveSetup({ ...setup.data!.settings, thinkingWords: value.split('\n').map(word => word.trim()).filter(Boolean), shareUrl }),
-    onSuccess: next => { client.setQueryData(setupKey, next); setWords(undefined); setShare(undefined) },
+    mutationFn: () => saveSetup({
+      ...setup.data!.settings,
+      thinkingWords: value.split('\n').map(word => word.trim()).filter(Boolean),
+      shareUrl,
+      plugins: { ...setup.data!.settings.plugins, 'auth-local': { ...local!, config: { ...local!.config, registration } } },
+    }),
+    onSuccess: next => { client.setQueryData(setupKey, next); setWords(undefined); setShare(undefined); setOpen(undefined) },
   })
   return <section className="admin-card" aria-labelledby="instance-title">
     <div className="profile-sheet">
@@ -186,8 +194,14 @@ export function InstancePanel() {
           </span>
           {shareHint(shareUrl || location.origin) && <p className="share-hint">{shareHint(shareUrl || location.origin)}</p>}
         </section>
+        <section className="instance-section">
+          <div className="setting-item">
+            <div><b>开放注册</b><small>关闭后登录页不再显示注册入口，新账号只能由管理员在成员里添加。保存后重启实例生效。</small></div>
+            <Switch checked={registration} label="开放注册" onChange={setOpen} />
+          </div>
+        </section>
         {save.isError && <p className="error">{save.error.message}</p>}
-        <div className="login-actions"><md-filled-button type="button" disabled={(words === undefined && share === undefined) || save.isPending} onClick={() => save.mutate()}>保存</md-filled-button></div>
+        <div className="login-actions"><md-filled-button type="button" disabled={(words === undefined && share === undefined && open === undefined) || save.isPending} onClick={() => save.mutate()}>保存</md-filled-button></div>
       </div>
     </div>
   </section>

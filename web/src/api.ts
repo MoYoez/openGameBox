@@ -92,7 +92,7 @@ export interface OwnTunnel {
 }
 
 export interface SetupSettings {
-  plugins: Record<string, { enabled: boolean; config: Record<string, string> }>
+  plugins: Record<string, { enabled: boolean; config: Record<string, string | boolean> }>
   harnesses: SetupHarness[]
   tunnel: { provider: 'quick' } | OwnTunnel | null
   thinkingWords?: string[]

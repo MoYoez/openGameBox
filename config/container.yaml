@@ -6,7 +6,7 @@ tunnel: { provider: quick }
 harnesses:
   - { id: local-dev, name: 本机 Harness }
 plugins:
-  auth-local: { config: {} }
+  auth-local: { config: { registration: true } }
   ~auth-github:
     allowedHosts: [github.com, api.github.com]
     config: {}
