@@ -185,7 +185,8 @@ func (r *runner) prepareSandbox(ctx context.Context, root string, a *agentConfig
 	if err != nil {
 		return err
 	}
-	a.Mounts = append(slices.Clone(a.Mounts), filepath.Join(home, credentials)+":/root/"+credentials+":ro")
+	// The Agent keeps its state database and refreshed tokens beside the credentials, so the directory is writable.
+	a.Mounts = append(slices.Clone(a.Mounts), filepath.Join(home, credentials)+":/root/"+credentials)
 	a.Command = command
 	images, err := exec.CommandContext(ctx, r.engine, "images", "-q", a.Image).Output()
 	if err != nil {

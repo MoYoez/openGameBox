@@ -542,7 +542,7 @@ ACP 推送的 `session/update` 原样作为 `task.update` 转给主核心。
 | 1. 配置与仓库 | 扩展设置，建项目时初始化仓库，`/play`，`GET /versions`，`PUT /current-version` | 新建项目后能玩到初始工程。手动在仓库里造一个 draft 分支，接口能列出它并合并；用落后的分支合并时返回 409。 |
 | 2. 身份与插件 | `internal/auth`、`internal/plugin`，以及三个登录插件 | 三种方式都能登录，`/auth/me` 返回作者，退出后返回 401。在 YAML 里给 `auth-github` 加上 `~` 前缀并重启后，`/auth/entries` 只剩两个入口。 |
 | 3. 消息与任务 | `internal/collab`、`/events`、Harness 连接与派发 | 用一个按协议回放固定数据的假 Harness，跑通 plan → ready → build → succeeded，页面能收到事件。断开 Harness 后，运行中的任务变为 `failed`。 |
-| 4. Harness | `cmd/harness`，含 ACP、两种运行方式和三种权限策略 | 对应 PLAN 第三阶段的验收场景：只出方案时不改文件，制作后能试玩并合并，gVisor 下宿主机不留残留，`ask` 策略下作者批准后任务继续，rebase、cherry-pick、revert 不调用 Agent。 |
+| 4. Harness | `cmd/harness`，含 ACP、两种运行方式和三种权限策略 | 对应 PLAN 第三阶段的验收场景：只出方案时不改文件，制作后能试玩并合并，gVisor 下宿主机除 Agent 凭据目录外不留残留，`ask` 策略下作者批准后任务继续，rebase、cherry-pick、revert 不调用 Agent。 |
 
 ## 10. 前端对接要点
 
@@ -790,7 +790,7 @@ RUN npm install -g @zed-industries/claude-code-acp
 WORKDIR /workspace
 ```
 
-5. Agent 的凭据（API Key、MCP 配置、Figma 授权）以只读挂载或环境变量提供，写在 Harness 配置里该 Agent 的 `mounts` 和 `env` 两个字段中（新增）：
+5. Agent 的凭据（API Key、MCP 配置、Figma 授权）以挂载或环境变量提供（预设的凭据目录为读写挂载，见 14.4），写在 Harness 配置里该 Agent 的 `mounts` 和 `env` 两个字段中（新增）：
 
 ```yaml
 agents:
@@ -835,7 +835,7 @@ opengamebox-harness --core http://127.0.0.1:8080 --id local-dev
 | `claude-code` | `npx -y @agentclientprotocol/claude-agent-acp@0.113.0` | `localhost/opengamebox-claude:1` |
 | `custom` | 作者填写 | 不支持隔离运行，向导里只能选本机 |
 
-- 隔离运行时，镜像不存在就由 Harness 用 `config/sandbox/Containerfile`（随 Harness 发布）构建。构建参数 `AGENT_PACKAGE` 取预设的 npm 包，凭据目录按预设挂载：Codex 挂 `~/.codex`，Claude 挂 `~/.claude`，都是只读。
+- 隔离运行时，镜像不存在就由 Harness 用 `config/sandbox/Containerfile`（随 Harness 发布）构建。构建参数 `AGENT_PACKAGE` 取预设的 npm 包，凭据目录按预设挂载：Codex 挂 `~/.codex`，Claude 挂 `~/.claude`，都是读写挂载。Agent 要在这个目录里写状态库和刷新后的令牌，只读挂载时 Codex 启动即退出。
 - 本机终端：Windows 用 `git var GIT_SHELL_PATH` 得到的 bash，其他系统用 `sh`。隔离终端改为 `bash -lc`，镜像里已装 bash。
 - `codex-acp` 旧包 `@zed-industries/codex-acp` 已经弃用，而且读不了新版 Codex 配置里的 `max` 推理档位，不要再用。
 - gVisor 的 `runsc` 由部署者按 14.3 安装，Harness 只负责检测。
@@ -1144,6 +1144,7 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 | 2026-12-05 | 模型与推理强度：Agent 上报 ACP config options，后台设默认值，输入框按任务选择 | 15.5 |
 | 2026-12-05 | 讨论和执行合并为 `agent` 模式：可以只回答不改动，无改动时不提交、不算失败，回复文字流式显示 | 4 |
 | 2026-12-05 | 工具调用记录增加 `input`、`output`；`planFormat: json` 的方案也转发文本片段，解析成功后主核心清空回复的 `text` | 3、15.2 |
+| 2026-12-05 | 隔离运行时预设的凭据目录改为读写挂载，Codex 要在 `~/.codex` 写状态库 | 9、14.3、14.4 |
 | 2026-12-05 | 文档同步：模式改为 `agent`/`plan`，分支规则改为 `opengamebox-feat/*`，指哪改哪的作者消息记为 `agent`；接口不变 | 3、4.5、5.3、11.1、11.2、15.2、17 |
 
 ## 17. 待确认

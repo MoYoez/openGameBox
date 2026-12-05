@@ -69,7 +69,7 @@ go run ./cmd/harness --core http://127.0.0.1:8080 --id local-dev
 
 在同一步添加自定义 Agent，启动命令填 `dsh --profile acp`，方案格式选「JSON 步骤」（YAML 中为 `planFormat: json`），再点「保存并探测 Agent」。Harness 会通过 ACP 建立会话并上报实际支持的模式。DeepSeek Harness 0.2.1-rc.2 的模式可留空。模型凭据由 DeepSeek Harness 管理。规划要求模型返回 `{"steps":["第一步","第二步"]}`，作者确认这些步骤后才开始制作。支持原生 ACP 方案的适配器请选择「ACP 步骤」并填写其上报的规划、执行模式。[DeepSeek ACP 协议说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/acp/README.md)
 
-`local` 使用 Harness 主机上的 Git、Agent 和项目构建工具。Linux 上的 `isolated` 使用 Podman 和 gVisor 的 `runsc`，在 `image` 指定的镜像中提供 ACP 命令及构建工具。规划时工作树以只读方式挂载。`runtime` 默认 `runsc`，`mounts` 用于只读挂载 Agent 配置，`env` 向 Agent 传入环境变量。`network` 列出需要放行的域名，由部署者在防火墙或容器网络中配置。项目模板的构建命令使用 Node.js。
+`local` 使用 Harness 主机上的 Git、Agent 和项目构建工具。Linux 上的 `isolated` 使用 Docker 或 Podman 和 gVisor 的 `runsc`，在 `image` 指定的镜像中提供 ACP 命令及构建工具。规划时工作树以只读方式挂载。`runtime` 默认 `runsc`，`mounts` 用于挂载 Agent 配置，预设的凭据目录以读写方式挂载，`env` 向 Agent 传入环境变量。`network` 列出需要放行的域名，由部署者在防火墙或容器网络中配置。项目模板的构建命令使用 Node.js。
 
 ## 项目 HTTP API
 
