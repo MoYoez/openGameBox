@@ -20,17 +20,18 @@ type choice struct {
 // firstChoice is the launcher's choice before the user has made one.
 var firstChoice = choice{Port: 47780}
 
-func loadChoice(path string) (choice, error) {
+// loadChoice reads the choice the launcher saved, and whether there is one.
+func loadChoice(path string) (choice, bool, error) {
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return firstChoice, nil
+		return firstChoice, false, nil
 	}
 	if err != nil {
-		return choice{}, err
+		return choice{}, false, err
 	}
 	var ch choice
 	err = json.Unmarshal(b, &ch)
-	return ch, err
+	return ch, true, err
 }
 
 func saveChoice(path string, ch choice) error {
@@ -41,8 +42,9 @@ func saveChoice(path string, ch choice) error {
 	return os.WriteFile(path, b, 0o600)
 }
 
-// launcher is the native window shown at every start: it runs the studio on this computer, on a
-// port the user picks, or connects to a studio deployed on a server.
+// launcher is the native window that chooses where the studio runs: on this computer, on a port
+// the user picks, or on a server where it is deployed. It shows at the first start, when the
+// user asks to change the choice, and when the saved choice fails to start.
 type launcher struct {
 	logo     *ui.Bitmap
 	where    int // 0 this computer, 1 a server

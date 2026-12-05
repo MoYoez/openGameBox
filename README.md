@@ -48,7 +48,7 @@ $env:OPENGAMEBOX_DATABASE_URL = 'file:opengamebox.db'
 
 ## 桌面端
 
-桌面端是一个 MyGo 应用（`cmd/desktop`）。每次启动先显示启动器（MyGo 原生界面），选择创作室在哪里运行：「这台电脑」在本进程里运行主核心和 Harness，窗口打开本机回环地址上的创作室，不依赖服务器，端口可自选；「远程服务器」填写已部署的创作室地址，窗口直接打开它，Agent 由服务器那边的 Harness 运行。上次的选择记在用户数据目录的 `launcher.json`，下次启动时预先选好。先按上一节构建网页和插件，再在 `cmd/desktop` 下构建：
+桌面端是一个 MyGo 应用（`cmd/desktop`）。第一次启动时显示启动器（MyGo 原生界面），选择创作室在哪里运行：「这台电脑」在本进程里运行主核心和 Harness，窗口打开本机回环地址上的创作室，不依赖服务器，端口可自选；「远程服务器」填写已部署的创作室地址，窗口直接打开它，Agent 由服务器那边的 Harness 运行。选择记在用户数据目录的 `launcher.json`，之后启动直接按它运行；本机启动失败时（如端口被占用）重新打开启动器并显示原因。要更改，在 Windows 任务栏图标上右键选「更改运行位置」，或带 `--choose` 参数启动。先按上一节构建网页和插件，再在 `cmd/desktop` 下构建：
 
 ```powershell
 go tool mygo build -platform windows/amd64 -skip-installer .

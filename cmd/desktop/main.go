@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +24,9 @@ import (
 // harnessID is the Harness that config/desktop.yaml registers.
 const harnessID = "desktop"
 
+// chooseFlag starts the app at the launcher, to change where the studio runs.
+const chooseFlag = "--choose"
+
 // mastheadHeight is the height of the studio's masthead, which serves as the window's title bar.
 const mastheadHeight = 56
 
@@ -35,6 +39,7 @@ type desktop struct {
 	view     *launcher
 	// front is the window a second start of the app brings forward.
 	front atomic.Pointer[mygo.Window]
+	// launcher is the launcher window while it is open; only the main thread uses it.
 	// services are the studio and Harness running in this process, which quitting waits for.
 	services sync.WaitGroup
 }
@@ -56,7 +61,7 @@ func main() {
 		log.Fatal(err)
 	}
 	choicePath := filepath.Join(data, "launcher.json")
-	last, err := loadChoice(choicePath)
+	last, saved, err := loadChoice(choicePath)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -87,17 +92,31 @@ func main() {
 		go d.local(ch.Port)
 	}
 
-	mygo.App.OnSecondInstance(func([]string, string) {
-		win := d.front.Load()
-		win.Restore()
-		win.Focus()
+	// Starting the app again brings it forward; the jump list's task restarts it at the launcher.
+	mygo.App.OnSecondInstance(func(args []string, _ string) {
+		if slices.Contains(args, chooseFlag) {
+			mygo.App.Relaunch(chooseFlag)
+			return
+		}
+		if win := d.front.Load(); win != nil {
+			win.Restore()
+			win.Focus()
+		}
 	})
 	mygo.App.WhenReady(func() {
-		d.launcher = mygo.NewWindow(mygo.WindowOptions{
-			Title: "openGameBox", Width: 480, Height: 420, DisableResize: true, DisableMaximize: true,
-			TitleBarStyle: mygo.TitleBarHidden, Content: ui.View(d.view.view),
-		})
-		d.front.Store(d.launcher)
+		if err := mygo.App.JumpList.SetTasks([]mygo.JumpListTask{
+			{Title: "更改运行位置", Description: "重新选择创作室在这台电脑还是远程服务器上运行", Args: []string{chooseFlag}},
+		}); err != nil {
+			log.Fatal(err)
+		}
+		switch {
+		case !saved || slices.Contains(os.Args[1:], chooseFlag):
+			d.openLauncher("")
+		case last.Remote:
+			d.show(strings.TrimRight(last.Server, "/"))
+		default:
+			go d.local(last.Port)
+		}
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
@@ -127,7 +146,7 @@ func (d *desktop) local(port int) {
 	var addr string
 	select {
 	case err := <-studioEnded:
-		d.launcher.Update(func() { d.view.failed(fmt.Sprintf("创作室没能启动：%v", err)) })
+		mygo.RunOnMain(func() { d.openLauncher(fmt.Sprintf("创作室没能启动：%v", err)) })
 		return
 	case addr = <-listening:
 	}
@@ -168,5 +187,24 @@ func (d *desktop) show(core string) {
 		return nil
 	})
 	d.front.Store(win)
-	d.launcher.Close()
+	mygo.RunOnMain(func() {
+		if d.launcher != nil {
+			d.launcher.Close()
+			d.launcher = nil
+		}
+	})
+}
+
+// openLauncher shows the launcher, with msg saying why the studio did not start, or none. It runs
+// on the main thread, which owns the launcher.
+func (d *desktop) openLauncher(msg string) {
+	if d.launcher == nil {
+		d.launcher = mygo.NewWindow(mygo.WindowOptions{
+			Title: "openGameBox", Width: 480, Height: 420, DisableResize: true, DisableMaximize: true,
+			TitleBarStyle: mygo.TitleBarHidden, Content: ui.View(d.view.view),
+		})
+		d.front.Store(d.launcher)
+	}
+	d.view.failed(msg)
+	d.launcher.Invalidate()
 }
