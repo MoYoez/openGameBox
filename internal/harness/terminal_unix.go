@@ -21,6 +21,15 @@ func processExit(state *os.ProcessState) (int, string) {
 	return state.ExitCode(), ""
 }
 
+// killTree ends a process and the group it leads.
+func killTree(p *os.Process) error {
+	err := syscall.Kill(-p.Pid, syscall.SIGKILL)
+	if errors.Is(err, syscall.ESRCH) {
+		return os.ErrProcessDone
+	}
+	return err
+}
+
 func localTerminal(ctx context.Context, command string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, command, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

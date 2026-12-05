@@ -5,11 +5,11 @@ import { useParams } from '@tanstack/react-router'
 import '@material/web/button/filled-button.js'
 import '@material/web/ripple/ripple.js'
 import {
-  answerPermission, eventsUrl, getTunnel, killTerminal, terminalInput, listTerminals, startTerminal, terminalOutput, terminalsKey, getVersions, harnessesKey, listHarnesses, listMessages, listTasks, meKey,
+  answerPermission, eventsUrl, getTunnel, killTerminal, resizeTerminal, terminalInput, listTerminals, startTerminal, terminalOutput, terminalsKey, getVersions, harnessesKey, listHarnesses, listMessages, listTasks, meKey,
   mergeVersion, messagesKey, stopTask, savePlanDocument, accessKey, getAccess, shareToken, compactConversation, conversationsKey, pinConversation, deleteConversation, createConversation, listConversations, playUrl, postMessage, postTask, tasksKey, versionsKey,
 } from './api'
 import type {
-  AgentChoice, Attachment, Author, ChatMode, Commit, Conversation, PlanEntry, SystemEvent, Terminal, ToolCallRecord, FileChange, GitOperation, Message, ProjectEvent, StreamUpdate, Task, TaskInput, TaskState,
+  AgentChoice, Attachment, Author, ChatMode, Commit, Conversation, PlanEntry, SystemEvent, Terminal, TerminalSize, ToolCallRecord, FileChange, GitOperation, Message, ProjectEvent, StreamUpdate, Task, TaskInput, TaskState,
 } from './api'
 import { buildGraph } from './graph'
 import type { Row } from './graph'
@@ -665,7 +665,7 @@ function ProjectStudio({ game }: { game: Project }) {
     onSuccess: item => { putTask(item); record(`压缩上下文 #${item.id}`) },
   })
   const runCommand = useMutation({
-    mutationFn: (shell: string) => startTerminal(id, { versionId: headId, shell, ...agent! }),
+    mutationFn: ({ shell, size }: { shell: string; size: TerminalSize }) => startTerminal(id, { versionId: headId, shell, size, ...agent! }),
     onSuccess: terminal => {
       client.setQueryData<Terminal[]>(terminalsKey(id), list => upsert(list, terminal))
       setOutputs(all => terminal.id in all ? all : { ...all, [terminal.id]: '' })
@@ -673,7 +673,8 @@ function ProjectStudio({ game }: { game: Project }) {
       record(`新建终端 #${terminal.id}（${terminal.shell}）`)
     },
   })
-  const input = useMutation({ mutationFn: ({ terminalId, line }: { terminalId: number; line: string }) => terminalInput(id, terminalId, line + '\n') })
+  const input = useMutation({ mutationFn: ({ terminalId, data }: { terminalId: number; data: string }) => terminalInput(id, terminalId, data) })
+  const resize = useMutation({ mutationFn: ({ terminalId, size }: { terminalId: number; size: TerminalSize }) => resizeTerminal(id, terminalId, size) })
   const kill = useMutation({
     mutationFn: (terminalId: number) => killTerminal(id, terminalId),
     onSuccess: terminal => client.setQueryData<Terminal[]>(terminalsKey(id), list => upsert(list, terminal)),
@@ -1114,10 +1115,11 @@ function ProjectStudio({ game }: { game: Project }) {
       tip: `终端（${terminals.data.filter(item => item.state === 'running').length} 个运行中）`,
       dot: terminals.data.some(item => item.state === 'running'),
       body: <TerminalPane terminals={terminals.data} outputs={outputs} active={shownTerminal}
-        projectId={id} versionId={headId} branch={current.branch} ready={!!agent && current.playable && !runCommand.isPending}
+        ready={!!agent && current.playable && !runCommand.isPending}
         shells={harnesses.data?.find(item => item.id === agent?.harnessId)?.agents.find(item => item.id === agent?.agentId)?.shells ?? []}
-        error={(runCommand.error ?? input.error ?? kill.error)?.message}
-        onSelect={setActiveTerminal} onOpen={shell => runCommand.mutate(shell)} onInput={(terminalId, line) => input.mutate({ terminalId, line })}
+        error={(runCommand.error ?? input.error ?? resize.error ?? kill.error)?.message}
+        onSelect={setActiveTerminal} onOpen={(shell, size) => runCommand.mutate({ shell, size })} onInput={(terminalId, data) => input.mutateAsync({ terminalId, data })}
+        onResize={(terminalId, size) => resize.mutate({ terminalId, size })}
         onClose={terminalId => kill.mutate(terminalId)} />,
     },
     logs: {

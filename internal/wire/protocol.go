@@ -238,11 +238,22 @@ type Report struct {
 }
 
 type TerminalStart struct {
+	TerminalID uint64       `json:"terminalId"`
+	ProjectID  uint64       `json:"projectId"`
+	AgentID    string       `json:"agentId"`
+	VersionID  string       `json:"versionId"`
+	Shell      string       `json:"shell"`
+	Size       TerminalSize `json:"size"`
+}
+
+// TerminalSize is the window of an author session in character cells.
+type TerminalSize struct {
+	Cols int `json:"cols"`
+	Rows int `json:"rows"`
+}
+type TerminalResize struct {
 	TerminalID uint64 `json:"terminalId"`
-	ProjectID  uint64 `json:"projectId"`
-	AgentID    string `json:"agentId"`
-	VersionID  string `json:"versionId"`
-	Shell      string `json:"shell"`
+	TerminalSize
 }
 type TerminalInput struct {
 	TerminalID uint64 `json:"terminalId"`

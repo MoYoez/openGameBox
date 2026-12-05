@@ -426,7 +426,10 @@ export const terminalsKey = (id: string) => ['projects', id, 'terminals'] as con
 export const listTerminals = (id: string) => request<Terminal[]>(project(id) + '/terminals')
 export const terminalInput = (id: string, terminalId: number, data: string) =>
   request<null>(project(id) + `/terminals/${terminalId}/input`, sendJSON('POST', { data }))
-export const startTerminal = (id: string, body: { versionId: string; shell: string } & AgentChoice) =>
+export interface TerminalSize { cols: number; rows: number }
+export const resizeTerminal = (id: string, terminalId: number, size: TerminalSize) =>
+  request<null>(project(id) + `/terminals/${terminalId}/resize`, sendJSON('POST', size))
+export const startTerminal = (id: string, body: { versionId: string; shell: string; size: TerminalSize } & AgentChoice) =>
   request<Terminal>(project(id) + '/terminals', sendJSON('POST', body))
 export const terminalOutput = (id: string, terminalId: number) => request<{ output: string }>(project(id) + `/terminals/${terminalId}/output`)
 export const killTerminal = (id: string, terminalId: number) => request<Terminal>(project(id) + `/terminals/${terminalId}/kill`, { method: 'POST' })

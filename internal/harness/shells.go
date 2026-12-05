@@ -2,18 +2,17 @@ package harness
 
 import (
 	"context"
-	"io"
-	"log"
 	"os/exec"
 	"runtime"
-	"strings"
 
 	"github.com/MoYoez/openGameBox/internal/wire"
 )
 
-// Commands typed into a session wait here until the Shell has started.
+// Keystrokes sent to a session wait here until the Shell has started.
 const terminalInputBuffer = 64
-const echoPrompt = "❯ "
+
+// Author sessions run in a pseudo-terminal that reports itself as xterm, which the page emulates.
+const terminalType = "TERM=xterm-256color"
 
 type shellCommand struct {
 	wire.Shell
@@ -21,8 +20,7 @@ type shellCommand struct {
 	args []string
 }
 
-// PowerShell reads the commands of a non-interactive session from standard input.
-var powershellArgs = []string{"-NoLogo", "-NoProfile", "-Command", "-"}
+var powershellArgs = []string{"-NoLogo"}
 
 // Sandbox images and remote servers are assumed to provide bash and sh.
 var sandboxShells = []wire.Shell{{ID: "bash", Name: "Bash"}, {ID: "sh", Name: "sh"}}
@@ -68,27 +66,4 @@ func (r *runner) machineShells() []wire.Shell {
 		shells[i] = sh.Shell
 	}
 	return shells
-}
-
-func echo(data string) string {
-	lines := strings.Split(strings.TrimSuffix(data, "\n"), "\n")
-	return echoPrompt + strings.Join(lines, "\n"+echoPrompt) + "\n"
-}
-
-// feed writes each input after its echo line, in arrival order, until the session ends.
-func (t *terminal) feed(stdin io.Writer) {
-	for {
-		select {
-		case <-t.ctx.Done():
-			return
-		case data := <-t.inputs:
-			if _, err := t.Write([]byte(echo(data))); err != nil {
-				return
-			}
-			if _, err := io.WriteString(stdin, data); err != nil {
-				log.Printf("terminal %d input: %v", t.id, err)
-				return
-			}
-		}
-	}
 }

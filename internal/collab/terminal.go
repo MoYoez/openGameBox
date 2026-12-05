@@ -19,6 +19,8 @@ import (
 var shellMissing = api.Problem{Status: 400, Message: "这台机器上没有这个 Shell。"}
 var agentTerminalInput = api.Problem{Status: 409, Message: "Agent 终端不接受输入。"}
 
+var sizeInvalid = api.Problem{Status: 400, Message: "终端窗口尺寸无效。"}
+
 var noTerminal = api.Problem{Status: 404, Message: "未找到该终端。"}
 var terminalExited = api.Problem{Status: 409, Message: "该终端已退出。"}
 
@@ -46,12 +48,17 @@ func (s *Service) createTerminal(ctx context.Context, t *Terminal) error {
 }
 func (s *Service) startTerminal(c *gin.Context) {
 	var input struct {
-		VersionID string `json:"versionId"`
-		Shell     string `json:"shell"`
-		HarnessID string `json:"harnessId"`
-		AgentID   string `json:"agentId"`
+		VersionID string            `json:"versionId"`
+		Shell     string            `json:"shell"`
+		HarnessID string            `json:"harnessId"`
+		AgentID   string            `json:"agentId"`
+		Size      wire.TerminalSize `json:"size"`
 	}
 	if !api.ReadJSON(c, &input) {
+		return
+	}
+	if input.Size.Cols < 1 || input.Size.Rows < 1 {
+		api.Abort(c, sizeInvalid)
 		return
 	}
 	s.mu.Lock()
@@ -78,7 +85,7 @@ func (s *Service) startTerminal(c *gin.Context) {
 		return
 	}
 	p := s.peers[t.HarnessID]
-	err = wire.Send(p.ws, "terminal.start", wire.TerminalStart{TerminalID: t.ID, ProjectID: project, AgentID: t.AgentID, VersionID: sha, Shell: t.Shell})
+	err = wire.Send(p.ws, "terminal.start", wire.TerminalStart{TerminalID: t.ID, ProjectID: project, AgentID: t.AgentID, VersionID: sha, Shell: t.Shell, Size: input.Size})
 	if err != nil {
 		p.ws.Close()
 		api.Abort(c, err)
@@ -139,6 +146,42 @@ func (s *Service) terminalInput(c *gin.Context) {
 		return
 	}
 	if err = wire.Send(p.ws, "terminal.input", wire.TerminalInput{TerminalID: t.ID, Data: input.Data}); err != nil {
+		p.ws.Close()
+		api.Abort(c, err)
+		return
+	}
+	api.Success(c, 200, nil)
+}
+func (s *Service) resizeTerminal(c *gin.Context) {
+	var size wire.TerminalSize
+	if !api.ReadJSON(c, &size) {
+		return
+	}
+	if size.Cols < 1 || size.Rows < 1 {
+		api.Abort(c, sizeInvalid)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, err := s.projectTerminal(c)
+	if err != nil {
+		api.Abort(c, err)
+		return
+	}
+	if t.State != "running" {
+		api.Abort(c, terminalExited)
+		return
+	}
+	if t.Source != "author" {
+		api.Abort(c, agentTerminalInput)
+		return
+	}
+	p := s.peers[t.HarnessID]
+	if p == nil || !p.online {
+		api.Abort(c, offline)
+		return
+	}
+	if err = wire.Send(p.ws, "terminal.resize", wire.TerminalResize{TerminalID: t.ID, TerminalSize: size}); err != nil {
 		p.ws.Close()
 		api.Abort(c, err)
 		return

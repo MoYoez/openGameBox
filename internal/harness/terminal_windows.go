@@ -14,6 +14,11 @@ import (
 
 func processExit(state *os.ProcessState) (int, string) { return state.ExitCode(), "" }
 
+// killTree ends a process and its descendants.
+func killTree(p *os.Process) error {
+	return exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(p.Pid)).Run()
+}
+
 func localTerminal(ctx context.Context, command string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, command, args...)
 	ext := strings.ToLower(filepath.Ext(cmd.Path))

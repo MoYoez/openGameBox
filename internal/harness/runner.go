@@ -139,7 +139,7 @@ func Run(ctx context.Context, path, core, id string) error {
 			return e
 		}
 		switch f.Type {
-		case "terminal.start", "terminal.input", "terminal.kill", "terminal.bound":
+		case "terminal.start", "terminal.input", "terminal.resize", "terminal.kill", "terminal.bound":
 			if e = r.terminalFrame(ctx, f); e != nil {
 				return e
 			}

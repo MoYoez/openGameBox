@@ -533,6 +533,8 @@ ACP 推送的 `session/update` 原样作为 `task.update` 转给主核心。
 | `github.com/coder/acp-go-sdk` | ACP Client | Harness |
 | `git` 命令 | 仓库操作和 smart HTTP | 主核心镜像（alpine）、Harness 所在机器 |
 | `extism-pdk`、`argon2` 等 crate | 登录插件 | `plugins/` |
+| `github.com/aymanbagabas/go-pty` | 作者终端的伪终端（pty、ConPTY） | Harness |
+| `@xterm/xterm`、`@xterm/addon-fit` | 终端模拟器 | 前端 |
 | `runsc`、`podman` | 隔离运行 | Harness 所在机器，仅 `sandbox: isolated` 需要 |
 
 ## 9. 实施顺序与验收
@@ -694,10 +696,11 @@ Harness 断开时，它名下 `running` 的终端都改为 `exited`，`exitCode`
   - Windows：`git var GIT_SHELL_PATH` 得到的 bash（`{"id":"bash","name":"Git Bash"}`）、`pwsh`（PowerShell 7）、`powershell`（Windows PowerShell）。
   - 其他系统：`bash`、`zsh`、`sh`、`pwsh`，按 `PATH` 里存在的列出。
   - 隔离模式：容器镜像里的 `bash` 和 `sh`。
-- **新建**：`POST /v1/projects/{id}/terminals` 请求体改为 `{"versionId","shell","harnessId","agentId"}`。`shell` 必须是该 Harness 上报的 id，否则返回 400 `这台机器上没有这个 Shell。`。Harness 为该版本准备工作树，以交互方式启动 Shell（stdin、stdout、stderr 走管道，不需要 PTY），会话一直保持到被关闭。`Terminal` 增加 `Shell string`（JSON 为 `shell`），`command` 等于 `shell`。
-- **输入**：新增 `POST /v1/projects/{id}/terminals/{terminalId}/input`，请求体 `{"data":"ls -la\n"}`，主核心转给 Harness（`terminal.input {"terminalId","data"}`），Harness 写进 Shell 的 stdin。为了让输出里看得到命令，Harness 先往输出里追加一行回显 `❯ <命令>`，再写入 stdin。终端已退出时返回 409。
+- **新建**：`POST /v1/projects/{id}/terminals` 请求体改为 `{"versionId","shell","harnessId","agentId","size":{"cols","rows"}}`。`shell` 必须是该 Harness 上报的 id，否则返回 400 `这台机器上没有这个 Shell。`；`size` 的行列数必须是正整数，否则返回 400 `终端窗口尺寸无效。`。Harness 为该版本准备工作树，在伪终端里启动交互式 Shell，窗口取 `size`，环境变量 `TERM=xterm-256color`，会话一直保持到被关闭。伪终端在 Linux 和 macOS 上是 pty，在 Windows 上是 ConPTY；容器里的 Shell 用 `docker run -t` 启动，远程服务器上的 Shell 经 `ssh -tt` 和 `setsid -c` 启动。`terminal.start` 增加 `size`。`Terminal` 增加 `Shell string`（JSON 为 `shell`），`command` 等于 `shell`。
+- **输入**：新增 `POST /v1/projects/{id}/terminals/{terminalId}/input`，请求体 `{"data"}`，`data` 是终端模拟器产生的原始按键序列。主核心转给 Harness（`terminal.input {"terminalId","data"}`），Harness 原样写进伪终端；回显、提示符和补全都由 Shell 自己处理，输出里带控制序列。前端用 xterm.js 显示，按键一次一个请求按顺序发送，上一个请求返回前敲的键合并进下一次。终端已退出时返回 409。
+- **调整窗口**：`POST /v1/projects/{id}/terminals/{terminalId}/resize`，请求体 `{"cols","rows"}`，主核心转给 Harness（`terminal.resize {"terminalId","cols","rows"}`），Harness 调整伪终端尺寸。只接受运行中的作者终端，尺寸无效返回 400。
 - **关闭**：沿用 `POST .../kill`，前端的标签关闭按钮调用它。Shell 自己退出（例如输入 `exit`）时，照常上报 `terminal.exit`。
-- **Agent 终端**不变，仍是只读的单次命令。前端只显示运行中的作者会话和全部 Agent 终端。
+- **Agent 终端**不变，仍是只读的单次命令，走管道而不是伪终端；前端显示时把单独的换行当作回车换行。前端只显示运行中的作者会话和全部 Agent 终端。
 
 ## 12. 资料与账号
 
@@ -1147,6 +1150,7 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 | 2026-12-05 | 讨论和执行合并为 `agent` 模式：可以只回答不改动，无改动时不提交、不算失败，回复文字流式显示 | 4 |
 | 2026-12-05 | 工具调用记录增加 `input`、`output`；`planFormat: json` 的方案也转发文本片段，解析成功后主核心清空回复的 `text` | 3、15.2 |
 | 2026-12-05 | 隔离运行时预设的凭据目录改为读写挂载，Codex 要在 `~/.codex` 写状态库 | 9、14.3、14.4 |
+| 2026-12-05 | 作者终端改为伪终端：新建时带窗口尺寸，新增 `resize` 接口和 `terminal.resize` 帧，输入为原始按键，Harness 不再回显命令 | 11.7 |
 | 2026-12-05 | 设置完成前不开放注册：登录入口不带 `registerUrl`，注册路由返回 403 | 12.1 |
 | 2026-12-05 | `auth-local` 增加必填配置 `registration`，关闭后不登记注册路由；实例设置增加「开放注册」开关 | 1、12.1 |
 | 2026-12-05 | 文档同步：模式改为 `agent`/`plan`，分支规则改为 `opengamebox-feat/*`，指哪改哪的作者消息记为 `agent`；接口不变 | 3、4.5、5.3、11.1、11.2、15.2、17 |

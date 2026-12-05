@@ -184,6 +184,7 @@ func (s *Service) Register(router *gin.Engine, v1 *gin.RouterGroup, project *gin
 	project.POST("/terminals", s.startTerminal)
 	project.GET("/terminals/:terminalId/output", s.terminalOutput)
 	project.POST("/terminals/:terminalId/input", s.terminalInput)
+	project.POST("/terminals/:terminalId/resize", s.resizeTerminal)
 	project.POST("/terminals/:terminalId/kill", s.killTerminal)
 	project.GET("/versions/:version/files/*path", func(c *gin.Context) {
 		content, err := s.repos.FileText(c.Request.Context(), projectID(c), c.Param("version"), strings.TrimPrefix(c.Param("path"), "/"))

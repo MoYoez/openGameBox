@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/MoYoez/openGameBox/internal/wire"
+	pty "github.com/aymanbagabas/go-pty"
 	"github.com/bytedance/sonic"
 	acp "github.com/coder/acp-go-sdk"
 )
@@ -34,6 +36,9 @@ type terminal struct {
 	output      []byte
 	truncated   bool
 	status      *acp.TerminalExitStatus
+	// An author session keeps its window size, applied once the pseudo-terminal exists.
+	size wire.TerminalSize
+	pty  pty.Pty
 }
 
 func (r *runner) newTerminal(ctx context.Context) *terminal {
@@ -56,6 +61,7 @@ func (r *runner) terminalFrame(ctx context.Context, f wire.Frame) error {
 		term := r.newTerminal(ctx)
 		term.id = cmd.TerminalID
 		term.inputs = make(chan string, terminalInputBuffer)
+		term.size = cmd.Size
 		term.run = func() error { return term.authorSession(cmd, agent) }
 		r.mu.Lock()
 		r.terminals[term.id] = term
@@ -97,6 +103,19 @@ func (r *runner) terminalFrame(ctx context.Context, f wire.Frame) error {
 		case term.inputs <- in.Data:
 		case <-term.done:
 		}
+	case "terminal.resize":
+		var size wire.TerminalResize
+		if err := sonic.Unmarshal(f.Data, &size); err != nil {
+			return err
+		}
+		r.mu.Lock()
+		term := r.terminals[size.TerminalID]
+		r.mu.Unlock()
+		// The core can send a resize while the exit frame is in flight.
+		if term == nil {
+			return nil
+		}
+		return term.resize(size.TerminalSize)
 	case "terminal.kill":
 		var id wire.TerminalBound
 		if err := sonic.Unmarshal(f.Data, &id); err != nil {
@@ -211,15 +230,17 @@ func (t *terminal) authorSession(in wire.TerminalStart, agent agentConfig) (err 
 		// Closing the session first ends the Shell's process group, then removes the clone.
 		marker := dir + ".pid"
 		defer func() { err = errors.Join(err, host.remove(context.WithoutCancel(t.ctx), dir, marker, marker+".stop")) }()
-		cmd := host.in(t.ctx, dir, agent.environment(), append(groupLaunch(marker), in.Shell))
-		cmd.Cancel = func() error {
+		// setsid -c keeps the remote pseudo-terminal as the Shell's controlling terminal.
+		launch := append([]string{"setsid", "-c"}, groupLaunch(marker)[1:]...)
+		cmd := host.in(t.ctx, dir, append(agent.environment(), terminalType), append(launch, in.Shell))
+		cmd.Args = slices.Insert(cmd.Args, 1, "-tt")
+		return t.session(cmd, func(p *os.Process) error {
 			_, stopErr := host.run(context.WithoutCancel(t.ctx), shellWords(groupStop(marker)))
-			if err := cmd.Process.Kill(); !errors.Is(err, os.ErrProcessDone) {
+			if err := p.Kill(); !errors.Is(err, os.ErrProcessDone) {
 				stopErr = errors.Join(stopErr, err)
 			}
 			return stopErr
-		}
-		return t.session(cmd)
+		})
 	}
 	dir := filepath.Join(r.cfg.WorkDir, "terminals", strconv.FormatUint(in.TerminalID, 10))
 	if err = r.checkout(t.ctx, in.ProjectID, repo, dir, in.VersionID); err != nil {
@@ -229,7 +250,7 @@ func (t *terminal) authorSession(in wire.TerminalStart, agent agentConfig) (err 
 	if agent.contained() {
 		container := fmt.Sprintf("opengamebox-terminal-%s-%d", r.cfg.ID, in.TerminalID)
 		args := agent.containerArgs(container, dir+":/workspace")
-		err = t.session(exec.CommandContext(t.ctx, r.engine, append(args, agent.Image, in.Shell)...))
+		err = t.session(exec.CommandContext(t.ctx, r.engine, append(args, "-t", "-e", terminalType, agent.Image, in.Shell)...), killTree)
 		if t.ctx.Err() != nil {
 			err = errors.Join(err, r.removeContainer(context.WithoutCancel(t.ctx), container))
 		}
@@ -240,25 +261,72 @@ func (t *terminal) authorSession(in wire.TerminalStart, agent agentConfig) (err 
 		return fmt.Errorf("unknown shell %q", in.Shell)
 	}
 	shell := r.localShells[i]
-	cmd := localTerminal(t.ctx, shell.path, shell.args...)
+	cmd := exec.CommandContext(t.ctx, shell.path, shell.args...)
 	cmd.Dir = dir
-	cmd.Env = append(cmd.Environ(), agent.environment()...)
+	cmd.Env = append(cmd.Environ(), append(agent.environment(), terminalType)...)
 	if runtime.GOOS == "windows" && shell.ID == "bash" {
 		cmd.Env = append(cmd.Environ(), "PATH="+filepath.Dir(shell.path)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	}
-	return t.session(cmd)
+	return t.session(cmd, killTree)
 }
 
-// session runs the Shell and feeds it the author's input until it exits.
-func (t *terminal) session(cmd *exec.Cmd) error {
-	cmd.Stdout, cmd.Stderr = t, t
-	stdin, err := cmd.StdinPipe()
+// session runs the command described by spec in a pseudo-terminal and relays keystrokes
+// and window sizes until it exits; stop ends the command and its children.
+func (t *terminal) session(spec *exec.Cmd, stop func(*os.Process) error) error {
+	p, err := pty.New()
 	if err != nil {
 		return err
 	}
+	defer p.Close()
+	t.mu.Lock()
+	t.pty = p
+	size := t.size
+	t.mu.Unlock()
+	if err = p.Resize(size.Cols, size.Rows); err != nil {
+		return err
+	}
+	cmd := p.CommandContext(t.ctx, spec.Path, spec.Args[1:]...)
+	cmd.Dir, cmd.Env = spec.Dir, spec.Env
+	cmd.Cancel = func() error { return stop(cmd.Process) }
 	if err = cmd.Start(); err != nil {
 		return err
 	}
-	go t.feed(stdin)
-	return cmd.Wait()
+	copied := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(t, p)
+		close(copied)
+	}()
+	go t.feed(p)
+	err = cmd.Wait()
+	// Closing the child's side ends the output once it is drained; ConPTY has no such side.
+	if u, ok := p.(pty.UnixPty); ok {
+		err = errors.Join(err, u.Slave().Close())
+	} else {
+		err = errors.Join(err, p.Close())
+	}
+	<-copied
+	return err
+}
+func (t *terminal) resize(size wire.TerminalSize) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.size = size
+	if t.pty == nil {
+		return nil
+	}
+	return t.pty.Resize(size.Cols, size.Rows)
+}
+
+// feed writes each keystroke batch in arrival order until the session ends.
+func (t *terminal) feed(in io.Writer) {
+	for {
+		select {
+		case <-t.ctx.Done():
+			return
+		case data := <-t.inputs:
+			if _, err := io.WriteString(in, data); err != nil {
+				return
+			}
+		}
+	}
 }
