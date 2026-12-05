@@ -1,7 +1,9 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import type { FormEvent } from 'react'
+import type { FormEvent, KeyboardEvent } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import '@material/web/ripple/ripple.js'
 import { GitBranch, Plus, SquareTerminal, X } from 'lucide-react'
+import { listFiles } from './api'
 import type { Terminal } from './api'
 
 const ansi = /\x1b\[[0-9;?]*[ -/]*[@-~]/g
@@ -17,6 +19,26 @@ function visible(output: string, from: number) {
   return tail.slice(at).replace(ansi, '')
 }
 
+// complete finishes the last word as a path in the version's files, the way a shell does on Tab:
+// one match is filled in, several are extended to their common prefix, and when that adds nothing they are listed.
+function complete(line: string, files: string[]) {
+  const word = line.match(/\S*$/)![0]
+  const dir = word.slice(0, word.lastIndexOf('/') + 1)
+  const base = dir.replace(/^\.\//, '')
+  const part = word.slice(dir.length)
+  const names = new Set(files.filter(file => file.startsWith(base)).map(file => {
+    const rest = file.slice(base.length)
+    return rest.includes('/') ? rest.slice(0, rest.indexOf('/') + 1) : rest
+  }))
+  const matches = [...names].filter(name => name.startsWith(part)).sort()
+  const head = line.slice(0, line.length - word.length)
+  if (matches.length === 1) return { line: head + dir + matches[0] + (matches[0].endsWith('/') ? '' : ' '), choices: [] }
+  let prefix = matches[0] ?? part
+  for (const name of matches) while (!name.startsWith(prefix)) prefix = prefix.slice(0, -1)
+  if (prefix.length > part.length) return { line: head + dir + prefix, choices: [] }
+  return { line, choices: matches }
+}
+
 export interface Shell {
   id: string
   name: string
@@ -26,6 +48,7 @@ interface TerminalPaneProps {
   terminals: Terminal[]
   outputs: Record<number, string>
   active?: number
+  projectId: string
   versionId: string
   branch: string | null
   shells: Shell[]
@@ -37,8 +60,9 @@ interface TerminalPaneProps {
   onClose: (id: number) => void
 }
 
-export function TerminalPane({ terminals, outputs, active, versionId, branch, shells, ready, error, onSelect, onOpen, onInput, onClose }: TerminalPaneProps) {
+export function TerminalPane({ terminals, outputs, active, projectId, versionId, branch, shells, ready, error, onSelect, onOpen, onInput, onClose }: TerminalPaneProps) {
   const [command, setCommand] = useState('')
+  const [choices, setChoices] = useState<string[]>([])
   const [cleared, setCleared] = useState<Record<number, number>>({})
   const menuId = useId()
   const add = useRef<HTMLButtonElement>(null)
@@ -49,6 +73,7 @@ export function TerminalPane({ terminals, outputs, active, versionId, branch, sh
   const shown = sessions.find(item => item.id === active) ?? sessions.at(-1)
   const output = shown ? outputs[shown.id] : undefined
   const writable = shown?.source === 'author' && shown.state === 'running'
+  const files = useQuery({ queryKey: ['projects', projectId, 'files', versionId], queryFn: () => listFiles(projectId, versionId), enabled: writable })
 
   useEffect(() => {
     screen.current?.scrollTo({ top: screen.current.scrollHeight })
@@ -66,9 +91,20 @@ export function TerminalPane({ terminals, outputs, active, versionId, branch, sh
     return () => element.removeEventListener('toggle', toggle)
   }, [])
 
+  // Tab stays in the terminal instead of moving focus; the shell has no TTY, so the page completes paths itself.
+  function key(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key !== 'Tab') return
+    event.preventDefault()
+    if (!files.data) return
+    const next = complete(command, files.data)
+    setCommand(next.line)
+    setChoices(next.choices)
+  }
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setCommand('')
+    setChoices([])
     if (clearCommands.has(command.trim().toLowerCase())) {
       setCleared(all => ({ ...all, [shown!.id]: output?.length ?? 0 }))
       return
@@ -106,8 +142,9 @@ export function TerminalPane({ terminals, outputs, active, versionId, branch, sh
           <span className="prompt-git"><GitBranch size={11} />{branch ?? versionId.slice(0, 7)}</span>
           <span className="prompt-arrow">❯</span>
         </span>
-        <input ref={input} className="mono" value={command} aria-label="终端命令" spellCheck={false} autoComplete="off" onChange={event => setCommand(event.target.value)} />
+        <input ref={input} className="mono" value={command} aria-label="终端命令" spellCheck={false} autoComplete="off" onKeyDown={key} onChange={event => { setCommand(event.target.value); setChoices([]) }} />
       </form>}
+      {writable && choices.length > 0 && <p className="terminal-choices">{choices.join('  ')}</p>}
       {error && <p className="terminal-error">{error}</p>}
     </div>
   </div>

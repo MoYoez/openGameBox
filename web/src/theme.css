@@ -21,6 +21,8 @@
   --shape-full: 999px;
   --sans: "Ubuntu", "Noto Sans SC", sans-serif;
   --mono: "JetBrains Mono", "Cascadia Mono", Consolas, "SFMono-Regular", monospace;
+  /* Terminal faces first, then CJK monospace so Chinese stays on the character grid. */
+  --term: "Cascadia Mono", "SF Mono", Menlo, "JetBrains Mono", "DejaVu Sans Mono", Consolas, "Sarasa Term SC", "Noto Sans Mono CJK SC", monospace;
   --md-sys-color-primary: var(--accent);
   --md-sys-color-on-primary: #fff;
   --md-sys-typescale-label-large-font: var(--sans);
@@ -741,12 +743,13 @@ details[open] > summary .tree-caret { transform: rotate(90deg); }
 .terminal-tab[data-state="running"]::before { background: #22c55e; }
 .terminal-source { flex: none; font-weight: 500; }
 .terminal-kill { margin-left: auto; color: #f4f4f5; }
-.terminal-screen { flex: 1; min-height: 0; padding: 10px 14px 12px; overflow: auto; font: 12.5px/1.65 var(--mono); scrollbar-color: #3f3f46 transparent; }
+.terminal-screen { flex: 1; min-height: 0; padding: 10px 14px 12px; overflow: auto; font: 13px/1.5 var(--term); font-variant-ligatures: none; scrollbar-color: #3f3f46 transparent; }
 .terminal-screen pre { margin: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
 .terminal-hint { margin: 0 0 10px; color: #6b7280; font: 12.5px/1.6 var(--sans); }
 .terminal-exit { color: #f87171; }
 .terminal-exit[data-ok] { color: #4ade80; }
 .terminal-error { margin: 6px 0 0; color: #f87171; font-family: var(--sans); }
+.terminal-choices { margin: 2px 0 0; color: #a1a1aa; white-space: pre-wrap; }
 .prompt { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
 .prompt-dir { color: #7dd3fc; font-weight: 500; }
 .prompt-git { display: inline-flex; align-items: center; gap: 4px; color: #c4b5fd; }

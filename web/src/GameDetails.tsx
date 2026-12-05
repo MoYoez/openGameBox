@@ -1114,7 +1114,7 @@ function ProjectStudio({ game }: { game: Project }) {
       tip: `终端（${terminals.data.filter(item => item.state === 'running').length} 个运行中）`,
       dot: terminals.data.some(item => item.state === 'running'),
       body: <TerminalPane terminals={terminals.data} outputs={outputs} active={shownTerminal}
-        versionId={headId} branch={current.branch} ready={!!agent && current.playable && !runCommand.isPending}
+        projectId={id} versionId={headId} branch={current.branch} ready={!!agent && current.playable && !runCommand.isPending}
         shells={harnesses.data?.find(item => item.id === agent?.harnessId)?.agents.find(item => item.id === agent?.agentId)?.shells ?? []}
         error={(runCommand.error ?? input.error ?? kill.error)?.message}
         onSelect={setActiveTerminal} onOpen={shell => runCommand.mutate(shell)} onInput={(terminalId, line) => input.mutate({ terminalId, line })}
