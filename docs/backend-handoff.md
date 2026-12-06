@@ -105,7 +105,17 @@ type PluginData struct {
 }
 
 // internal/projects，在现有 Project 上增加
-NextDraft uint64 `json:"-" gorm:"not null;default:1"`
+NextDraft uint64       `json:"-" gorm:"not null;default:1"`
+WorkDir   string       `json:"workDir" gorm:"not null;default:''"` // 见 4.2，空串用 Harness 自己的工作目录
+Server    *wire.Remote `json:"server" gorm:"serializer:json"`      // 见 4.2，null 表示在 Harness 所在机器上运行
+
+// internal/wire，项目的服务器和 Agent 的远程配置共用；settings.RemoteConfig 是它的别名
+type Remote struct {
+	Host    string `yaml:"host" json:"host"`
+	Port    int    `yaml:"port" json:"port"`
+	User    string `yaml:"user" json:"user"`
+	WorkDir string `yaml:"workDir" json:"workDir"` // 可以 ~/ 开头
+}
 
 // internal/collab
 type Message struct {
@@ -241,7 +251,7 @@ type PermissionOption struct {
 
 `PATCH /v1/projects/{id}`：改游戏名，请求体为 `{"name":"雾岭信使"}`，去掉首尾空白后为空返回 400 `游戏名称不能为空。`，成功返回 200 和项目，并推送 `project.updated`。前端在页头点游戏名即可修改，页头的「已保存 · 时间」取项目、消息、任务、提交里最新的时间。创建项目时在同一个请求里建仓库并提交初始版本，任一步失败返回 500，已写入的数据库记录随事务回滚。
 
-项目增加 `workDir`（字符串，默认空）：Harness 所在机器上这个项目的工作目录。`PATCH /v1/projects/{id}` 的请求体可以带 `name`、`workDir` 中的任意几项，只改带上的字段；两项都没有时返回 400 `请求里没有要修改的内容。`。`workDir` 去掉首尾空白后保存，空串表示用 Harness 自己的工作目录。主核心把它放进 `task.assign` 和 `terminal.start` 的 `workDir`（空时省略）。Harness 在该目录下放这个项目的 `repos/<项目>.git`、`tasks/<任务>`、`terminals/<终端>`，目录不存在时创建；不是这台机器上的绝对路径时任务失败，错误写明原因。`sandbox: remote` 的 Agent 仍用远程配置里的 `workDir`。前端在页头的「游戏设置」里修改。
+项目增加 `workDir`（字符串，默认空）：Harness 所在机器上这个项目的工作目录。`PATCH /v1/projects/{id}` 的请求体可以带 `name`、`workDir`、`server` 中的任意几项，只改带上的字段；三项都没有时返回 400 `请求里没有要修改的内容。`。`workDir` 去掉首尾空白后保存，空串表示用 Harness 自己的工作目录。主核心把它放进 `task.assign` 和 `terminal.start` 的 `workDir`（空时省略）。Harness 在该目录下放这个项目的 `repos/<项目>.git`、`tasks/<任务>`、`terminals/<终端>`，目录不存在时创建；不是这台机器上的绝对路径时任务失败，错误写明原因。`sandbox: remote` 的 Agent 仍用远程配置里的 `workDir`。前端在页头的「游戏设置」里修改。
 
 项目增加 `server`（`{"host","port","user","workDir"}` 或 `null`）：这个游戏在哪台服务器上运行。`PATCH /v1/projects/{id}` 带 `server` 对象时保存，四项都要填、端口在 1 到 65535 之间，否则返回 400 `服务器需要填写主机、1 到 65535 的端口、用户和工作目录。`；带 `null` 时清除。主核心把它放进 `task.assign` 和 `terminal.start` 的 `server`。Harness 收到后不管 Agent 自己的 `sandbox`，按 `sandbox: remote` 用部署密钥经 SSH 在该服务器上运行 Agent 和终端，`workDir` 取 `server.workDir`；终端只能用 `bash`、`sh`。Agent 会话按运行位置区分，游戏换到服务器后，对话在服务器上新开会话，历史照常随任务带上。
 
@@ -425,7 +435,7 @@ Harness 用 `GET /harness/v1/connect?id=<harnessId>` 建立 WebSocket 连接。`
 
 | type | data | 主核心处理 |
 | --- | --- | --- |
-| `hello` | `{"agents":[{"id":"claude","name":"Claude Code","skills":[…]}]}` | 记录在线状态和 Agent 列表，然后补发该 Harness 所有 `queued` 状态的任务。 |
+| `hello` | `{"agents":[{"id":"claude","name":"Claude Code","skills":[…]}],"platform","sandboxes","shells","installed","configId"}`，后几项见 11.7、14.4 | 记录在线状态和 Agent 列表，然后补发该 Harness 所有 `queued` 状态的任务。`installed` 只在连上后的第一个 `hello` 里带，主核心保留到断开。 |
 | `task.started` | `{"taskId"}` | 任务改为 `running`，推送 `task.updated`。 |
 | `task.update` | `{"taskId","update"}`，`update` 是 ACP 的 `SessionUpdate` | 按类型处理，见下表，同时向页面推送 `task.stream`。 |
 | `permission.request` | `{"taskId","requestId","toolCall","options"}` | 写入任务的 `permission`，推送 `task.updated`。 |
@@ -459,9 +469,13 @@ Harness 断开时，它名下所有 `running` 的任务都改为 `failed`，`err
 {"type":"task.assign","data":{
   "id":24,"kind":"build","projectId":7,"agentId":"claude",
   "repo":"/git/7.git","baseVersionId":"4c5d6e7…","branch":"draft/2","expectedTip":"",
+  "workDir":"D:\\games\\fog",
+  "server":{"host":"build.example.com","port":22,"user":"deploy","workDir":"~/opengamebox"},
   "input":{…}
 }}
 ```
+
+`workDir` 和 `server` 取自项目（4.2），为空时省略。有 `server` 时 Harness 把该 Agent 当作 `sandbox: remote`、`remote` 为 `server` 来运行；否则在 `workDir`（缺省为 Harness 自己的工作目录）下准备仓库和工作树。
 
 | kind | input |
 | --- | --- |
@@ -503,10 +517,10 @@ agents:
 
 | 步骤 | 做法 |
 | --- | --- |
-| 1. 准备仓库 | 第一次遇到某个项目时，`git clone --bare` 到 `{workDir}/repos/{projectId}.git`；之后每次任务先 fetch。 |
-| 2. 工作树 | `git worktree add --detach {workDir}/tasks/{taskId} <baseVersionId>`。 |
+| 1. 准备仓库 | 第一次遇到某个项目时，`git clone --bare` 到 `{workDir}/repos/{projectId}.git`；之后每次任务先 fetch。`{workDir}` 是 `task.assign` 带的项目目录，没有时用 Harness 配置的 `workDir`。 |
+| 2. 工作树 | `git worktree add --detach {workDir}/tasks/{taskId} <baseVersionId>`，目录不存在时先创建。项目在服务器上运行时改为在 `server.workDir/{projectId}-{taskId}` 下 `git clone`，见 14.6。 |
 | 3. 拉起 Agent | `local` 时直接运行 `command`，cwd 为工作树。`isolated` 时运行 `podman run --rm -i --runtime=runsc -v <工作树>:/workspace -w /workspace <image> <command>`，cwd 为 `/workspace`。stdin/stdout 走 ACP，使用 `coder/acp-go-sdk`。 |
-| 4. 会话 | 每个项目对应一个 ACP 会话，按 projectId 记在内存里。Agent 支持 `session/load` 时恢复原会话，否则新建会话，并把 `history` 放进第一次 prompt。 |
+| 4. 会话 | 每个对话的每个 Agent 对应一个 ACP 会话，按 `<conversationId>/<agentId>` 记在内存里；项目在服务器上运行时键后再加 `@<user>@<host>:<port>`，换运行位置后新开会话。Agent 支持 `session/load` 时恢复原会话，否则新建会话，并把 `history` 放进第一次 prompt。 |
 | 5. 执行 | 见下表。 |
 | 6. 提交 | `plan` 之外的任务：`git add -A`，再 `git commit -m "<说明>" --trailer "OpenGameBox-Task: <taskId>"`。提交说明：`build` 用 `request`，`target` 用 `text`，`git` 用 git 自己生成的说明。 |
 | 7. 构建与上传 | 按工作树里的 `opengamebox.yaml` 运行 `build`，按第 5.3 节推送草稿分支，再把 `output` 目录打成 tar.gz 上传。主核心按第 7.3 节校验分支上的提交。 |
@@ -701,7 +715,7 @@ Harness 断开时，它名下 `running` 的终端都改为 `exited`，`exitCode`
   - Windows：`git var GIT_SHELL_PATH` 得到的 bash（`{"id":"bash","name":"Git Bash"}`）、`pwsh`（PowerShell 7）、`powershell`（Windows PowerShell）。
   - 其他系统：`bash`、`zsh`、`sh`、`pwsh`，按 `PATH` 里存在的列出。
   - 隔离模式：容器镜像里的 `bash` 和 `sh`。
-- **新建**：`POST /v1/projects/{id}/terminals` 请求体改为 `{"versionId","shell","harnessId","agentId","size":{"cols","rows"}}`。`shell` 必须是该 Harness 上报的 id，否则返回 400 `这台机器上没有这个 Shell。`；`size` 的行列数必须是正整数，否则返回 400 `终端窗口尺寸无效。`。Harness 为该版本准备工作树，在伪终端里启动交互式 Shell，窗口取 `size`，环境变量 `TERM=xterm-256color`，会话一直保持到被关闭。伪终端在 Linux 和 macOS 上是 pty，在 Windows 上是 ConPTY；容器里的 Shell 用 `docker run -t` 启动，远程服务器上的 Shell 经 `ssh -tt` 和 `setsid -c` 启动。`terminal.start` 增加 `size`。`Terminal` 增加 `Shell string`（JSON 为 `shell`），`command` 等于 `shell`。
+- **新建**：`POST /v1/projects/{id}/terminals` 请求体改为 `{"versionId","shell","harnessId","agentId","size":{"cols","rows"}}`。`shell` 必须是该 Harness 上报的 id，否则返回 400 `这台机器上没有这个 Shell。`；`size` 的行列数必须是正整数，否则返回 400 `终端窗口尺寸无效。`。Harness 为该版本准备工作树，在伪终端里启动交互式 Shell，窗口取 `size`，环境变量 `TERM=xterm-256color`，会话一直保持到被关闭。伪终端在 Linux 和 macOS 上是 pty，在 Windows 上是 ConPTY；容器里的 Shell 用 `docker run -t` 启动，远程服务器上的 Shell 经 `ssh -tt` 和 `setsid -c` 启动。`terminal.start` 增加 `size`，以及与 `task.assign` 相同的 `workDir`、`server`（见 7.2）：工作树放在 `{workDir}/terminals/{terminalId}`；有 `server` 时 Shell 在该服务器的 `server.workDir/{projectId}-terminal-{terminalId}` 里经 SSH 启动，只能选 `bash`、`sh`，前端此时只列这两个。`Terminal` 增加 `Shell string`（JSON 为 `shell`），`command` 等于 `shell`。
 - **输入**：走项目事件 WebSocket（`GET /v1/projects/{id}/events`），页面发 `{"type":"terminal.input","data":{"terminalId","data"}}`，`data` 是终端模拟器产生的原始按键序列，同一连接上的按键按顺序到达。主核心转给 Harness（`terminal.input {"terminalId","data"}`），Harness 原样写进伪终端；回显、提示符和补全都由 Shell 自己处理，输出里带控制序列。前端用 xterm.js 显示。终端不存在、已退出、是 Agent 终端或 Harness 离线时，主核心在同一连接上回 `terminal.rejected {"terminalId","message"}`；只读成员发来输入或发来其他类型的帧时，主核心断开连接。
 - **调整窗口**：`POST /v1/projects/{id}/terminals/{terminalId}/resize`，请求体 `{"cols","rows"}`，主核心转给 Harness（`terminal.resize {"terminalId","cols","rows"}`），Harness 调整伪终端尺寸。只接受运行中的作者终端，尺寸无效返回 400。
 - **关闭**：沿用 `POST .../kill`，前端的标签关闭按钮调用它。Shell 自己退出（例如输入 `exit`）时，照常上报 `terminal.exit`。
@@ -765,6 +779,8 @@ tunnel:
 
 - `GET /v1/tunnel` 返回 `{"publicUrl"}`；未配置时返回 404；`quick` 还没拿到地址时返回 503 `公开链接正在建立。`。
 - 前端在试玩工具栏显示「复制公开链接」，复制 `{publicUrl}/play/{projectId}/{versionId}/`。未配置时不显示。
+- 隧道随 `PUT /v1/setup` 立即切换，不用重启主核心，失败时返回 502 且设置不保存，见 14.5。
+- 分享和发布对话框里的链接（取 `shareUrl`、`publicUrl` 或当前地址）主机为 `localhost`、`127.0.0.1` 或 `[::1]` 时，对话框提示「这个链接只有这台电脑能打开」。实例管理员可以当场选「临时链接」（存 `tunnel: {provider: quick}`）、「ngrok」（存 `{provider: ngrok, token, domain}`）或「自有穿透」（SakuraFRP、frp 等，把对外地址存进 `shareUrl`），都是读出当前 `settings` 改这一项后 `PUT /v1/setup`，成功后前端重新读 `GET /v1/tunnel`；`/v1/tunnel` 出错期间前端每 2 秒重读一次。其他作者只看到请管理员开启的说明。不新增接口。
 - 隧道把整个主核心暴露出去；`/p/{令牌}/` 不需要登录，`/play` 和其余接口仍按项目成员或分享令牌判断（见 15.21）。
 
 ## 14. 启动与部署
@@ -884,6 +900,7 @@ Agent 的 `sandbox` 取值扩展为四种，向导第三步用分段选项选择
   - 部署者把公钥加到远程用户的 `~/.ssh/authorized_keys`，并在远程机器上装好 git 和 Agent 本体。
   - Harness 用 `ssh -i <私钥> -p <port> <user>@<host>` 在 `workDir/<projectId>-<taskId>` 下拉取工作树（`git clone` 主核心的 `/git/{projectId}.git`，远程机器需能访问主核心地址），再通过同一条 SSH 连接启动 Agent，ACP 的 stdin/stdout 走 SSH 通道；结束后推回并删除目录。作者终端同理在远程启动 Shell。
   - 首次连接时 Harness 记录远程主机指纹到 `workDir/known_hosts`，之后指纹变化时任务失败并写明原因。
+- **按游戏选服务器**：项目的 `server`（4.2）优先于 Agent 自己的 `sandbox`。设置后这个游戏的所有任务和作者终端都按上面的远程方式运行，用同一把部署密钥，`remote` 取项目的 `server`；Agent 的启动命令、模式和权限仍取 Agent 自己的配置，所以服务器上要装好同一个 Agent。
 
 ### 14.7 作者 UUID 与实例设置
 
@@ -911,6 +928,16 @@ Agent 的 `sandbox` 取值扩展为四种，向导第三步用分段选项选择
 - `GET /v1/projects` 的每一项带上 `updatedAt`，首页按 `updatedAt` 倒序显示。
 - **预览图**：每个模板目录带一张 `preview.png`（建议 640×400，即模板运行后的画面截图），`GET /v1/templates/{id}/preview` 返回它。首页模板卡片显示这张小图，描述放在悬停提示里。
 - **创建时带上想法和素材**：`POST /v1/projects` 增加 `attachments`，形态同 11.2（`image`、`upload`、`link`）。新增 `upload` 类型，用于图片以外的任意文件：提交 `{"kind":"upload","name","mime","data"}`，存到 `{dataDir}/attachments/project-{id}-{序号}`，保存为 `{"kind":"upload","name","url"}`，交给 Harness 时下载后作为 ACP `resource` 内容块。`Project` 增加 `Attachments []Attachment`（JSON 为 `attachments`），这些素材连同 `description` 一起作为每个对话第一轮的上下文交给 Agent。前端第一行仍作为游戏名，其余作为 `description`。
+
+### 14.9 桌面端
+
+`cmd/desktop` 是 MyGo 应用，把主核心和 Harness 放进同一进程，接口与浏览器版完全相同，前端不区分。
+
+- **启动器**：原生窗口，选择「这台电脑」或「远程服务器」。选择存在用户数据目录（Windows 为 `%AppData%\openGameBox`）的 `launcher.json`：`{"remote","port","workspace","server"}`。之后启动直接按它运行；第一次启动、本机启动失败（如端口被占用，启动器显示原因）、任务栏右键「更改运行位置」或带 `--choose` 启动时才显示启动器。
+- **这台电脑**：主核心从安装目录的 `config/desktop.yaml` 导入初始配置，`listen` 换成 `127.0.0.1:<port>`（默认 47780），`dataDir`、`pluginDir`、`projectTemplate` 换成用户数据目录和安装目录下的路径；不配置公开链接。Harness 以 `harness.RunIn(ctx, core, "desktop", workspace)` 在同一进程启动，`id` 固定为 `desktop`，工作目录取启动器里的 `workspace`（必须是绝对路径，默认 `%LocalAppData%\openGameBox\harness\desktop`），项目可以在「游戏设置」里另选（4.2）。主核心或 Harness 意外停止时弹出错误对话框后退出。
+- **远程服务器**：窗口直接打开填写的创作室地址（`http://` 或 `https://`），本进程不启动主核心和 Harness。
+- Windows 上应用启动时挂到一个没有窗口的控制台（借用以 `CREATE_NO_WINDOW` 启动的 `cmd.exe`），git、Agent、ssh、docker 等子进程共用它，不再各自弹出终端窗口。
+- 会话 Cookie 带 `Max-Age`（4.1），桌面端重启后保持登录。
 
 ## 15. 对话、活动流与上下文压缩
 
@@ -1126,6 +1153,7 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 
 | 日期 | 变更 | 涉及章节 |
 | --- | --- | --- |
+| 2026-12-07 | 文档同步：数据模型补 `Project.WorkDir`、`Server` 和 `wire.Remote`；`hello`、`task.assign` 示例、Harness 工作目录与会话键、终端的 `workDir`/`server`、公开链接提示、按游戏选服务器、新增桌面端一节；待确认补服务器拉取仓库的限制。接口不变 | 3、4.2、7、11.7、13、14.6、14.9、17 |
 | 2026-12-06 | 隧道设置保存后立即生效，启动失败返回 502；分享和发布对话框在本机地址上提示开启公开链接（临时链接、ngrok、自有穿透地址） | 14.5 |
 | 2026-12-06 | 项目增加 `workDir` 和 `server`，`PATCH /v1/projects/{id}` 可单独修改；`task.assign`、`terminal.start` 增加 `workDir`、`server`；桌面端启动器可选 Harness 工作目录 | 4.2、7.2、11.5 |
 | 2026-12-06 | `branch` 系统消息改在任务留下第一个提交时写入，只聊天的 Agent 模式回合不再记新分支；试玩区在 Agent 改动文件后才显示「制作中」 | 15 |
@@ -1192,6 +1220,7 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 3. 方案确认后制作时，分支名取的是方案文档的开头，例如 `opengamebox-feat/现状-《雾岭邮差》的地面路线有两处断桥-1`，而不是作者原话。是否改为取作者原话待定。
 4. 验收时观察到一次：刚修改 Agent 设置后发出的计划任务以 `ACP prompt stopped: cancelled` 失败，几分钟后重发就成功了。推测是撞上了 Harness 重新探测 Agent，还需要复现确认。
 5. 主核心断开时 Harness 会退出，部署时需要由 systemd 等进程管理器拉起，并为它设置 `HOME`。
+6. 远程运行（Agent 的 `sandbox: remote` 和游戏的 `server`）时，服务器用 Harness 的 `--core` 地址 `git clone` 仓库。桌面端的 `core` 是 `127.0.0.1:<port>`，服务器访问不到，所以桌面端的游戏改到服务器上运行时拉取会失败；公开链接的地址目前也不会用于拉取。要支持这种情况，可以经 SSH 反向转发主核心端口，或拉取时改用公开链接，具体方案待定。
 
 已解决：
 - 游戏模板和首个 Agent 见第 14.4、14.8 节，四个模板都用 canvas 渲染。
