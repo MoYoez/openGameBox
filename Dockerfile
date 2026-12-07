@@ -24,12 +24,12 @@ COPY config/sandbox ./config/sandbox
 COPY web/embed.go ./web/
 COPY --from=browser /src/web/dist ./web/dist
 RUN CGO_ENABLED=0 go build -o /out/opengamebox ./cmd/studio
-RUN CGO_ENABLED=0 go build -o /out/harness ./cmd/harness
+RUN CGO_ENABLED=0 go build -o /out/opengamebox-runner ./cmd/runner
 
 FROM docker.io/library/node:24-bookworm-slim AS harness
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git openssh-client && rm -rf /var/lib/apt/lists/*
-COPY --from=core /out/harness /harness
-ENTRYPOINT ["/harness"]
+COPY --from=core /out/opengamebox-runner /opengamebox-runner
+ENTRYPOINT ["/opengamebox-runner"]
 
 FROM docker.io/library/alpine:3.23 AS studio
 RUN apk add --no-cache ca-certificates git git-daemon

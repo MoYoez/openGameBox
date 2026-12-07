@@ -57,10 +57,9 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Build studio and Harness
+      - name: Build studio
         run: |
           go build -o dist/base/opengamebox.exe ./cmd/studio
-          go build -o dist/base/opengamebox-harness.exe ./cmd/harness
 
       - name: Assemble packages
         shell: pwsh
@@ -71,18 +70,14 @@ jobs:
           Copy-Item -Recurse template "$base/template"
           Copy-Item config/release.yaml "$base/config/studio.yaml"
 
-          # Each package gets launchers; the MinGit package puts its own Git first on PATH.
+          # Each package gets a launcher, the studio with its own runner; the MinGit package puts its own Git first on PATH.
           function Write-Launchers($dir, $gitPath) {
             $studio = @('@echo off', 'cd /d "%~dp0"')
-            $harness = @('@echo off', 'cd /d "%~dp0"')
             if ($gitPath) {
               $studio += "set `"PATH=%~dp0$gitPath;%PATH%`""
-              $harness += "set `"PATH=%~dp0$gitPath;%PATH%`""
             }
             $studio += 'set "OPENGAMEBOX_DATABASE_URL=file:data/opengamebox.db"', 'if not exist data mkdir data', 'opengamebox.exe'
-            $harness += 'opengamebox-harness.exe --core http://127.0.0.1:8080 --id local-dev'
             Set-Content -Encoding ascii "$dir/start-studio.cmd" $studio
-            Set-Content -Encoding ascii "$dir/start-harness.cmd" $harness
           }
 
           $version = "$env:GITHUB_REF_NAME" -replace '[^A-Za-z0-9._-]', '-'
@@ -160,4 +155,5 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes dist/*
+        # The desktop artifacts keep their per-platform folders (darwin-arm64/…); every file name carries its arch.
+        run: find dist -type f -print0 | xargs -0 gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
