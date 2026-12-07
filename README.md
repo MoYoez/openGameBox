@@ -131,6 +131,7 @@ go tool mygo build -platform windows/amd64 -skip-installer .
 - 让 Agent 自己从资源库挑素材时，它要从 runner 访问主核心地址；runner 在容器里、或游戏服务器开了「经 Harness 同步代码」时访问不到。作者指定的素材不受影响，由 runner 下载好再交给 Agent。
 - 主核心启动时公开链接起不来（例如 trycloudflare 限流）会直接退出，可以先在配置里关掉公开链接。
 - 主核心断开时 runner 会退出，部署时交给 systemd 等进程管理器拉起。
+- 桌面端已在不开公开链接、只保留 Agent 访问模型的网络下验收过；Agent 改用本机模型、完全断网的情况还没验过。
 
 ## 文档
 
