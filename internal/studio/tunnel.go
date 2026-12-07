@@ -46,6 +46,12 @@ func publicMachineRoutes(publicURL *atomic.Pointer[url.URL], identity *auth.Serv
 
 var quickURL = regexp.MustCompile(`https://[a-z0-9-]+\.trycloudflare\.com\b`)
 
+// quickRegistered is what cloudflared logs once a tunnel connection to Cloudflare is up.
+const quickRegistered = "Registered tunnel connection"
+
+// cloudflaredProtocol carries tunnels over HTTP/2 on TCP: QUIC needs outbound UDP, which many networks and proxies drop.
+const cloudflaredProtocol = "http2"
+
 const ngrokInspector = "http://127.0.0.1:4040/api/tunnels"
 const ngrokPollInterval = time.Second
 
@@ -54,9 +60,9 @@ func startTunnel(ctx context.Context, cfg *settings.TunnelConfig, port int, publ
 	if len(args) == 0 {
 		switch cfg.Provider {
 		case "quick":
-			args = []string{"cloudflared", "tunnel", "--no-autoupdate", "--url", "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(port))}
+			args = []string{"cloudflared", "tunnel", "--no-autoupdate", "--protocol", cloudflaredProtocol, "--url", "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(port))}
 		case "cloudflared":
-			args = []string{"cloudflared", "tunnel", "--no-autoupdate", "run", "--token", cfg.Token}
+			args = []string{"cloudflared", "tunnel", "--no-autoupdate", "--protocol", cloudflaredProtocol, "run", "--token", cfg.Token}
 		case "ngrok":
 			args = []string{"ngrok", "http", strconv.Itoa(port), "--authtoken", cfg.Token}
 			if cfg.Domain != "" {
@@ -84,7 +90,9 @@ func startTunnel(ctx context.Context, cfg *settings.TunnelConfig, port int, publ
 	done := make(chan error, 1)
 	go func() {
 		if stderr != nil {
+			// The address is announced before the tunnel reaches Cloudflare; it is the public link once a connection registers.
 			lines := bufio.NewScanner(io.TeeReader(stderr, os.Stderr))
+			var announced *url.URL
 			for lines.Scan() {
 				if addr := quickURL.FindString(lines.Text()); addr != "" {
 					u, err := url.Parse(addr)
@@ -92,7 +100,10 @@ func startTunnel(ctx context.Context, cfg *settings.TunnelConfig, port int, publ
 						done <- errors.Join(err, cmd.Process.Kill(), cmd.Wait())
 						return
 					}
-					publicURL.Store(u)
+					announced = u
+				}
+				if announced != nil && strings.Contains(lines.Text(), quickRegistered) {
+					publicURL.Store(announced)
 					break
 				}
 			}

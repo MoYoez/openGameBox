@@ -1352,6 +1352,7 @@ Agent 用一组 MCP 工具在创作室里做作者能做的事，读写项目，
 
 | 日期 | 变更 | 涉及章节 |
 | --- | --- | --- |
+| 2026-12-07 | cloudflared（匿名临时链接和自己的隧道）固定用 `--protocol http2`，不再依赖出站 UDP；匿名临时链接等 cloudflared 报告 `Registered tunnel connection` 后才作为公开链接，之前 `GET /v1/tunnel` 仍是 404 | 14.5 |
 | 2026-12-07 | 下载成品：`GET …/versions/{versionId}/build` | 15.24 |
 | 2026-12-07 | 导出和导入工程：`GET …/versions/{versionId}/export`、`POST /v1/projects/import` | 15.24 |
 | 2026-12-07 | 按方案制作时 Agent 的文字流进方案消息的 `parts`；方案步骤在制作期间作为 Todo 显示在输入框上方 | 15.1 |
