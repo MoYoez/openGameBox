@@ -1,20 +1,93 @@
 # openGameBox Studio
 
-可自托管的游戏创作室。作者可以向 Agent 提出游戏构想、确认制作方案、试玩某个 Git 提交，再把草稿合并到当前版本。[开发计划](PLAN.md)
+可自托管的游戏创作室：说一句想做什么，Agent 先出方案，你确认后它去改工程、构建，你在浏览器里试玩这一版，满意了再合并、发给玩家。每个版本都是一个 Git 提交，Agent 跑在你自己的机器或服务器上。
 
-## 使用容器
+![从一句构想到能玩的一版](docs/media/idea-to-play.gif)
 
-在项目根目录启动创作室，然后打开 `http://127.0.0.1:8080`。
+## 能做什么
+
+**一句话到能玩。** 从 Three.js 3D、2D 平台跳跃、WebGAL 互动叙事和空白四个模板起步，在输入框里说想法。Agent 可以先出分步方案等你确认（方案模式），也可以直接动手（Agent 模式）。制作时它边做边说，方案步骤作为 Todo 挂在输入框上方；做完的改动落在一条功能分支上，构建好就能玩。
+
+**试玩里调参和指哪改哪。** 游戏在 `opengamebox.yaml` 里声明可调数值和金手指，试玩时直接拖滑块、开金手指。「指哪改哪」在画面上框出区域或点选元素，连同截图一起交给 Agent。Agent 也能用 `inspect_game` 看到你正在玩的那一局：截图、控制台日志和游戏公开的状态。
+
+![试玩里调参和指哪改哪](docs/media/play-tuning.gif)
+
+**版本、合并和发布。** 版本列表就是 Git 图，可以对比任意两版、cherry-pick、revert、rebase。确认好的版本快进合并到 main；发布给玩家的链接绑定具体版本，之后再改也不影响已发出去的。任意一版的工程可以导出成 zip，在另一个创作室导入后接着做。
+
+![版本、合并和发布](docs/media/versions-publish.gif)
+
+**文件、终端和对话。** 文件树支持新建、上传、重命名、复制、剪切、删除和可执行权限，每次操作是一次提交；图片、音频、视频直接预览。终端在当前版本的工作目录里开 Shell，选中的输出可以带进对话。对话可以从任意一条消息分支，也能生成公开只读链接分享出去；上下文满了会自动压缩后继续。
+
+![文件、终端和对话分支](docs/media/files-terminal-branch.gif)
+
+**Agent 能操作创作室。** Harness 经 stdio MCP 给 Agent 一组创作室工具：读版本、文件、对话、素材和 Skill，改游戏名、对话标题，合并、发布、切换你正在看的版本。写操作按这一轮的权限模式决定要不要问你，合并和切换视图每次都问。
+
+**多人一起做。** 成员分只读、编辑、管理员，可以按组织共享；协作链接、只读链接和公开对话链接都能随时作废。多人同时打开时能看到彼此的光标和正在看的视图，可以跟随别人。
+
+## 快速开始
+
+三种方式任选其一，首次打开都会进入向导：创建管理员、选登录方式、登记 Agent、选公开链接。
+
+| 方式 | 适合 | 怎么用 |
+| --- | --- | --- |
+| 桌面端 | 一个人在自己电脑上做 | 在 [Release](../../releases) 下载对应平台的安装包（Windows `.exe`、macOS `.dmg`、Linux `.deb` / `.rpm` / `.tar.gz`），启动后选「这台电脑」 |
+| Windows 压缩包 | 不想装桌面端，或要在局域网里给别人用 | 解压 `opengamebox-<版本>-windows-amd64[-mingit].zip`，运行 `start-studio.cmd`，打开 `http://127.0.0.1:8080` |
+| 容器 | 部署在服务器上 | 在项目根目录 `docker compose up --build -d`，打开 `http://127.0.0.1:8080` |
+
+本机要有 Git、Node.js，以及至少一个 Agent：
+
+| Agent | 准备 |
+| --- | --- |
+| Codex | 先登录 Codex（有 `~/.codex`），ACP 适配器 `@agentclientprotocol/codex-acp` 在探测时由 `npx -y` 自动下载 |
+| Claude Code | 先登录 Claude Code（有 `~/.claude`），适配器 `@agentclientprotocol/claude-agent-acp` 同样自动下载 |
+| DeepSeek Harness | 装好 `dsh` 并登录，在向导里加一个自定义 Agent，启动命令 `dsh --profile acp`，方案格式选「JSON 步骤」 |
+
+向导「这台机器上已安装」会列出检测到的 Agent，点一下即可添加。
+
+## 角色
+
+| 角色 | 是什么 | 在哪里运行 |
+| --- | --- | --- |
+| server | 主核心 `cmd/studio`：数据库、Git 仓库、试玩产物，给 runner 派任务 | 服务器或本机 |
+| runner | `opengamebox-runner`（`cmd/runner`）：领任务，在这台机器上拉起 Agent、改代码、构建 | 任何装好 Git、Node.js 和 Agent 的机器 |
+| client | 浏览器，或桌面端 | 作者的电脑 |
+
+主核心自带一个 runner（配置里的 `localRunner`），第一次启动时自动注册。桌面端选「这台电脑」时，一个进程同时是 client、server 和 runner。
+
+要加更多 runner，在管理后台点「用命令注册 Harness」，在那台机器上运行生成的命令：
 
 ```sh
-docker compose up --build -d
+opengamebox-runner register --core https://studio.example.com --token <令牌>
+opengamebox-runner service install   # Linux 上交给 systemd 常驻；也可以直接 opengamebox-runner run
 ```
 
-容器内监听 `0.0.0.0:8080`，Compose 将端口发布到宿主机的回环地址。镜像包含 Git、初始游戏模板和三个登录插件。默认启用本地账号登录。SQLite、项目仓库、截图和试玩产物都保存在命名卷 `studio-data`，使用 PostgreSQL 时该卷仍用于工程文件。
+`register` 会预检 Git、Node.js、gVisor，检测已登录的 Codex、Claude Code 和 DeepSeek，领取长期密钥写进 `~/.config/opengamebox-runner/runner.yaml`。令牌只能用一次，也可以生成只服务某个作者、组织或项目的 runner。
 
-## 在主机上开发
+每个游戏还能指定自己的服务器：在「游戏设置」里填 SSH 主机、用户和工作目录（可以经跳板机，可以选目录），这个游戏的 Agent 和终端就由 runner 经 SSH 在那台服务器上运行，也可以在那里用 Docker 或 gVisor 隔离。
 
-在项目根目录使用 Git、Go 1.27.4、Node.js 24 和 Rust 构建。Go 会把编译后的浏览器界面嵌入程序。Windows PowerShell 下运行以下命令。
+## Agent 运行方式
+
+| `sandbox` | 说明 |
+| --- | --- |
+| `local` | 直接用 runner 所在机器上的 Git、Agent 和构建工具 |
+| `docker` / `isolated` | 仅 Linux。在 `image` 指定的镜像里运行，`isolated` 用 gVisor 的 `runsc`；镜像不存在时 runner 自己构建。只差 runsc 时管理后台可以一键安装 |
+| `remote` | 经 SSH 在指定服务器上运行 |
+
+权限模式在输入框里按每一轮选：全部允许、按规则、自动审核（另起一个审核会话判断）、每次询问。
+
+## 实例配置
+
+应用只读一个环境变量 `OPENGAMEBOX_DATABASE_URL`，SQLite 写 `file:opengamebox.db`，PostgreSQL 写 `postgres://USER:PASSWORD@HOST:5432/DATABASE`。Compose 从 `config/database.env` 读取它。
+
+其余设置由向导写进数据库（`settings` 表的 `studio` 行），之后在管理后台修改。初始值来自 `config/` 下对应的 YAML：主机开发用 `studio.yaml`，容器用 `container.yaml`，发行包用 `release.yaml`，桌面端用 `desktop.yaml`。
+
+- **登录**：本地账号默认启用；GitHub OAuth 和通用 OIDC 是 WASM 插件，在 `auth-github.config`、`auth-oidc.config` 里填 `clientId`、`clientSecret`（OIDC 另填 `issuer` 和 `allowedHosts`）。插件键名前加 `~` 表示停用。
+- **公开链接**：Cloudflare 匿名临时链接（需要 `cloudflared`）、自己的 cloudflared 或 ngrok 隧道，或者不公开、只填一个 `shareUrl`。在管理后台随时切换，保存后立即生效。
+- **Figma 导入**：在 Agent 的适配器里完成 Figma 授权，再给这个 Agent 设 `imports: [figma]`。
+
+## 从源码构建
+
+需要 Git、Go 1.27.4、Node.js 24 和 Rust。前端会嵌进 Go 程序。
 
 ```powershell
 npm --prefix web ci
@@ -30,79 +103,40 @@ $env:OPENGAMEBOX_DATABASE_URL = 'file:opengamebox.db'
 .\opengamebox.exe
 ```
 
-在 macOS 或 Linux 下，用 `go build -o opengamebox ./cmd/studio` 构建，然后运行 `OPENGAMEBOX_DATABASE_URL=file:opengamebox.db ./opengamebox`。
+macOS、Linux 上用 `go build -o opengamebox ./cmd/studio`，再 `OPENGAMEBOX_DATABASE_URL=file:opengamebox.db ./opengamebox`。
 
-## 发行包
-
-推送 `v*` 标签后，GitHub Actions 构建两个 Windows x64 压缩包和三个平台的桌面端，并发布到 Release，手动运行工作流时只上传为构建产物。桌面端的版本号取自标签。
-
-| 压缩包 | 适用 |
-| --- | --- |
-| `opengamebox-<版本>-windows-amd64-mingit.zip` | 电脑上没有 Git。包内附带 MinGit 2.56.1，启动脚本把它放在 PATH 最前面。 |
-| `opengamebox-<版本>-windows-amd64.zip` | 电脑上已安装 Git，使用系统的 Git。 |
-| `opengamebox-setup-<版本>-<架构>.exe` | 桌面端 Windows 安装包（amd64、arm64），没有代码签名，SmartScreen 会提示。 |
-| `opengamebox-<版本>-<架构>.dmg` | 桌面端 macOS 磁盘映像（arm64、amd64），只做了临时签名，其他 Mac 上 Gatekeeper 会拦截，需要在「隐私与安全性」里放行。 |
-| `opengamebox-<版本>-linux-<架构>.tar.gz`、`.deb`、`.rpm` | 桌面端 Linux 包（amd64、arm64），依赖 GTK 3、WebKitGTK 和 Git。 |
-
-解压后先运行 `start-studio.cmd`，打开 `http://127.0.0.1:8080` 完成向导，再运行 `start-harness.cmd` 连接本机 Harness。数据保存在解压目录的 `data`。发行包的初始配置来自 `config/release.yaml`，默认不开启公开链接。
-
-## 桌面端
-
-桌面端是一个 MyGo 应用（`cmd/desktop`）。第一次启动时显示启动器（MyGo 原生界面），选择创作室在哪里运行：「这台电脑」在本进程里运行主核心和 Harness，窗口打开本机回环地址上的创作室，不依赖服务器，端口可自选；「远程服务器」填写已部署的创作室地址，窗口直接打开它，Agent 由服务器那边的 Harness 运行。选择记在用户数据目录的 `launcher.json`，之后启动直接按它运行；本机启动失败时（如端口被占用）重新打开启动器并显示原因。要更改，在 Windows 任务栏图标上右键选「更改运行位置」，或带 `--choose` 参数启动。先按上一节构建网页和插件，再在 `cmd/desktop` 下构建：
+桌面端是 MyGo 应用，先构建网页和插件，再在 `cmd/desktop` 下：
 
 ```powershell
 go tool mygo build -platform windows/amd64 -skip-installer .
 ```
 
-产物在 `build/desktop/windows-amd64`，模板、插件 `.wasm` 和初始配置 `desktop.yaml` 放在可执行文件旁边。数据库和项目仓库保存在用户数据目录（Windows 为 `%AppData%\openGameBox`）。Harness 的工作目录在启动器里选，默认 `%LocalAppData%\openGameBox\harness\desktop`；每个游戏还可以在页头的「游戏设置」里另选目录，或改到服务器上运行：填好 SSH 主机、用户和工作目录后，这个游戏的 Agent 和终端由本机 Harness 经 SSH 在服务器上运行，需要先在设置里生成部署密钥并把公钥加到服务器。本机运行时创作室只监听 127.0.0.1，默认端口 47780；端口被占用时启动器显示原因，换一个端口再启动即可。首次打开按向导创建管理员、登记 Agent；Agent 只能用 `sandbox: local`。本机需要 Git、Agent 的启动命令和 Node.js。去掉 `-skip-installer` 会额外生成 NSIS 安装包。
+产物在 `build/desktop/windows-amd64`；去掉 `-skip-installer` 会额外生成 NSIS 安装包。数据保存在用户数据目录（Windows 为 `%AppData%\openGameBox`），本机运行时只监听 `127.0.0.1:47780`，端口被占用时启动器会提示。
 
-窗口隐藏系统标题栏，创作室顶栏充当标题栏，可拖动窗口，窗口按钮画在顶栏两端；页面画好后才显示窗口。再次启动会把已打开的窗口切到前台。新窗口打开的创作室页面（如试玩某一版）在应用内新窗口显示，其他链接交给默认浏览器。主核心或 Harness 意外停止时弹出错误对话框后退出；关闭主窗口即退出应用。应用图标是 `cmd/desktop/resources/icon.png`。
+推送 `v*` 标签后，GitHub Actions 构建 Windows 压缩包和三个平台的桌面端并发布到 Release。
 
-## 实例配置
+| 发行文件 | 说明 |
+| --- | --- |
+| `opengamebox-<版本>-windows-amd64-mingit.zip` | 附带 MinGit，电脑上没有 Git 时用 |
+| `opengamebox-<版本>-windows-amd64.zip` | 使用系统的 Git |
+| `opengamebox-setup-<版本>-<架构>.exe` | 桌面端 Windows 安装包，没有代码签名，SmartScreen 会提示 |
+| `opengamebox-<版本>-<架构>.dmg` | 桌面端 macOS，只做了临时签名，需要在「隐私与安全性」里放行 |
+| `opengamebox-<版本>-linux-<架构>.tar.gz` / `.deb` / `.rpm` | 桌面端 Linux，依赖 GTK 3、WebKitGTK 和 Git |
 
-Figma 导入使用 Agent 自己的官方 MCP 连接。先在适配器中完成授权，再在实例 YAML 对应的 Agent 下设置 `imports: [figma]`。
+## 已知限制
 
-应用只读取一个环境变量 `OPENGAMEBOX_DATABASE_URL`。Compose 从 `config/database.env` 提供它。保留现有 SQLite 数据时指向原数据库文件。使用已有 PostgreSQL 数据库时，在该文件中替换连接地址，再运行 `docker compose up -d`。
+- 一个人用多种方式登录时，每个外部身份算一个独立作者，还不能关联。
+- GitHub OAuth 和通用 OIDC 还没用真实的 OAuth 应用验证过。
+- 创作室工具（包括 `report_work` 提交门禁）在远程服务器上的容器里、以及 Windows、macOS 上 runner 的容器里还不能用，这两种方式下制作无法提交；本机和远程直接运行都可以。
+- 让 Agent 自己从资源库挑素材时，它要从 runner 访问主核心地址；runner 在容器里、或游戏服务器开了「经 Harness 同步代码」时访问不到。作者指定的素材不受影响，由 runner 下载好再交给 Agent。
+- 主核心启动时公开链接起不来（例如 trycloudflare 限流）会直接退出，可以先在配置里关掉公开链接。
+- 主核心断开时 runner 会退出，部署时交给 systemd 等进程管理器拉起。
 
-```dotenv
-OPENGAMEBOX_DATABASE_URL=postgres://USER:PASSWORD@HOST:5432/DATABASE
-```
+## 文档
 
-首次启动时，浏览器里的向导会创建管理员，并将登录方式、Harness、Agent 和公开链接设置写入数据库。实例 YAML 存在 `settings` 表的 `studio` 行，向导状态存在 `setup` 行。容器的初始配置来自 `config/container.yaml`，主机开发使用 `config/studio.yaml`。升级时会补齐旧库缺少的配置，有作者的旧实例由最早的作者担任管理员。
+- [后端接口说明](docs/backend-handoff.md)：数据模型、HTTP 接口、WebSocket 事件、Harness 协议和各功能的细节
+- [开发计划](PLAN.md)：技术决定、阶段和验收记录
 
-插件键名前的 `~` 表示停用。启用 GitHub OAuth 时，在 `auth-github.config` 配置 `clientId`、`clientSecret`，回调路径为 `/v1/plugins/auth-github/callback`。OIDC 插件另需 `issuer`，并在 `allowedHosts` 列出发现文档、令牌和 JWKS 端点的主机，回调路径为 `/v1/plugins/auth-oidc/callback`。反向代理使用的公开回调地址可以直接填写在插件的 `config.redirectUri`。
+## 许可
 
-新实例默认使用 Cloudflare Quick Tunnel。Studio 容器内置 `cloudflared`，主机开发时需将它加入 PATH，或在初始配置中移除 `tunnel` 以仅本地运行。向导可以关闭公开链接，也可以使用自有隧道。Cloudflare 需要 Tunnel Token 和对外域名，ngrok 需要 Authtoken，域名可留空，由主核心从本机 ngrok 管理接口读取分配的地址。选择 ngrok 时，部署环境需提供其可执行文件。高级设置支持自定义启动命令。登录插件设置在主核心重启后生效，隧道设置保存后立即生效：主核心停掉原来的隧道再启动新的，启动失败时返回原因（如这台机器没装 `cloudflared`）。创作室在本机地址上运行时，分享和发布对话框会提示换成公开链接，可选临时链接、ngrok 或自有内网穿透（如 SakuraFRP、frp）的对外地址。
-
-## 连接 DeepSeek Harness
-
-在向导的 Agent 步骤登记 Harness，然后在 Agent 所在机器运行下面的命令。将地址换成机器可访问的创作室地址。也可通过 `OPENGAMEBOX_HARNESS_CONFIG` 指向包含 `core`、`id`、`workDir` 的 YAML。
-
-```powershell
-go run ./cmd/harness --core http://127.0.0.1:8080 --id local-dev
-```
-
-在同一步添加自定义 Agent，启动命令填 `dsh --profile acp`，方案格式选「JSON 步骤」（YAML 中为 `planFormat: json`），再点「保存并探测 Agent」。Harness 会通过 ACP 建立会话并上报实际支持的模式。DeepSeek Harness 0.2.1-rc.2 的模式可留空。模型凭据由 DeepSeek Harness 管理。规划要求模型返回 `{"steps":["第一步","第二步"]}`，作者确认这些步骤后才开始制作。支持原生 ACP 方案的适配器请选择「ACP 步骤」并填写其上报的规划、执行模式。[DeepSeek ACP 协议说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/acp/README.md)
-
-`local` 使用 Harness 主机上的 Git、Agent 和项目构建工具。Linux 上的 `isolated` 使用 Docker 或 Podman 和 gVisor 的 `runsc`，在 `image` 指定的镜像中提供 ACP 命令及构建工具。规划时工作树以只读方式挂载。`runtime` 默认 `runsc`，`mounts` 用于挂载 Agent 配置，预设的凭据目录以读写方式挂载，`env` 向 Agent 传入环境变量。`network` 列出需要放行的域名，由部署者在防火墙或容器网络中配置。项目模板的构建命令使用 Node.js。
-
-## 项目 HTTP API
-
-项目接口使用 `/v1` 前缀，Go 端通过 ByteDance Sonic 读写 JSON。响应包含 `status`、`message`、`data`，出错时 `data` 为 `null`。项目和协作接口需要会话 Cookie。已有构建的 `/play/{projectId}/{versionId}/` 供项目成员试玩，发给玩家用发布链接 `/p/{token}/`。本地开发可用表单请求注册并保存 Cookie。
-
-```sh
-curl -c cookies.txt --data-urlencode 'username=alice' --data-urlencode 'password=your-password' http://127.0.0.1:8080/v1/plugins/auth-local/register
-curl -b cookies.txt http://127.0.0.1:8080/v1/auth/me
-```
-
-| 请求 | 用途 | 成功状态 |
-| --- | --- | --- |
-| `GET /v1/projects` | 读取游戏列表，空库返回空数组 | 200 |
-| `POST /v1/projects` | 创建游戏。JSON 对象中的 `name` 必填，`description` 可选 | 201 |
-| `GET /v1/projects/{id}` | 读取单个游戏详情 | 200 |
-
-查询不存在的游戏会返回 HTTP 404。消息、制作任务、权限请求、版本合并、项目 WebSocket 和 Harness 各帧的字段见[后端接口说明](docs/backend-handoff.md)。
-
-```json
-{"status":404,"message":"未找到该游戏。","data":null}
-```
+openGameBox 以 [GPL-3.0](LICENSE) 发布。互动叙事模板内置的 WebGAL 引擎是 MPL-2.0，终端使用的 Nerd Fonts 图标字体是 MIT，许可证随文件附带。
