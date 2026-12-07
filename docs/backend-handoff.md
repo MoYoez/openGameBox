@@ -50,8 +50,14 @@ type Config struct {
 }
 
 type HarnessConfig struct {
-	ID   string `yaml:"id"`
-	Name string `yaml:"name"`
+	ID    string        `yaml:"id"`
+	Name  string        `yaml:"name"`
+	Scope *HarnessScope `yaml:"scope,omitempty"` // 见 14.11，缺省时服务所有人
+}
+
+type HarnessScope struct {
+	Kind string `yaml:"kind"` // org | project | personal
+	ID   uint64 `yaml:"id"`   // 组织、项目或作者的 ID
 }
 
 type PluginConfig struct {
@@ -115,6 +121,19 @@ type Remote struct {
 	Port    int    `yaml:"port" json:"port"`
 	User    string `yaml:"user" json:"user"`
 	WorkDir string `yaml:"workDir" json:"workDir"` // 可以 ~/ 开头
+	Relay   bool   `yaml:"relay,omitempty" json:"relay,omitempty"` // 见 14.6，由 Harness 经 SSH 中转仓库
+	// 以下见 14.13
+	Password string `yaml:"password,omitempty" json:"password,omitempty"` // 用密码代替部署密钥，保存为 sealed:v1:<base64>
+	Jumps    []Hop  `yaml:"jumps,omitempty" json:"jumps,omitempty"`       // 按顺序穿透的跳板机
+	Sandbox  string `yaml:"sandbox,omitempty" json:"sandbox,omitempty"`   // 空为直接运行，docker | isolated
+	Image    string `yaml:"image,omitempty" json:"image,omitempty"`       // sandbox 非空时必填
+}
+
+type Hop struct { // 没有 Password 时用部署密钥登录
+	Host     string `yaml:"host" json:"host"`
+	Port     int    `yaml:"port" json:"port"`
+	User     string `yaml:"user" json:"user"`
+	Password string `yaml:"password,omitempty" json:"password,omitempty"`
 }
 
 // internal/collab
@@ -124,6 +143,7 @@ type Message struct {
 	Author    MessageAuthor `json:"author" gorm:"serializer:json;not null"`
 	ReplyToID *uint64     `json:"replyToId"`
 	Text        string       `json:"text" gorm:"not null"`
+	Parts       []string     `json:"parts" gorm:"serializer:json;not null;default:'[]'"` // agent 模式的 Agent 回复按工具调用分段，见 15.1；Text 是各段用空行连接的全文，其余消息为 [] 或 null
 	Mode        *string      `json:"mode"`                                   // 作者消息：agent | plan（旧数据还有 discuss、execute）；agent 模式的 Agent 回复也为 agent，其余回复为 null
 	Attachments []Attachment `json:"attachments" gorm:"serializer:json;not null"` // 见第 11.2 节，空为 []
 	Targets     []TargetNote `json:"targets" gorm:"serializer:json;not null"` // 指哪改哪的各处目标，空为 []
@@ -168,8 +188,8 @@ type TargetNote struct {
 	ScreenshotURL string `json:"screenshotUrl,omitempty"`
 }
 
-type Attachment struct { // 四种形态见第 11.2 节，按 Kind 只填对应字段
-	Kind      string `json:"kind"` // image | skill | file | link
+type Attachment struct { // 形态见第 11.2 节，按 Kind 只填对应字段
+	Kind      string `json:"kind"` // image | upload | skill | file | link | asset
 	Name      string `json:"name,omitempty"`
 	URL       string `json:"url,omitempty"`
 	ID        string `json:"id,omitempty"`
@@ -253,11 +273,11 @@ type PermissionOption struct {
 
 项目增加 `workDir`（字符串，默认空）：Harness 所在机器上这个项目的工作目录。`PATCH /v1/projects/{id}` 的请求体可以带 `name`、`workDir`、`server` 中的任意几项，只改带上的字段；三项都没有时返回 400 `请求里没有要修改的内容。`。`workDir` 去掉首尾空白后保存，空串表示用 Harness 自己的工作目录。主核心把它放进 `task.assign` 和 `terminal.start` 的 `workDir`（空时省略）。Harness 在该目录下放这个项目的 `repos/<项目>.git`、`tasks/<任务>`、`terminals/<终端>`，目录不存在时创建；不是这台机器上的绝对路径时任务失败，错误写明原因。`sandbox: remote` 的 Agent 仍用远程配置里的 `workDir`。前端在页头的「游戏设置」里修改。
 
-项目增加 `server`（`{"host","port","user","workDir"}` 或 `null`）：这个游戏在哪台服务器上运行。`PATCH /v1/projects/{id}` 带 `server` 对象时保存，四项都要填、端口在 1 到 65535 之间，否则返回 400 `服务器需要填写主机、1 到 65535 的端口、用户和工作目录。`；带 `null` 时清除。主核心把它放进 `task.assign` 和 `terminal.start` 的 `server`。Harness 收到后不管 Agent 自己的 `sandbox`，按 `sandbox: remote` 用部署密钥经 SSH 在该服务器上运行 Agent 和终端，`workDir` 取 `server.workDir`；终端只能用 `bash`、`sh`。Agent 会话按运行位置区分，游戏换到服务器后，对话在服务器上新开会话，历史照常随任务带上。
+项目增加 `server`（`{"host","port","user","workDir","relay"}` 或 `null`，`relay` 可省略，默认 `false`）：这个游戏在哪台服务器上运行。`PATCH /v1/projects/{id}` 带 `server` 对象时保存，前四项都要填、端口在 1 到 65535 之间，否则返回 400 `服务器需要填写主机、1 到 65535 的端口、用户和工作目录。`；带 `null` 时清除。主核心把它放进 `task.assign` 和 `terminal.start` 的 `server`。Harness 收到后不管 Agent 自己的 `sandbox`，按 `sandbox: remote` 用部署密钥经 SSH 在该服务器上运行 Agent 和终端，`workDir` 取 `server.workDir`；终端只能用 `bash`、`sh`。Agent 会话按运行位置区分，游戏换到服务器后，对话在服务器上新开会话，历史照常随任务带上。
 
 ### 4.3 Harness
 
-`GET /v1/harnesses` 返回 `[{"id","name","online","agents":[{"id","name","skills":[{"id","name","description"}]}]}]`，`skills` 见第 11.3 节。`agents` 来自 Harness 连接时的 `hello`，离线的 Harness 返回空数组。PLAN 中的 `/projects/{id}/harnesses` 改为这个全局接口，因为可用的 Harness 与项目无关。
+`GET /v1/harnesses` 返回 `[{"id","name","online","registered","scope","agents":[{"id","name","skills":[{"id","name","description"}]}]}]`，`skills` 见第 11.3 节，`registered` 见 14.10，`scope` 见 14.11。带 `?projectId=` 时只列出为当前作者在这个项目上工作的 runner。`agents` 来自 Harness 连接时的 `hello`，离线的 Harness 返回空数组。还带 `gvisor`（`{"checks","installable","installing","error"}`，见 14.3），离线时 `checks` 为空数组。PLAN 中的 `/projects/{id}/harnesses` 改为这个全局接口，因为可用的 Harness 与项目无关。
 
 ### 4.4 消息与方案
 
@@ -351,6 +371,9 @@ type PermissionOption struct {
 | `project.updated` | 完整项目 | 更新页头的游戏名 |
 | `terminal.created`、`terminal.updated` | 完整终端 | 更新终端面板 |
 | `terminal.output` | `{"terminalId","data"}` | 追加到对应终端的输出 |
+| `harnesses.changed` | `{}` | runner 连上、断开或 Agent 列表变化时推给所有打开的项目，前端重新读取 `GET /v1/harnesses`，不用刷新页面 |
+| `view.switch` | `{"versionId","authorId"}` | `POST /v1/projects/{id}/view {"versionId"}` 推送（Agent 的 `switch_view` 经作者同意后调用），`authorId` 是发起请求的作者，只有这位作者的页面切到这个版本 |
+| `game.inspect` | `{"requestId"}` | Agent 调用 `inspect_game` 时推送，见 15.22；试玩面板里正在跑游戏的页面回答 |
 
 每个项目在内存里维护一组订阅者，连接断开就移除。日志面板只显示连接期间收到的内容，刷新后为空。
 
@@ -386,7 +409,7 @@ type PermissionOption struct {
 | 情况 | `branch` | `expectedTip` |
 | --- | --- | --- |
 | 起点是某条功能分支（或旧的草稿分支）的最新提交 | 该分支 | 起点哈希 |
-| 起点是 main、历史提交，或分支中间的提交 | `opengamebox-feat/<需求前 20 个字>-<项目的 NextDraft>`，同时把 `NextDraft` 加一，命名规则见第 15.12 节 | 空串 |
+| 起点是 main、历史提交，或分支中间的提交 | 主核心只把 `NextDraft` 加一、预留编号（`branch` 为空，`task.assign` 带 `branchNumber`），分支名由 Agent 的结构化汇报决定，见第 15.12 节；git 操作为 `opengamebox-feat/<operation>-<提交前 7 位>-<编号>`，作者直接编辑文件为 `opengamebox-feat/file-edit-<编号>` | 空串 |
 | `rebase` | 被操作提交所在的分支 | 该分支当前的最新提交 |
 
 | 任务类型 | 起点 |
@@ -429,17 +452,18 @@ Harness 推送时使用 `git push --force-with-lease=refs/heads/<branch>:<expect
 
 ## 7. Harness 协议
 
-Harness 用 `GET /harness/v1/connect?id=<harnessId>` 建立 WebSocket 连接。`id` 不在配置里时拒绝，同一 `id` 已有连接时关闭旧连接。双方都发送 `{"type","data"}` 帧。
+Harness（runner）用 `GET /harness/v1/connect?id=<harnessId>` 建立 WebSocket 连接。`id` 不在配置里时拒绝；还没注册（14.10）时返回 401 `这个 Harness 还没有注册，请在它的机器上运行 opengamebox-runner register。`。连接建立后先认证：主核心发 `challenge {"challenge":"<32 字节随机数，base64>"}`，runner 回 `auth {"answer":"<base64>"}`，即用自己的长期密钥对挑战做 AES-256-GCM 加密（随机 12 字节 nonce 放在密文前，附加数据为 `challenge:<harnessId>`）；主核心解开后与挑战比对，不一致就断开。认证通过后才收 `hello`，同一 `id` 已有连接时关闭旧连接。双方都发送 `{"type","data"}` 帧。
 
 ### 7.1 Harness → 主核心
 
 | type | data | 主核心处理 |
 | --- | --- | --- |
-| `hello` | `{"agents":[{"id":"claude","name":"Claude Code","skills":[…]}],"platform","sandboxes","shells","installed","configId"}`，后几项见 11.7、14.4 | 记录在线状态和 Agent 列表，然后补发该 Harness 所有 `queued` 状态的任务。`installed` 只在连上后的第一个 `hello` 里带，主核心保留到断开。 |
+| `hello` | `{"agents":[{"id":"claude","name":"Claude Code","skills":[…]}],"platform","sandboxes","shells","installed","gvisor","configId"}`，后几项见 11.7、14.3、14.4 | 记录在线状态和 Agent 列表，然后补发该 Harness 所有 `queued` 状态的任务。`installed` 和 `gvisor` 只在连上后的第一个 `hello` 里带，主核心保留到断开。 |
+| `gvisor.result` | `{"sandboxes","gvisor","error"}` | 一键安装 gVisor 结束（14.3）。更新在线信息里的 `sandboxes` 和 `gvisor`；`error` 非空时记下原因，成功时重新下发 `config`，让选了 gVisor 的 Agent 重新探测。 |
 | `task.started` | `{"taskId"}` | 任务改为 `running`，推送 `task.updated`。 |
 | `task.update` | `{"taskId","update"}`，`update` 是 ACP 的 `SessionUpdate` | 按类型处理，见下表，同时向页面推送 `task.stream`。 |
 | `permission.request` | `{"taskId","requestId","toolCall","options"}` | 写入任务的 `permission`，推送 `task.updated`。 |
-| `task.finished` | `{"taskId","versionId"}` 或 `{"taskId","error"}` | 见下文。 |
+| `task.finished` | `{"taskId","versionId","branch"}` 或 `{"taskId","error"}`；`branch` 只在任务新开功能分支时带，见 15.12 | 见下文。 |
 
 `task.update` 的处理：
 
@@ -468,12 +492,15 @@ Harness 断开时，它名下所有 `running` 的任务都改为 `failed`，`err
 ```json
 {"type":"task.assign","data":{
   "id":24,"kind":"build","projectId":7,"agentId":"claude",
-  "repo":"/git/7.git","baseVersionId":"4c5d6e7…","branch":"draft/2","expectedTip":"",
+  "repo":"/git/7.git","baseVersionId":"4c5d6e7…","branch":"","branchNumber":3,"expectedTip":"",
   "workDir":"D:\\games\\fog",
   "server":{"host":"build.example.com","port":22,"user":"deploy","workDir":"~/opengamebox"},
+  "assets":[{"name":"雾岭.png","kind":"image","url":"/v1/assets/5/file"}],
   "input":{…}
 }}
 ```
+
+`branch` 为空时带 `branchNumber`，新分支名由 Agent 的结构化汇报决定（5.3、15.12）。`assets` 只在 `build` 和 `target` 任务里带，见 14.12，为空时省略。
 
 `workDir` 和 `server` 取自项目（4.2），为空时省略。有 `server` 时 Harness 把该 Agent 当作 `sandbox: remote`、`remote` 为 `server` 来运行；否则在 `workDir`（缺省为 Harness 自己的工作目录）下准备仓库和工作树。
 
@@ -497,7 +524,7 @@ Harness 断开时，它名下所有 `running` 的任务都改为 `failed`，`err
 
 ### 7.4 Harness 执行一次任务
 
-`cmd/harness` 读取环境变量 `OPENGAMEBOX_HARNESS_CONFIG` 指向的 YAML 配置：
+下面是最初的 Harness 配置格式，Agent 部分后来移到了实例设置（14.4），runner 自己的配置见 14.10：
 
 ```yaml
 core: http://127.0.0.1:8080
@@ -518,7 +545,7 @@ agents:
 | 步骤 | 做法 |
 | --- | --- |
 | 1. 准备仓库 | 第一次遇到某个项目时，`git clone --bare` 到 `{workDir}/repos/{projectId}.git`；之后每次任务先 fetch。`{workDir}` 是 `task.assign` 带的项目目录，没有时用 Harness 配置的 `workDir`。 |
-| 2. 工作树 | `git worktree add --detach {workDir}/tasks/{taskId} <baseVersionId>`，目录不存在时先创建。项目在服务器上运行时改为在 `server.workDir/{projectId}-{taskId}` 下 `git clone`，见 14.6。 |
+| 2. 工作树 | `git worktree add --detach {workDir}/tasks/{taskId} <baseVersionId>`，目录不存在时先创建。项目在服务器上运行时改为在 `server.workDir/{projectId}-{taskId}` 下 `git clone`，`relay` 为 `true` 时改由 Harness 经 SSH 推过去，见 14.6。 |
 | 3. 拉起 Agent | `local` 时直接运行 `command`，cwd 为工作树。`isolated` 时运行 `podman run --rm -i --runtime=runsc -v <工作树>:/workspace -w /workspace <image> <command>`，cwd 为 `/workspace`。stdin/stdout 走 ACP，使用 `coder/acp-go-sdk`。 |
 | 4. 会话 | 每个对话的每个 Agent 对应一个 ACP 会话，按 `<conversationId>/<agentId>` 记在内存里；项目在服务器上运行时键后再加 `@<user>@<host>:<port>`，换运行位置后新开会话。Agent 支持 `session/load` 时恢复原会话，否则新建会话，并把 `history` 放进第一次 prompt。 |
 | 5. 执行 | 见下表。 |
@@ -603,7 +630,7 @@ ACP 推送的 `session/update` 原样作为 `task.update` 转给主核心。
 
 ### 11.2 附件
 
-作者消息和 `target` 任务都可以带 `attachments`，前端提交的四种形态：
+作者消息和 `target` 任务都可以带 `attachments`，前端提交的形态：
 
 | kind | 提交 | 主核心保存为 | 交给 Harness |
 | --- | --- | --- | --- |
@@ -611,6 +638,8 @@ ACP 推送的 `session/update` 原样作为 `task.update` 转给主核心。
 | `skill` | `{"kind":"skill","id","name"}` | 原样 | 原样，Harness 在提示词开头写 `/<id>` |
 | `file` | `{"kind":"file","versionId","path"}` | 原样，`path` 必须存在于该提交 | 原样，Harness 作为 `resource_link` |
 | `link` | `{"kind":"link","source":"figma","url","title"}` | 原样 | 原样，Harness 按第 11.4 节写进提示词 |
+| `upload` | `{"kind":"upload","name","mime","data"}`，图片以外的任意文件，见 14.8 | 同 `image` | 同 `image`，Harness 下载后作为 ACP `resource` 内容块 |
+| `asset` | `{"kind":"asset","id","name"}`，见 14.12 | 核对素材在这个项目的可用范围内，保存为 `{"kind":"asset","id","name","url":"/v1/assets/{id}/file"}` | 原样，Harness 自己下载到附件目录，在提示词里写明文件位置，见 14.12 |
 
 新增接口：
 - `GET /v1/projects/{id}/attachments/{文件名}` 返回图片。
@@ -618,6 +647,9 @@ ACP 推送的 `session/update` 原样作为 `task.update` 转给主核心。
 - `GET /v1/projects/{id}/versions/{versionId}/files` 返回该提交的全部文件路径（`git ls-tree -r --name-only`），用于选择工程文件。
 - `GET /v1/projects/{id}/compare?base={versionId}&head={versionId}`：返回 `{"files":[{"path","added","removed","patch"}]}`，即 `git diff --numstat` 和 `git diff -U3 <base>...<head>` 按文件拆开的结果，`patch` 从第一个 `@@` 行开始。前端「查看改动」弹窗先展示差异，作者确认后再把文件加入对话或设为修改目标。二进制文件的 `patch` 为空串。
 - `PUT /v1/projects/{id}/versions/{versionId}/files/{path...}`：作者在文件页直接编辑并保存，请求体 `{"content","message"}`。主核心不经过 Harness，直接用 git 底层命令在 `versionId` 之上生成一次提交（`hash-object -w`、`read-tree`、`update-index --cacheinfo`、`write-tree`、`commit-tree`），提交信息为 `message`，作者为当前作者。分支按 5.3 规则：`versionId` 是某条功能分支的最新提交时提交到该分支，否则新开 `opengamebox-feat/<提交信息前 20 个字>-<n>`；用 `update-ref` 做比较并交换，失败时返回 409 `这个分支刚被更新，请刷新后再保存。`。成功后推送 `versions.changed`，并写一条 `commit` 系统消息到最近活跃的对话，返回 `{"versionId","branch"}`。
+- `POST /v1/projects/{id}/versions/{versionId}/changes`：文件树里的操作，请求体 `{"message","changes":[…]}`，全部改动生成一次提交，分支、系统消息和返回值同上一条。每项 `op` 为：`put`（`path`、`data` 为 base64，新建、上传或覆盖，`executable` 可选）、`delete`（文件，或文件夹下的全部文件）、`mode`（`executable` 为 true 或 false，改 100755 和 100644）、`move`（`to`，改名或移动文件或文件夹）、`copy`（`to`）。空文件夹存成 `<文件夹>/.gitkeep`，文件树里不显示这个文件。路径必须是仓库内的相对路径，`move` 和 `copy` 不能到自己里面，否则 400；`changes` 为空返回 400 `没有要提交的文件操作。`，要删、改的文件不存在返回 404。
+- 前端：文件树顶部有新建文件、新建文件夹、上传（可多选，二进制也行）和剪贴板里有内容时的粘贴；右键文件夹有新建、上传到这里、粘贴、重命名、复制、剪切、复制路径、删除；右键文件有重命名、复制、剪切、复制路径、设为可执行、取消可执行、删除；F2、Delete、Ctrl+C、Ctrl+X、Ctrl+V 同样可用。点文件在工作区的「文件」面板里打开（和试玩同一组标签），不再弹出对话框，打开的多个文件在面板顶部各占一个标签，双击标签改名，右键标签有重命名、复制一份、复制路径、设为或取消可执行、删除；文件树和资源库里的条目可以拖进输入框成为附件。
+- `GET /v1/projects/{id}/versions/{versionId}/raw/{path...}` 原样返回文件内容，按扩展名给 `Content-Type`，支持 Range，文件面板用它显示图片、播放音频和视频，其他不能当文本打开的文件也从这里下载。
 - `GET /v1/projects/{id}/versions/{versionId}/files/{path...}` 返回 `{"content"}`，即 `git show <versionId>:<path>` 的文本内容，供左侧文件树打开只读查看。路径不存在返回 404；二进制文件返回 415 `这个文件不是文本，无法预览。`。
 
 ### 11.3 Skill
@@ -792,11 +824,10 @@ tunnel:
 3. 主机直接运行：`npm --prefix web ci && npm --prefix web run build && go build -o opengamebox ./cmd/studio`，然后 `OPENGAMEBOX_DATABASE_URL=file:opengamebox.db ./opengamebox`。
 4. 插件：把 `.wasm` 放进 `pluginDir`，在 `plugins` 里登记后重启。
 
-### 14.2 Harness（本机运行）
+### 14.2 runner（本机运行）
 
-1. 安装 Agent 本体（如 `claude-code-acp`），完成 Agent 自己的登录和 MCP 配置。
-2. 写 Harness 配置（第 7.4 节），`sandbox: local`。
-3. `go build -o opengamebox-harness ./cmd/harness`，然后 `OPENGAMEBOX_HARNESS_CONFIG=harness.yaml ./opengamebox-harness`。Harness 主动连主核心，不需要开放端口。
+1. 安装 Agent 本体，完成 Agent 自己的登录和 MCP 配置。
+2. 主核心自带的 runner（`localRunner`，14.10）不用另外部署。其他机器 `go build -o opengamebox-runner ./cmd/runner`，按 14.10 `register` 后 `run` 或 `service install`。runner 主动连主核心，不需要开放端口。
 
 ### 14.3 Harness（gVisor 隔离运行）
 
@@ -836,17 +867,36 @@ agents:
 
 6. Harness 运行容器的完整命令：`podman run --rm -i --runtime=<runtime> -v <工作树>:/workspace -w /workspace <mounts…> <env…> <image> <command>`。`network` 是出站白名单，由部署者在宿主防火墙或容器网络上按这份清单放行，Harness 不负责实现。
 
+**环境预检与一键安装**
+
+Harness 启动时做一次 gVisor 预检，只读本机信息、执行 `podman info`/`docker info` 和查 `PATH`，不拉镜像也不跑容器。结果随第一个 `hello` 的 `gvisor` 上报（`[{"id","name","ok","detail"}]`），未通过的项同时写进 Harness 日志。`detail` 在通过时是查到的值，未通过时是修复办法。
+
+| id | 检查 | 未通过时 |
+| --- | --- | --- |
+| `linux` | 系统是 Linux | 在 WSL2 或 Linux 虚拟机里运行 Harness。非 Linux 时只有这一项。 |
+| `arch` | x86_64 或 ARM64 | 不支持 |
+| `kernel` | 内核 5.6 以上 | 不支持 |
+| `engine` | Podman 或 Docker 可用 | 先装容器引擎 |
+| `runsc` | `runsc` 在 `PATH` 中 | 可一键安装 |
+| `runtime` | 容器引擎已登记 `runsc`（即 `sandboxes` 含 `isolated`） | 可一键安装 |
+
+前四项都通过、后两项有未通过时 `installable=true`。管理员在向导和管理后台的 Harness 卡片里看到「gVisor 环境检查」，可以点「一键安装 gVisor」（`POST /v1/setup/harnesses/{harnessId}/gvisor`）。主核心发 `gvisor.install` 帧，Harness 把它和任务放在同一个队列里，按顺序执行：
+
+1. 以 root 运行时直接执行特权步骤，否则用 `sudo -n`；`sudo -n true` 失败时报错「安装 gVisor 需要 root 权限……」。
+2. 下载固定版本 `20261123.2` 的 `https://storage.googleapis.com/gvisor/releases/release/<版本>/<x86_64|aarch64>/gvisor.tar.bz2`，在 Harness 工作目录下解压，再 `cp -R` 到 `/usr/local/bin`（`runsc`、`containerd-shim-runsc-v1` 和 `gvisor-bin/`）。
+3. Docker：执行 `/usr/local/bin/runsc install` 和 `systemctl reload docker`。Podman 内置的运行时表已经包含 `/usr/local/bin/runsc`，不用登记。
+4. 重新探测运行环境，发 `gvisor.result`。安装期间 `installing=true`，失败时 `error` 是原因。
+
 ### 14.4 Agent 接入：在向导里配置，Harness 只认主核心
 
 Agent、运行环境、权限和模式都在首次启动向导（14.5）第三步配置，存到实例设置，由主核心下发给 Harness。Harness 本地只需要知道主核心地址和自己的 id，不再手写 Agent 配置。
 
-**Harness 启动**
+**runner 启动**
 
 ```sh
-opengamebox-harness --core http://127.0.0.1:8080 --id local-dev
+opengamebox-runner run   # 读 register 写的 runner.yaml，见 14.10
 ```
 
-- 也接受 `OPENGAMEBOX_HARNESS_CONFIG` 指向的 YAML，内容只有 `core`、`id`、`workDir` 三项（见 `config/harness.yaml`）。命令行参数和 YAML 二选一，都缺时报错退出。
 - Harness 连上后，主核心回 `config` 帧：`{"agents":{"codex":{"name","preset","command","sandbox","permission","modes":{"plan","execute"},"rules"}}}`，字段含义同 7.4 原来的 Agent 配置。设置变化时主核心再次推送 `config`，Harness 按新配置重建会话。
 - `hello` 增加三项探测结果，主核心经 `GET /v1/harnesses` 原样返回：
   - `platform`：如 `Windows x64`、`Linux 6.6（WSL2）`。
@@ -877,6 +927,9 @@ opengamebox-harness --core http://127.0.0.1:8080 --id local-dev
 | `POST /v1/setup/admin` | 无，仅 `hasAdmin=false` 时可用，否则 409 | 请求体 `{"name","username","password"}`。通过 `auth-local` 建本地账号，作者名用 `name`，标记为管理员，签发会话 Cookie，返回 201 和作者。 |
 | `PUT /v1/setup` | 管理员会话 | 请求体即 `settings`。写回实例设置的 YAML：`plugins` 里 `enabled=false` 的插件名加 `~` 前缀保留配置；`auth-local` 始终启用。Harness 登记立即生效（`GET /v1/harnesses` 马上反映），插件在主核心重启后生效；隧道设置有变化时立即停掉原隧道并启动新的，启动失败时设置不保存、原来的隧道继续运行，返回 502 `公开链接没能启动，设置没有保存：<原因>`，找不到程序时原因为 `这台机器上找不到 <程序>，先安装它并加入 PATH`。隧道运行中自行退出仍会让主核心退出。返回 200 和最新状态。 |
 | `POST /v1/setup/complete` | 管理员会话 | 设置 `completed=true`，返回 200 和最新状态。 |
+| `POST /v1/setup/harness-tokens` | 管理员会话 | 生成一次性注册令牌（14.10），返回 201 和 `{"token"}`。 |
+| `POST /v1/harness-registrations` | 注册令牌 | `opengamebox-runner register` 注册 runner（14.10），返回 201 和 `{"id","key"}`。 |
+| `POST /v1/setup/harnesses/{harnessId}/gvisor` | 管理员会话 | 让该 Harness 一键安装 gVisor（14.3），返回 202。Harness 不在配置里返回 404 `未找到该 Harness。`，离线返回 409 `所选的 Harness 未连接。`，正在安装返回 409 `gVisor 正在安装。`，`installable=false` 时返回 409 `这台机器不满足 gVisor 的系统要求，或者已经装好了。`。 |
 
 - `Author` 增加 `Admin bool`。第一个通过向导创建的作者是管理员，`GET /v1/auth/me` 和 `/v1/authors` 都带上 `admin` 字段。
 - `completed` 存在 `settings` 表另一行 `name=setup`（值为 `completed`）。**已有实例升级时，只要已有作者就视为已完成**，并把 id 最小的作者设为管理员，所以 8080 现有实例不会被打回向导。
@@ -900,6 +953,7 @@ Agent 的 `sandbox` 取值扩展为四种，向导第三步用分段选项选择
   - 部署者把公钥加到远程用户的 `~/.ssh/authorized_keys`，并在远程机器上装好 git 和 Agent 本体。
   - Harness 用 `ssh -i <私钥> -p <port> <user>@<host>` 在 `workDir/<projectId>-<taskId>` 下拉取工作树（`git clone` 主核心的 `/git/{projectId}.git`，远程机器需能访问主核心地址），再通过同一条 SSH 连接启动 Agent，ACP 的 stdin/stdout 走 SSH 通道；结束后推回并删除目录。作者终端同理在远程启动 Shell。
   - 首次连接时 Harness 记录远程主机指纹到 `workDir/known_hosts`，之后指纹变化时任务失败并写明原因。
+  - **经 Harness 同步代码**（`remote.relay: true`，可选）：服务器访问不到主核心时使用，例如桌面端的主核心只监听 `127.0.0.1`。服务器不再 `git clone` 主核心。Harness 先照常把主核心的仓库 fetch 到本机的 `{workDir}/repos/{projectId}.git`（`workDir` 同 4.2），在服务器上 `git init` 工作目录，再用部署密钥和同一份 `known_hosts` 执行 `git push ssh://<user>@<host>:<port><目录> +refs/heads/*:refs/remotes/origin/*`，然后在服务器上检出起点。提交之后，Harness 把服务器工作目录的 `HEAD` fetch 回本机仓库，再从本机按 5.3 的 `--force-with-lease` 推给主核心。中途超限保存进度（15.18）时也这样推。作者终端只做检出，不推回。服务器的 SSH 非登录 shell 的 `PATH` 里要有 `git`。前端在「游戏设置」的服务器下用「经 Harness 同步代码」开关控制。
 - **按游戏选服务器**：项目的 `server`（4.2）优先于 Agent 自己的 `sandbox`。设置后这个游戏的所有任务和作者终端都按上面的远程方式运行，用同一把部署密钥，`remote` 取项目的 `server`；Agent 的启动命令、模式和权限仍取 Agent 自己的配置，所以服务器上要装好同一个 Agent。
 
 ### 14.7 作者 UUID 与实例设置
@@ -934,10 +988,113 @@ Agent 的 `sandbox` 取值扩展为四种，向导第三步用分段选项选择
 `cmd/desktop` 是 MyGo 应用，把主核心和 Harness 放进同一进程，接口与浏览器版完全相同，前端不区分。
 
 - **启动器**：原生窗口，选择「这台电脑」或「远程服务器」。选择存在用户数据目录（Windows 为 `%AppData%\openGameBox`）的 `launcher.json`：`{"remote","port","workspace","server"}`。之后启动直接按它运行；第一次启动、本机启动失败（如端口被占用，启动器显示原因）、任务栏右键「更改运行位置」或带 `--choose` 启动时才显示启动器。
-- **这台电脑**：主核心从安装目录的 `config/desktop.yaml` 导入初始配置，`listen` 换成 `127.0.0.1:<port>`（默认 47780），`dataDir`、`pluginDir`、`projectTemplate` 换成用户数据目录和安装目录下的路径；不配置公开链接。Harness 以 `harness.RunIn(ctx, core, "desktop", workspace)` 在同一进程启动，`id` 固定为 `desktop`，工作目录取启动器里的 `workspace`（必须是绝对路径，默认 `%LocalAppData%\openGameBox\harness\desktop`），项目可以在「游戏设置」里另选（4.2）。主核心或 Harness 意外停止时弹出错误对话框后退出。
+- **这台电脑**：主核心从安装目录的 `config/desktop.yaml` 导入初始配置，`listen` 换成 `127.0.0.1:<port>`（默认 47780），`dataDir`、`pluginDir`、`projectTemplate` 换成用户数据目录和安装目录下的路径；不配置公开链接。主核心按 `desktop.yaml` 的 `localRunner: desktop` 在同一进程运行自带的 runner（14.10），第一次启动时自动注册，工作目录取启动器里的 `workspace`（必须是绝对路径，默认 `%LocalAppData%\openGameBox\harness\desktop`），项目可以在「游戏设置」里另选（4.2）。主核心或它自带的 runner 意外停止时弹出错误对话框后退出。
 - **远程服务器**：窗口直接打开填写的创作室地址（`http://` 或 `https://`），本进程不启动主核心和 Harness。
 - Windows 上应用启动时挂到一个没有窗口的控制台（借用以 `CREATE_NO_WINDOW` 启动的 `cmd.exe`），git、Agent、ssh、docker 等子进程共用它，不再各自弹出终端窗口。
 - 会话 Cookie 带 `Max-Age`（4.1），桌面端重启后保持登录。
+
+### 14.10 server、runner、client 与 runner 注册
+
+| 角色 | 是什么 | 运行在 |
+| --- | --- | --- |
+| server | 主核心 `cmd/studio`，存数据、派任务，不跑 Agent | 服务器 |
+| runner | `opengamebox-runner`（`cmd/runner`），即 Harness：领任务，拉起 Agent，git、构建、上传产物 | 服务器，或装好 Git、Node.js 和 Agent 的 Linux 机器 |
+| client | 浏览器，或桌面端选「远程服务器」 | 作者的电脑 |
+
+桌面端选「这台电脑」时，同一进程里是 client、server 和自带的 runner，Git、Node.js 和 Agent 由使用者自己装好。
+
+**自带的 runner**
+
+- 实例设置增加 `localRunner`（Harness ID）。`config/studio.yaml`、`container.yaml`、`release.yaml` 为 `local-dev`，`desktop.yaml` 为 `desktop`；旧库启动时按 14.5 的补齐规则从初始配置拿到它。`localRunner` 必须是已登记的 Harness，设置里删掉它返回 400 `服务器自带的 runner 不能删除。`；`GET /v1/setup` 的 `settings` 带上 `localRunner`，前端不给它显示删除按钮。
+- 主核心开始监听后，在同一进程里运行这个 runner，连 `http://127.0.0.1:<端口>`，工作目录为 `{dataDir}/runner`（桌面端取启动器的 `workspace`）。第一次启动时主核心给自己发一个注册令牌（`createdBy` 为 0），按下面的流程注册，密钥存到 `{dataDir}/keys/local_runner.key`。runner 退出时主核心随之退出。
+- 已经用独立 `opengamebox-harness --id local-dev` 部署的实例，升级后停掉那个进程，由主核心自带的 runner 接替。
+
+**注册令牌**：管理员调用 `POST /v1/setup/harness-tokens`，主核心生成 `crypto/rand.Text()` 令牌，存到 `HarnessToken {token, createdBy, scopeKind, scopeId, createdAt}` 表（范围见 14.11，全局令牌两项为空），返回 `{"token"}`。令牌只能用一次，不过期。
+
+**CLI**：
+
+```sh
+opengamebox-runner register --core <服务端对外地址> --token <令牌> [--id <id>] [--name <名称>] [--work-dir <目录>] [--config <路径>]
+opengamebox-runner run [--config <路径>]
+opengamebox-runner service install [--config <路径>]
+```
+
+- `register`：先打印环境预检（Git、Node.js 和 14.3 的 gVisor 各项），没有 Git 时退出；再用 14.4 的 `installed` 判断找出已安装的预设，发 `POST /v1/harness-registrations`（`{"token","id","name","agents":[…]}`），把 `{core,id,workDir,key}` 写进 `--config`（默认 `$XDG_CONFIG_HOME/opengamebox-runner/runner.yaml`，权限 0600，示例见 `config/runner.yaml`）。`--id` 默认取主机名转小写、非字母数字换成连字符，`--name` 默认主机名，`--work-dir` 默认 `$XDG_CACHE_HOME/opengamebox-runner`。
+- `run`：读 runner.yaml 连主核心工作，断线即退出，由 systemd 重新拉起。
+- `service install`：只支持 Linux。root 写 `/etc/systemd/system/opengamebox-runner.service`，其他用户写 `~/.config/systemd/user/` 下的用户单元，`Restart=always`，带上当时的 `HOME` 和 `PATH`（npm、nvm 装的 Agent 在里面），然后 `daemon-reload` 并 `enable --now`。用户单元要退出登录后继续运行，需要 `loginctl enable-linger`。Windows 暂不提供独立 runner。
+
+**注册**：`POST /v1/harness-registrations` 不要会话，凭令牌。
+
+- `id` 只能是 `[a-z0-9-]+`，`name` 非空；`id` 不在设置里时还要 `agents` 至少一个、不重复且都是已知预设。不满足返回 400 `Harness 需要 ID（小写字母、数字和连字符）和名称；新的 Harness 还需要至少一个不重复的 Agent 预设。`。
+- 一个事务里：删掉令牌（不存在返回 401 `注册令牌无效或已经用过。`）；这个 `id` 已有密钥返回 409 `这个 Harness ID 已经注册了 runner。`；`id` 不在设置里时连同预设 Agent 追加进实例设置；在设置里时（如精靈里原有的 Harness、旧实例的 `local-dev`）保留它的 Agent，只发密钥。出错时事务回滚，令牌仍可用。
+- 新密钥是 32 字节随机数，主核心用主密钥 `{dataDir}/keys/runner_master`（32 字节，第一次用时生成，0600）做 AES-256-GCM 加密（附加数据 `key:<harnessId>`）后存进 `runnerkey.Key {harnessId, sealed, createdAt}` 表，明文只在这次响应里返回：`{"id","key":"<base64>"}`。
+- 实例设置里删掉某个 Harness 时，一并删掉它的密钥，要回来得重新注册。
+- `GET /v1/harnesses` 每项增加 `registered`。未连接时，没注册的 Harness 卡片给出带 `--id` 的注册命令，已注册的提示在那台机器上 `opengamebox-runner run` 或 `systemctl start opengamebox-runner`。
+
+**预设 Agent**：都是 `sandbox: local`、`permission: allow`，`id` 等于预设名，模式取各适配器固定版本经 ACP 上报的规划模式和默认模式。前端新加预设 Agent 用同一组值。
+
+| preset | command | modes.plan | modes.execute |
+| --- | --- | --- | --- |
+| `codex` | `npx -y @agentclientprotocol/codex-acp@2.12.1` | `read-only` | `agent` |
+| `claude-code` | `npx -y @agentclientprotocol/claude-agent-acp@0.113.0` | `plan` | `auto` |
+| `deepseek` | `dsh --profile acp` | 空 | 空（不上报模式，方案走 JSON） |
+
+**前置配置只留必要项**：向导和管理后台的 Agent 卡片只有 Agent、名称和运行环境（自定义 Agent 另有命令、方案格式和模式）。最高权限、规划和执行模式、模型和推理强度都不再出现在前置配置里：
+
+- 模型、推理强度和快速模式在输入框的 Agent 菜单里按每一轮选；快速模式（ACP `category: speed`，值 `on`/`off`）显示为标着「可选」的开关。
+- 权限在输入框里按每一轮选，上限为 Agent 的 `permission`（预设为全部允许），没选过时用「自动审核」。
+- 运行环境点了这台机器还用不了的 Docker 或 gVisor 时，不切换，弹窗说明要补齐什么：Docker 是装 Docker 或 Podman 后重启 runner；gVisor 列出 14.3 预检里未通过的项，`installable` 时可以一键安装。Harness 卡片不再常驻「gVisor 环境检查」。
+- Harness 卡片不显示 ID，没有「添加 Harness」；新机器只能经「用命令注册 Harness」加入。
+
+**前端合并**：生成令牌时记下当时已登记的 Harness，之后每 2 秒读一次 `GET /v1/setup`，新出现的 Harness 替换或并进正在编辑的列表，保存向导或管理后台时不会把它覆盖掉。
+
+### 14.11 runner 的范围（scope）
+
+- Harness 设置增加可选的 `scope: {kind, id}`，`kind` 为 `org`、`project` 或 `personal`（作者 ID），缺省时为全局，服务所有人。
+- 发注册令牌的接口按范围分开，令牌表增加 `scopeKind`、`scopeId`，注册出的新 Harness 带上令牌的范围：
+
+| 接口 | 谁能调用 | 范围 |
+| --- | --- | --- |
+| `POST /v1/setup/harness-tokens` | 实例管理员 | 全局 |
+| `POST /v1/orgs/{orgId}/harness-tokens` | 组织管理员 | 该组织的项目 |
+| `POST /v1/projects/{projectId}/harness-tokens` | 项目管理员 | 该项目 |
+| `POST /v1/me/harness-tokens` | 任何已登录作者 | 只接该作者发起的任务 |
+
+- 已登记的 Harness 用令牌注册时，令牌范围必须与它的 `scope` 一致，否则 403 `这个 Harness 属于另一个范围，不能用这个令牌注册。`。
+- `GET /v1/harnesses?projectId=` 只列出为当前作者在这个项目上工作的 runner，输入框用它；不带 `projectId` 时列出全部（设置页用）。每项增加 `scope`。
+- 发任务、开终端时检查所选 runner 的范围，不符合返回 403 `这个 runner 不为这个项目或这位作者工作。`。
+- 前端：游戏设置（项目管理员）、个人资料、组织（组织管理员）里各有「生成注册命令」；设置页的 Harness 卡片显示「组织专用」「项目专用」「个人」。
+
+### 14.12 资源库
+
+- `Asset {id, kind, name, mime, size, scope, scopeId, createdBy}`，`kind` 由媒体类型决定，只收图片和音频，不超过 50 MB；文件存在 `{dataDir}/assets/{id}`。
+- 范围：`personal`（作者自己）、`project`、`org`（项目所属组织，项目不属于组织时 400）。项目能用的素材是项目的、组织的和当前作者自己的。
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /v1/projects/{id}/assets` | 这个项目和当前作者能用的素材 |
+| `POST /v1/projects/{id}/assets` | multipart：`file`、`scope`；需要编辑者 |
+| `POST /v1/projects/{id}/assets/from-version` | `{versionId, path, scope}`，把工程里的文件（例如 Agent 生成的图片）存进资源库；需要编辑者 |
+| `DELETE /v1/projects/{id}/assets/{assetId}` | 素材必须在这个项目和当前作者能用的范围内，否则 404 `未找到这个素材。`；上传者或项目管理员才能删 |
+| `GET /v1/assets/{assetId}/file` | 下载文件，不需要会话，Harness 和 Agent 用它 |
+
+- **Agent 自己挑**：build 和 target 任务的 `task.assign` 带 `assets: [{name, kind, url}]`（项目、组织和发起请求的作者的素材），Harness 写进提示词，Agent 需要时用 curl 下载到工程里。
+- **作者指定**：输入框「＋」里的「资源库」可以选素材、上传并选存到个人、项目或组织。选中的素材作为附件 `{kind: "asset", id, name}` 发送，主核心核对它在可用范围内。Harness 自己从主核心下载，存成附件目录里的 `asset-<id>-<name>`（本机容器里是 `/attachments/…`，服务器上是工作树旁的 `-attachments` 目录），提示词写明文件位置，让 Agent 复制到工程里使用；Agent 访问不到主核心时（本机容器里、服务器开了 `relay`）也能用。
+- **生成图片**：提示词告诉能生成图片的 Agent，可以生成素材放进工程；作者在「查看改动」里对新增的图片和音频点「保存」，选范围后经 `from-version` 存进资源库，不会自动入库。
+
+### 14.13 远程服务器的连接和运行方式
+
+- `Remote`（游戏设置的服务器，Agent 的远程服务器）增加：`password`（用密码代替部署密钥登录）、`jumps: [{host, port, user, password?}]`（按顺序穿透的跳板机，每段各自用部署密钥或密码）、`sandbox`（空为直接运行，`docker`、`isolated` 为 gVisor）和 `image`（容器镜像，由部署者在服务器上准备，里面要有 Agent 和构建工具）。
+- Harness 为每个服务器在工作目录写一份 `ssh_config-<user@host-port>`：每段一个 Host，后一段用 `ProxyJump` 接前一段，目标的别名是 `opengamebox-target`。部署密钥的段 `BatchMode yes`，密码的段只用密码登录。ssh、git over SSH（`GIT_SSH_COMMAND=ssh -F …`）和 relay 都用这份配置。
+- 密码由运行 Harness 的程序自己当 askpass：设置 `SSH_ASKPASS` 为自身、`SSH_ASKPASS_REQUIRE=force`，密码按 `user@host` 放在环境变量 `OPENGAMEBOX_SSH_PASSWORDS` 里，只传给 ssh 进程；程序以这个环境变量启动时，按提示里的 `user@host` 输出密码后退出。不需要 `sshpass`。
+- `sandbox` 为 `docker`、`isolated` 时，Agent 和终端在服务器上用 `docker run --rm -i -w <dir> -v <dir>:<dir> [-v <附件目录>:<附件目录>] [--runtime=runsc] -e … <image>` 运行，容器里看到的工作目录和附件目录与服务器上的路径相同。
+- 密码加密保存：主核心第一次用时在 `{dataDir}/keys/secret.key` 生成独立的 32 字节密钥（0600，与 runner 的密钥分开），保存实例设置和项目设置时用 AES-256-GCM（随机 nonce，附加数据 `ssh-password`）把服务器和每段跳板机的密码封成 `sealed:v1:<base64>`；库里和接口返回的都只有密文，前端原样提交时不会重复加密。只在发 `config`、`task.assign`、`terminal.start` 给 Harness 时解开。初始配置文件里直接写明文密码会在下发时报错 `SSH 密码没有加密保存，请在设置里重新填写一次。`。
+
+### 14.14 互动叙事模板（WebGAL）
+
+- `template/galgame` 改用 [WebGAL](https://github.com/OpenWebGAL/WebGAL) 4.6.7 发行包，按 MPL-2.0 授权；`game/LICENSE-WebGAL.txt` 是许可全文，`game/NOTICE.md` 写明来源和改动（删除三条 `@font-face` 和字体文件，界面用系统字体）。
+- 剧本在 `game/game/scene/*.txt`，入口 `start.txt`；构建命令 `node check.mjs` 检查剧本引用的场景、背景和立绘都存在。模板里的 `AGENTS.md` 给 Agent 说明剧本写法，`WEBGAL.md` 是按官方文档整理的剧本速查（对话、背景立绘、音频、场景分支、标签、变量和条件、常见错误），AGENTS.md 要求写剧本前先读它。
+- `opengamebox.yaml` 增加可选的 `license`，`GET /v1/templates` 每项带上它，模板卡片显示为标签（这里是「WebGAL（MPL-2.0）」）。
 
 ## 15. 对话、活动流与上下文压缩
 
@@ -962,6 +1119,10 @@ type Conversation struct {
 - `PATCH /v1/projects/{id}/conversations/{conversationId}`：改 `title`。
 - `GET /v1/projects/{id}/messages?conversation={conversationId}`：只返回该对话的消息。`POST /messages` 和 `target` 任务的请求体增加 `conversationId`。
 - 事件：`conversation.created`、`conversation.updated`，data 为完整对话。
+- **从消息分支**：`POST /v1/projects/{id}/conversations` 带 `{"branchFrom": 消息 ID}` 时，新对话复制那条消息所在对话里到它为止的全部消息（回复、摘要覆盖范围指向复制后的消息），标题为原标题加「（分支）」，返回 201 和对话。原对话不变，Agent 在新对话里按复制来的历史重建会话。消息不存在返回 404 `未找到这条消息。`。前端每条消息悬停时有「从这里分支」。
+- **分享对话**：项目内链接是 `/projects/{id}?conversation={对话 ID}`，打开即切到这段对话。公开只读链接：`GET|POST /v1/projects/{id}/conversations/{conversationId}/shares` 列出、新建（`ConversationShare {token, conversationId, createdBy, createdAt}`），`DELETE …/shares/{token}` 作废；`GET /v1/conversation-shares/{token}` 不需要会话，返回 `{"game","title","messages"}`，作废后 404。前端页面 `/c/{token}` 只读显示消息，不登录也能打开；对话标题旁的分享按钮里同时给出两种链接。
+- **完成通知**：作者第一次发消息后，页面问一次要不要用系统通知；开启后，页面在后台时 build、target、plan、discuss 任务结束会弹通知。只在前端，不新增接口。
+- **回复分段**：Agent 一轮里会先说一段、调用工具、再说一段，每段是一条独立的话。agent 模式的回复收到 `agent_message_chunk` 时追加到 `parts` 的最后一段；收到 `tool_call` 且最后一段不为空时，`parts` 追加一个空段，之后的文字进入新段。`text` 同步追加，换段时先补一个空行，供历史、摘要和字数统计使用。前端每段一个气泡，结构化汇报只从最后一段去掉；`parts` 为空时按 `text` 显示一个气泡。Agent 自行提出方案（15.14）时 `text` 换成方案正文，`parts` 清空。按确认的方案制作（build、target）时，Agent 边做边说的话同样按段写进这条方案消息的 `parts`，`text` 保持审阅时的内容；前端在方案卡片上方逐段显示，制作期间方案步骤作为 Todo 显示在输入框上方。
 
 ### 15.2 活动流
 
@@ -980,6 +1141,7 @@ type Conversation struct {
   - `merge`：合并到 main。
   - `git`：rebase / cherry-pick / revert 完成。
   - `summary`：上下文摘要，见 15.3。
+  - `continue`：超限后自动接着做的那一轮的请求，`resumes` 为超限的任务，见 15.18。
 - 写入时机：任务在新分支上留下第一个提交时先写 `branch`（只聊天、没有改动的 Agent 模式回合不写）；任务成功时写 `commit` 或 `git`；`PUT current-version` 成功时写 `merge`。都写到触发它的对话里，合并写到最近活跃的对话。
 - 浏览器本地的检出（切换 HEAD）只在前端显示，不入库。
 
@@ -990,7 +1152,7 @@ type Conversation struct {
 1. **Agent 自带的压缩**：Claude Code 等 Agent 会在自己的会话里自动压缩，Harness 不干预。
 2. **对话摘要**：openGameBox 自己维护一份结构化摘要，作为重建会话和新对话继续的依据。
    - 触发：摘要之后的消息累计超过 `compactAfter` 个字符（实例设置，代码常量 `defaultCompactAfter = 24000` 作为默认值），或作者点「压缩上下文」。
-   - 执行：主核心派发 `kind=compact` 任务，Harness 在规划模式下让 Agent 输出 JSON `{"goal","decisions":[…],"done":[…],"open":[…],"files":[…]}`，不允许改文件。
+   - 执行：主核心派发 `kind=compact` 任务，Harness 在规划模式下让 Agent 输出 JSON `{"goal","decisions":[…],"done":[…],"open":[…],"files":[…]}`，不允许改文件。Harness 依次按整段回复、最后一个 json 代码块、最后一个顶层对象解析，和 JSON 方案相同。
    - 存储：写一条 `author.kind=system`、`event.kind=summary` 的消息，`event.summary` 保存上面的 JSON，`event.coversUntil` 为被压缩的最后一条消息 id，并推送 `message.created`。
    - 前端显示为「已压缩前 N 条消息」的分隔卡片，可以展开看摘要。
    - 手动压缩：`POST /v1/projects/{id}/conversations/{conversationId}/compact`，返回 201 和任务。
@@ -1060,7 +1222,9 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 
 ### 15.12 功能分支
 
-- 从 main 开始的改动新建 opengamebox-feat/<需求前 20 个字>-<编号> 分支，需求里的空格和标点换成连字符；编号沿用项目的自增计数（next_draft），保证不重名。从功能分支的最新提交继续改时，提交接在这条分支后面（快进），不另开分支。
+- 从 main 开始的改动新建 `opengamebox-feat/<英文简称>-<编号>` 分支。编号沿用项目的自增计数（next_draft），创建任务时预留；英文简称由 Agent 在结构化汇报里给出。
+- **结构化汇报**：build 和 target 这一轮改动了工程文件时，Agent 结束前必须调用创作室工具 `report_work`（15.22），参数 `{"branch","steps":[{"content","status"}]}`，不再在回复里写 JSON。工具当场校验，不合格时把原因作为工具错误返回，Agent 改正后再调用；没有一次合格的汇报时，任务失败，改动不提交。校验内容：`branch` 为 2 到 5 个小写英文单词的连字符名、不超过 30 个字符；有确认的方案时，`steps` 与方案步骤一一对应、文字一致且全部 `completed`。通过后 Harness 用 ACP plan 把方案步骤标为完成，新分支推送到 `opengamebox-feat/<branch>-<branchNumber>`，并在 `task.finished` 里带上 `branch`；主核心核对前缀和编号后写入任务。上下文用完中途保存进度时，新分支名为 `unfinished-work`。没有改动时不要求汇报。
+- **plan 模式非必要不出方案**：规划提示词要求 Agent 结合前面的对话判断要不要出方案；只是提问、讨论或信息不够时直接用文字回答。回复里没有 JSON 对象时，Harness 不解析方案，主核心把这条回复当作普通回答（`plan` 为 `null`）。从功能分支的最新提交继续改时，提交接在这条分支后面（快进），不另开分支。
 - 以前的 draft/* 分支照常列出、照常可推送；主核心启动时为所有已有仓库重写 update 钩子，允许 opengamebox-feat/* 和 draft/*。
 - 文件目标（kind=file）在发给 Agent 的提示里明确要求只改这一个文件。
 - 版本列表的右键菜单和「加备注给 Agent」只在前端，把备注整理成文字放进输入框，不新增接口。
@@ -1107,7 +1271,9 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 
 - 开始前检查：作者发新消息时，如果这段对话最近一次上报的上下文用量（usage.used/usage.limit）达到 80%，主核心先排一个 compact 任务，再排这一轮，这一轮基于摘要进行。
 - 压缩真正生效：compact 任务成功后，Harness 丢掉这段对话的 ACP 会话，下一轮新建会话，带上主核心给的摘要和最近的消息。以前会话会被 session/load 接着用，摘要并不能让 Agent 的上下文变小。
-- 中途超限：Agent 的 session/prompt 报错，且错误里有上下文超限的字样时，Harness 丢掉会话；如果是 build 或 target，再把工作区已有的改动提交为「未完成：…」并推送到任务分支。task.finished 带 overflow:true 和 progress（保存的提交，可能为空）。主核心把任务记为 failed，errorMessage 以「上下文用完了」开头；有 progress 时写入 resultVersionId，并立即发起压缩。前端在运行卡片上给出「压缩后继续」，点击后从这条分支的最新提交发一条继续的消息。
+- 中途超限：Agent 的 session/prompt 报错且错误里有上下文超限的字样，或这一轮以 ACP stopReason `max_tokens` 结束时，Harness 丢掉会话；如果是 build 或 target，再把工作区已有的改动提交为「未完成：…」并推送到任务分支。task.finished 带 overflow:true 和 progress（保存的提交，可能为空）。主核心把任务记为 failed，errorMessage 以「上下文用完了」开头；有 progress 时写入 resultVersionId，并立即发起压缩。
+- 超限后自动继续：build 或 target 超限时，主核心在压缩任务之后接着排一轮：先写一条系统消息（`event.kind=continue`，`event.resumes` 为超限的任务，`text` 是继续的请求，`author.authorId` 沿用原请求的作者），再写 Agent 回复和一个 agent 模式的 build 任务，起点是 progress（没有时是原起点），Harness、Agent、模型选项和权限模式沿用原任务。这一轮在压缩之后运行，基于摘要和已保存的进度接着做。自动继续的这一轮如果再次超限，不再自动继续，前端在运行卡片上给出「压缩后继续」，由作者决定。
+- 前端按常见 Agent 的方式显示：自动继续了的超限任务，运行卡片和其他任务一样显示为「已处理」，不提示失败；`continue` 系统消息不显示；摘要分隔线放在它覆盖的消息和这些消息的回复之后（不按摘要消息自己的 id 排），所以自动压缩出现在这一轮中间，下面接着是继续的回复。发消息前的 80% 预检压缩同样显示在新消息之前。
 - DeepSeek 用 todo_write 工具记录步骤。Harness 把它转成 ACP plan 更新，方案进度和「完成 N/M 步」因此能更新。
 - 方案执行默认从这段对话最近一次改动所在分支的最新提交开始；没有这样的分支时，才用页面当前的版本。
 - 分支名去掉 # + = ! $ % & ; 和反引号。
@@ -1147,12 +1313,61 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 - 不带金手指的发布仍然加载桥接脚本，懂行的玩家可以在浏览器控制台里调用金手指；这里只防止误用，不防作弊。
 - 前端：试玩工具栏的链接按钮和 `/share` 命令改为打开「发布给别人玩」弹窗，列出已发布的链接。管理员可以发布当前版本并选择是否带金手指，把已有链接更新到当前版本，开关金手指，或撤回。
 
+### 15.22 创作室工具（MCP）
+
+Agent 用一组 MCP 工具在创作室里做作者能做的事，读写项目，也能看到正在试玩的游戏内部。成员与角色、分享链接、实例管理不开放。
+
+- **传输**：stdio。Harness 在 ACP `session/new` 和 `session/load` 的 `mcpServers` 里给出名为 `opengamebox` 的服务器，Agent 拉起的进程只把 stdin、stdout 接到 Harness，MCP 逻辑在 Harness 里，按行分隔的 JSON-RPC，支持 `initialize`、`ping`、`tools/list`、`tools/call`。
+  - 本机运行：命令是运行 Harness 的程序自己（主核心、桌面端或 `opengamebox-runner`），环境变量 `OPENGAMEBOX_MCP=tcp:127.0.0.1:<端口>`，程序看到这个变量就只做管道然后退出，同 SSH askpass 的做法。
+  - 本机 Docker、gVisor：只支持 Linux 上的 runner。把程序挂到容器的 `/opengamebox/runner`，把放 Unix 套接字的目录挂到 `/opengamebox/mcp`，变量为 `unix:/opengamebox/mcp/mcp.sock`。Windows、macOS 上的 runner 遇到这种情况时任务失败。
+  - 远程服务器（直接运行）：启动 Agent 的 ssh 加 `-o ExitOnForwardFailure=yes -R 127.0.0.1:<20000–59999 的随机端口>:<本机监听地址>`，命令是 `/usr/bin/env bash -c 'exec 3<>/dev/tcp/127.0.0.1/"$0" && { cat <&3 & exec cat >&3; }' <端口>`，服务器上不需要别的程序。服务器上的容器里暂不支持，任务失败。
+- **身份**：主核心派发 build、target、plan、discuss 任务时，为发起请求的作者建一个会话（`Task.ToolSession`，JSON 不返回），放进 `task.assign` 的 `session`；任务结束时删掉。工具以这个会话调用 `/v1/projects/{id}/…`，权限和作者自己在页面上一样。只读的轮次（plan、discuss）只给读工具，compact、title 不给工具。
+- **读工具**：`get_game`、`list_versions`、`list_files`、`read_file`、`compare_versions`、`get_game_config`、`list_conversations`、`read_conversation`、`list_assets`、`list_skills`、`list_publications`、`inspect_game`。
+- **写工具**：`rename_game`、`set_work_dir`、`rename_conversation`、`pin_conversation`、`delete_conversation`、`merge_to_main`、`switch_view`、`save_asset`、`delete_asset`、`save_skill`、`delete_skill`、`publish_version`、`unpublish`。每次调用先按这一轮的权限模式决定（全部允许、规则、自动审核、询问，同 15.7），`merge_to_main` 和 `switch_view` 不论模式都先问作者；被拒绝时工具返回「作者没有允许……」。Agent 自己对这些工具发的 ACP 权限请求（标题或名称里带 `opengamebox`）直接放行，避免问两次。
+- **门禁**：`report_work`，见 15.12，只在 build、target 里提供。
+- **看游戏内部**：`inspect_game` 调 `POST /v1/projects/{id}/game-inspections`（编辑者）。主核心向这个项目打开着的页面推 `game.inspect`，最多等 15 秒；没有打开的页面返回 409，没人回答返回 504。页面在试玩面板里有游戏时，向 iframe 发 `inspect`，bridge 回答 `{title,size,canvas,properties,cheats,state,logs,screenshot}`，页面加上 `versionId` 经 `POST /v1/projects/{id}/game-inspections/{requestId}` 交回，先到的为准。bridge 记最近 200 条控制台输出和报错，`screenshot` 是第一个 canvas 的 PNG（base64），`state` 是游戏用 `openGameBox.inspect(() => ({…}))` 公开的状态。工具把截图作为 MCP `image` 内容返回，其余作为文本。
+- 提示词告诉 Agent 有这些工具，工程文件仍直接在工作目录里改，并让它用 `openGameBox.inspect` 公开关键运行状态。
+
+### 15.23 选择工作目录
+
+游戏设置里的「工作目录」和服务器的「工作目录」旁有「选择」，浏览 Harness 那台机器或游戏服务器上的目录。
+
+- `POST /v1/projects/{id}/directories`，项目编辑者，请求体 `{"harnessId","path","server"?}`。`path` 为空时从 Harness 用户的主目录开始；本机只接受绝对路径。`server` 是正在编辑的服务器（密码可以是刚填的明文，也可以是已保存的密文），不填 `workDir` 也行；主机、端口、用户不全时 400。Harness 要在这个作者对这个项目能用的范围里（14.11），未连接时 409，20 秒没回答 504。
+- 主核心发 `dirs.list {requestId,path,server?}`（服务器密码已解开），Harness 回 `dirs.result {requestId,path,dirs,error?}`；接口返回 `{"path","dirs","error"?}`，`path` 是解析后的绝对路径。
+- Harness 用自己运行的用户去读，不提权，只返回子目录名字，不读文件。本机：没有权限返回「没有权限读取这个目录。」，不存在返回「没有这个目录。」。服务器：经 SSH 以登录用户执行 `cd` 和列目录，不跟随符号链接；进不去或读不了时返回原因，SSH 连不上时返回 ssh 的报错。前端把这些原因直接显示在选择框里。
+
+### 15.24 导出和导入工程（第二种分享方式）
+
+把某个版本的工程交给别人，在另一个创作室里接着做。
+
+- `GET /v1/projects/{id}/versions/{versionId}/export`，项目成员（含只读），返回这一版全部文件的 zip（`git archive --format=zip`），文件名为「游戏名-短提交号.zip」。前端在版本列表的提交菜单里「导出这一版的工程」。
+- `POST /v1/projects/import`，登录作者，multipart：`file` 为 zip，`name` 可选。zip 的根目录或唯一的顶层文件夹里要有 `opengamebox.yaml`，不能带 `.git`，路径必须在工程内，否则 400。新游戏的首个提交「导入的工程」即 zip 里的文件，`output` 目录直接作为这一版的试玩产物（同模板，见 14.4）；游戏名依次取表单的 `name`、zip 文件名（去掉导出时加的「-短提交号」）、`opengamebox.yaml` 的 `name`，构想取 `description`。导入者成为管理员，返回 201 和 `Detail`。前端在首页模板下方「导入工程」。
+- 对话、方案、素材库和成员不随工程导出，只有版本里的文件。
+
 ## 16. 变更记录
 
 前端已按以下变更实现，后端需要配合：
 
 | 日期 | 变更 | 涉及章节 |
 | --- | --- | --- |
+| 2026-12-07 | 导出和导入工程：`GET …/versions/{versionId}/export`、`POST /v1/projects/import` | 15.24 |
+| 2026-12-07 | 按方案制作时 Agent 的文字流进方案消息的 `parts`；方案步骤在制作期间作为 Todo 显示在输入框上方 | 15.1 |
+| 2026-12-07 | Agent 工具 `switch_view`（每次问作者）和 `POST /v1/projects/{id}/view`、`view.switch` 事件；停在 main 上的页面在 main 前进时跟过去 | 4.8、15.22 |
+| 2026-12-07 | 选择工作目录：`POST /v1/projects/{id}/directories`（编辑者），主核心经 `dirs.list` / `dirs.result` 帧让 Harness 列出本机或游戏服务器上的子目录 | 14.13、15.23 |
+| 2026-12-07 | 对话分支（`branchFrom`）、对话分享（项目内链接、`/conversations/{id}/shares`、公开的 `/v1/conversation-shares/{token}` 和 `/c/{token}` 页面）；`GET /v1/deploy-key` 让编辑游戏服务器的作者看到并复制部署公钥；Agent 完成时的系统通知 | 15.1、14.13 |
+| 2026-12-07 | 创作室工具：Harness 经 stdio 提供 `opengamebox` MCP 服务器（读写工具、`inspect_game`、`report_work`），`task.assign` 增加 `session`，`Task` 增加 `ToolSession`；结构化汇报改为调用 `report_work`；新增 `POST /v1/projects/{id}/game-inspections`、`…/game-inspections/{requestId}` 和 `game.inspect` 事件，bridge 增加 `openGameBox.inspect`、控制台记录和截图 | 3、4.8、7.2、15.12、15.22 |
+| 2026-12-07 | 文件树操作：`POST /v1/projects/{id}/versions/{versionId}/changes`（put、delete、mode、move、copy）；`GET …/versions/{versionId}/raw/{path...}` 原样返回文件；文件在工作区「文件」面板里以多个标签打开，图片直接显示，音频和视频可以播放；文件树和资源库可拖进输入框 | 11.2 |
+| 2026-12-07 | `harnesses.changed` 事件；管理后台可改公开链接；注册 runner 的命令用公开地址，地址只在本机时提示先开公开链接；起标题的提示把作者原话当材料，避免 Agent 照做 | 4.8、14.5、14.10 |
+| 2026-12-07 | 中途超限改为压缩后自动继续：`SystemEvent` 增加 `continue` 和 `resumes`；ACP stopReason `max_tokens` 也按超限处理；对话摘要和方案一样，可以包在 json 代码块里 | 15.2、15.3、15.18 |
+| 2026-12-07 | `Message` 增加 `parts`：agent 模式的回复按工具调用分段，前端每段一个气泡 | 3、15.1 |
+| 2026-12-07 | 作者指定的 `asset` 附件改由 Harness 下载进附件目录，不再让 Agent 去 curl；服务器上的 Docker、gVisor 同时挂载附件目录；`DELETE /v1/projects/{id}/assets/{assetId}` 先核对素材在这个项目的可用范围内，否则 404 | 11.2、14.12、14.13、17 |
+| 2026-12-07 | `assets/from-version` 改为读取原始文件，图片和音频不再返回 415；文档同步：数据模型补 `HarnessScope`、`Remote` 的 14.13 字段和 `Hop`，附件补 `upload`、`asset`，`GET /v1/harnesses` 补 `registered`、`scope`、`?projectId=`，`task.assign` 补 `branchNumber`、`assets`，`task.finished` 补 `branch`，`HarnessToken` 补范围字段 | 1、3、4.3、7.1、7.2、11.2、14.10、14.12、17 |
+| 2026-12-07 | runner 范围（全局、组织、项目、个人）和三个新的注册令牌接口；资源库（`/v1/projects/{id}/assets`、`/v1/assets/{id}/file`、`asset` 附件、`task.assign.assets`）；远程服务器支持密码登录、多段跳板机和服务器上的 Docker、gVisor；互动叙事模板改用 WebGAL（MPL-2.0），模板增加 `license`；对话里不再显示结构化汇报 JSON | 14.11、14.12、14.13、14.14 |
+| 2026-12-07 | 功能分支改为英文简称，由 Agent 的结构化汇报给出（`branchNumber`、`task.finished.branch`）；build/target 有改动时必须输出结构化汇报，Harness 验证不通过则任务失败；plan 模式非必要不出方案 | 5.3、7、15.12 |
+| 2026-12-07 | server、runner、client 三个角色：`cmd/register` 和 `cmd/harness` 合并为 `cmd/runner`（register、run、service install）；runner 注册后拿长期密钥，连接时做 AES-256-GCM 挑战应答，主核心用主密钥加密保存；主核心按 `localRunner` 自带一个 runner；`GET /v1/harnesses` 增加 `registered`，`settings` 增加 `localRunner`；前置配置去掉权限、模式和模型选项，运行环境缺东西时弹窗说明 | 7、14.2、14.4、14.5、14.9、14.10 |
+| 2026-12-07 | 一键注册 Harness：新增 `cmd/register` CLI、一次性注册令牌 `POST /v1/setup/harness-tokens`、`POST /v1/harness-registrations` 和 `HarnessToken` 表；Harness 列表下方增加「用命令注册 Harness」 | 14.5、14.10 |
+| 2026-12-07 | gVisor 环境预检：`hello` 和 `GET /v1/harnesses` 增加 `gvisor`；管理员可一键安装（`POST /v1/setup/harnesses/{harnessId}/gvisor`、`gvisor.install` 和 `gvisor.result` 帧），Harness 卡片增加「gVisor 环境检查」 | 4.3、7.1、14.3、14.5 |
+| 2026-12-07 | 游戏的 `server` 增加可选 `relay`，打开后由 Harness 经 SSH 中转仓库，服务器不需要访问主核心；「游戏设置」增加「经 Harness 同步代码」开关 | 3、4.2、7.4、14.6、17 |
 | 2026-12-07 | 文档同步：数据模型补 `Project.WorkDir`、`Server` 和 `wire.Remote`；`hello`、`task.assign` 示例、Harness 工作目录与会话键、终端的 `workDir`/`server`、公开链接提示、按游戏选服务器、新增桌面端一节；待确认补服务器拉取仓库的限制。接口不变 | 3、4.2、7、11.7、13、14.6、14.9、17 |
 | 2026-12-06 | 隧道设置保存后立即生效，启动失败返回 502；分享和发布对话框在本机地址上提示开启公开链接（临时链接、ngrok、自有穿透地址） | 14.5 |
 | 2026-12-06 | 项目增加 `workDir` 和 `server`，`PATCH /v1/projects/{id}` 可单独修改；`task.assign`、`terminal.start` 增加 `workDir`、`server`；桌面端启动器可选 Harness 工作目录 | 4.2、7.2、11.5 |
@@ -1217,12 +1432,15 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 
 1. 账号关联。目前每个外部身份对应一个独立作者。
 2. GitHub OAuth 和通用 OIDC 的真实登录还没验，需要部署者自己的 OAuth 应用。
-3. 方案确认后制作时，分支名取的是方案文档的开头，例如 `opengamebox-feat/现状-《雾岭邮差》的地面路线有两处断桥-1`，而不是作者原话。是否改为取作者原话待定。
-4. 验收时观察到一次：刚修改 Agent 设置后发出的计划任务以 `ACP prompt stopped: cancelled` 失败，几分钟后重发就成功了。推测是撞上了 Harness 重新探测 Agent，还需要复现确认。
-5. 主核心断开时 Harness 会退出，部署时需要由 systemd 等进程管理器拉起，并为它设置 `HOME`。
-6. 远程运行（Agent 的 `sandbox: remote` 和游戏的 `server`）时，服务器用 Harness 的 `--core` 地址 `git clone` 仓库。桌面端的 `core` 是 `127.0.0.1:<port>`，服务器访问不到，所以桌面端的游戏改到服务器上运行时拉取会失败；公开链接的地址目前也不会用于拉取。要支持这种情况，可以经 SSH 反向转发主核心端口，或拉取时改用公开链接，具体方案待定。
+3. 验收时观察到一次：刚修改 Agent 设置后发出的计划任务以 `ACP prompt stopped: cancelled` 失败，几分钟后重发就成功了。推测是撞上了 Harness 重新探测 Agent，还需要复现确认。
+4. 主核心断开时 Harness 会退出，部署时需要由 systemd 等进程管理器拉起，并为它设置 `HOME`。
+5. 注册 runner（14.10）目前要先在那台机器上放好 `opengamebox-runner`。等有了固定的下载地址，再给「用命令注册 Harness」配一条 curl 命令，下载后直接带上 `--core` 和 `--token` 运行。
+6. 「Agent 自己挑」的资源库素材（14.12）仍由 Agent 用 curl 从 runner 的 `core` 地址下载。自带 runner 的 `core` 是 `127.0.0.1:<端口>`，Agent 在本机 Docker、gVisor 容器里时访问不到；游戏的服务器打开 `relay` 时，服务器也访问不到主核心。作者指定的素材已改由 Harness 下载，这一类怎么处理待定。
+7. 创作室工具在远程服务器上的容器里、以及 Windows、macOS 上 runner 的容器里还不能用（15.22），这两种运行方式下 build 和 target 因此无法提交。要支持，需要把对应平台的 runner 程序放进容器或服务器。
+8. 主核心启动时公开链接起不来（例如 trycloudflare 返回 429 限流）会直接退出。本地验收时遇到过一次。
 
 已解决：
+- 服务器访问不到主核心时（如桌面端只监听 `127.0.0.1`），在游戏的服务器设置里打开 `relay`，由 Harness 经 SSH 中转仓库，见 14.6。默认仍由服务器直接连主核心拉取和推送。
 - 游戏模板和首个 Agent 见第 14.4、14.8 节，四个模板都用 canvas 渲染。
 - Extism Go SDK v1.7.1 在 Go 1.27.4 下可以编译和运行。
 - 第 9 节第 2、4 步已在 Debian 13（Docker 26 + runsc）上用 Codex 验收，过程中把隔离运行的凭据目录改为读写挂载。
