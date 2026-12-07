@@ -9,11 +9,14 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/MoYoez/openGameBox/internal/api"
 	"github.com/MoYoez/openGameBox/internal/wire"
 	"github.com/goccy/go-yaml"
 )
 
 const defaultCompactAfter = 24000
+
+var localRunnerMissing = api.Problem{Status: 400, Message: "服务器自带的 runner 不能删除。"}
 
 type Config struct {
 	CompactAfter    int                     `yaml:"compactAfter"`
@@ -27,6 +30,8 @@ type Config struct {
 	ThinkingWords   []string                `yaml:"thinkingWords,omitempty"`
 	// ShareURL is the address others use to reach this instance, the base of shared play links.
 	ShareURL string `yaml:"shareUrl,omitempty"`
+	// LocalRunner is the Harness the studio runs in its own process, registered on its first start.
+	LocalRunner string `yaml:"localRunner,omitempty"`
 }
 
 type TunnelConfig struct {
@@ -41,7 +46,23 @@ type HarnessConfig struct {
 	ID     string        `yaml:"id" json:"id"`
 	Name   string        `yaml:"name" json:"name"`
 	Agents []AgentConfig `yaml:"agents,omitempty" json:"agents"`
+	// Scope limits the runner to the work of one org, project or author; without it the runner serves everyone.
+	Scope *HarnessScope `yaml:"scope,omitempty" json:"scope,omitempty"`
 }
+
+// HarnessScope is an org, a project or an author (personal), by ID.
+type HarnessScope struct {
+	Kind string `yaml:"kind" json:"kind"`
+	ID   uint64 `yaml:"id" json:"id"`
+}
+
+// Harness scope kinds.
+const (
+	ScopeOrg      = "org"
+	ScopePersonal = "personal"
+	ScopeProject  = "project"
+)
+
 type AgentModes struct {
 	Plan    string `yaml:"plan" json:"plan"`
 	Execute string `yaml:"execute" json:"execute"`
@@ -130,6 +151,9 @@ func decode(document []byte) (Config, error) {
 			return cfg, fmt.Errorf("invalid or duplicate Harness %q", h.ID)
 		}
 		ids[h.ID] = true
+		if s := h.Scope; s != nil && (s.ID == 0 || (s.Kind != ScopeOrg && s.Kind != ScopeProject && s.Kind != ScopePersonal)) {
+			return cfg, fmt.Errorf("invalid scope of Harness %q", h.ID)
+		}
 		agents := map[string]bool{}
 		for _, a := range h.Agents {
 			if a.ID == "" || a.Name == "" || agents[a.ID] || len(a.Command) == 0 || a.Command[0] == "" {
@@ -170,6 +194,9 @@ func decode(document []byte) (Config, error) {
 				return cfg, fmt.Errorf("unknown plan format %q for agent %q", a.PlanFormat, a.ID)
 			}
 		}
+	}
+	if cfg.LocalRunner != "" && !ids[cfg.LocalRunner] {
+		return cfg, localRunnerMissing
 	}
 	for key, p := range cfg.Plugins {
 		name := strings.TrimPrefix(key, "~")

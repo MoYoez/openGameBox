@@ -15,10 +15,10 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/MoYoez/openGameBox/internal/harness"
 	"github.com/MoYoez/openGameBox/internal/studio"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/gin-gonic/gin"
 )
 
 // harnessID is the Harness that config/desktop.yaml registers.
@@ -46,6 +46,8 @@ type desktop struct {
 
 func main() {
 	mygo.App.SetName("openGameBox")
+	// The desktop app has no console to read route listings in.
+	gin.SetMode(gin.ReleaseMode)
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
@@ -128,12 +130,12 @@ func main() {
 	d.services.Wait()
 }
 
-// local runs the studio on the choice's port and its Harness, working in the choice's workspace, in this process. A studio that fails to start, as
-// on a port another program holds, returns the user to the launcher; once the studio's window is
-// open, either of them ending before the app quits is a failure that ends the app.
+// local runs the studio on the choice's port in this process, its own runner working in the choice's
+// workspace. A studio that fails to start, as on a port another program holds, returns the user to the
+// launcher; once the studio's window is open, the studio or its runner ending before the app quits is
+// a failure that ends the app.
 func (d *desktop) local(ch choice) {
 	studioEnded := make(chan error, 1)
-	harnessEnded := make(chan error, 1)
 	listening := make(chan string, 1)
 	d.services.Go(func() {
 		studioEnded <- studio.Run(d.ctx, studio.Options{
@@ -143,28 +145,20 @@ func (d *desktop) local(ch choice) {
 				Listen: "127.0.0.1:" + strconv.Itoa(ch.Port), Data: filepath.Join(d.data, "data"),
 				Plugins: d.res, Templates: filepath.Join(d.res, "template"),
 			},
-			Listening: func(addr string) { listening <- addr },
+			Listening:     func(addr string) { listening <- addr },
+			RunnerWorkDir: ch.Workspace,
 		})
 	})
-	var addr string
 	select {
 	case err := <-studioEnded:
 		mygo.RunOnMain(func() { d.openLauncher(fmt.Sprintf("创作室没能启动：%v", err)) })
 		return
-	case addr = <-listening:
+	case addr := <-listening:
+		d.show("http://" + addr)
 	}
-	core := "http://" + addr
-	d.services.Go(func() { harnessEnded <- harness.RunIn(d.ctx, core, harnessID, ch.Workspace) })
-	d.show(core)
-	var stopped string
-	select {
-	case err := <-studioEnded:
-		stopped = fmt.Sprintf("创作室停止了：%v", err)
-	case err := <-harnessEnded:
-		stopped = fmt.Sprintf("本机 Harness 停止了：%v", err)
-	}
+	err := <-studioEnded
 	if d.ctx.Err() == nil {
-		mygo.Dialog.Error("openGameBox 无法继续运行", stopped)
+		mygo.Dialog.Error("openGameBox 无法继续运行", fmt.Sprintf("创作室停止了：%v", err))
 		os.Exit(1)
 	}
 }

@@ -248,7 +248,7 @@ func (t *tunnel) fail(err error) {
 }
 
 // The HTTP listener and the tunnel have the same lifetime.
-func serve(ctx context.Context, cfg settings.Config, handler http.Handler, t *tunnel, listening func(addr string)) error {
+func serve(ctx context.Context, cfg settings.Config, handler http.Handler, t *tunnel, listening func(addr string), runner <-chan error) error {
 	listener, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		return err
@@ -268,6 +268,7 @@ func serve(ctx context.Context, cfg settings.Config, handler http.Handler, t *tu
 	case <-ctx.Done():
 	case err = <-t.failed:
 	case err = <-httpDone:
+	case err = <-runner:
 	}
 	cancel()
 	closeErr := server.Close()

@@ -43,8 +43,8 @@ type orgView struct {
 	Members int64  `json:"members"`
 }
 
-// orgRole is what the current author may do in an org; instance admins administer every org.
-func orgRole(c *gin.Context, db *gorm.DB, org uint64) (string, error) {
+// OrgRole is what the current author may do in an org; instance admins administer every org.
+func OrgRole(c *gin.Context, db *gorm.DB, org uint64) (string, error) {
 	author := auth.Current(c)
 	if author.Admin {
 		return RoleAdmin, nil
@@ -125,7 +125,7 @@ func (h handler) loadOrg(c *gin.Context) {
 		api.Abort(c, err)
 		return
 	}
-	role, err := orgRole(c, db, id)
+	role, err := OrgRole(c, db, id)
 	if err != nil {
 		api.Abort(c, err)
 		return
@@ -294,7 +294,7 @@ func (h handler) setProjectOrg(c *gin.Context) {
 			api.Abort(c, err)
 			return
 		}
-		role, err := orgRole(c, db, org.ID)
+		role, err := OrgRole(c, db, org.ID)
 		if err != nil {
 			api.Abort(c, err)
 			return

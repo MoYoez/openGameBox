@@ -1,0 +1,5 @@
+# opengamebox-runner register 写出的配置，示例。key 是注册时主核心发的长期密钥（base64），只能由 runner 的用户读取。
+core: https://studio.example.com
+id: build-box
+workDir: /home/runner/.cache/opengamebox-runner
+key: "<注册时生成>"

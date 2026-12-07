@@ -113,8 +113,60 @@ func (s *Service) verifyRebuild(ctx context.Context, t *Task, sha string) error 
 	return nil
 }
 
-// overflowMessage starts the error of a turn that ran out of context; the page offers to go on after compaction.
+// overflowMessage starts the error of a turn that ran out of context; the turn goes on by itself after compaction.
 const overflowMessage = "上下文用完了"
+
+// continuePrompt is the request of the turn that goes on after an overflow, on the summary and the saved progress.
+const continuePrompt = "上一轮做到一半时上下文用完了，已做的改动已经保存在当前版本里。先看看现在的工程状态，再接着把还没完成的部分做完，不要重做已经完成的部分。"
+
+// continueTurn queues, behind the compaction that follows an overflow, a turn that picks up where t ran out of
+// context. A continuation that runs out again is left for the author to resume.
+func (s *Service) continueTurn(ctx context.Context, t Task) error {
+	db := s.db.WithContext(ctx)
+	var reply, request Message
+	if err := db.Take(&reply, "id = ?", *t.MessageID).Error; err != nil {
+		return err
+	}
+	if err := db.Take(&request, "id = ?", *reply.ReplyToID).Error; err != nil {
+		return err
+	}
+	if request.Event != nil && request.Event.Kind == "continue" {
+		return nil
+	}
+	agent, err := s.selected(t.HarnessID, t.AgentID)
+	if err != nil {
+		return err
+	}
+	base := t.BaseVersionID
+	if t.ResultVersionID != "" {
+		base = t.ResultVersionID
+	}
+	mode := "agent"
+	m := systemMessage(t.ProjectID, t.ConversationID, SystemEvent{Kind: "continue", Resumes: t.ID})
+	// The request's author stays the one whose library assets the turn may use.
+	m.Text, m.Author.AuthorID = continuePrompt, request.Author.AuthorID
+	next := Message{ProjectID: t.ProjectID, ConversationID: t.ConversationID, Author: MessageAuthor{Kind: "agent", Name: agent.Name, HarnessID: t.HarnessID, AgentID: agent.ID}, Mode: &mode, Attachments: []wire.Attachment{}, Targets: []wire.TargetNote{}}
+	task := Task{Kind: "build", ProjectID: t.ProjectID, ConversationID: t.ConversationID, HarnessID: t.HarnessID, AgentID: t.AgentID, State: "queued", BaseVersionID: base, Options: t.Options, PermissionMode: t.PermissionMode}
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&m).Error; err != nil {
+			return err
+		}
+		next.ReplyToID = &m.ID
+		if err := tx.Create(&next).Error; err != nil {
+			return err
+		}
+		task.MessageID = &next.ID
+		if err := s.branch(ctx, tx, &task, ""); err != nil {
+			return err
+		}
+		return s.storeTask(tx, &task)
+	})
+	if err != nil {
+		return err
+	}
+	s.created(ctx, &task, m, next)
+	return nil
+}
 
 // compactBeforeTurn is the share of the Agent's context window past which a conversation is compacted before its next turn.
 const compactBeforeTurn = 0.8

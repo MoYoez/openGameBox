@@ -3,6 +3,8 @@ package wire
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"regexp"
 	"slices"
 
 	"github.com/bytedance/sonic"
@@ -89,7 +91,42 @@ type Hello struct {
 	Shells    []Shell  `json:"shells,omitempty"`
 	// Installed lists the Agent presets whose programs are on this machine, as the first hello reports them.
 	Installed []string `json:"installed,omitempty"`
-	ConfigID  uint64   `json:"configId,omitempty"`
+	// GVisor is the gVisor precheck, as the first hello reports it.
+	GVisor   []Check `json:"gvisor,omitempty"`
+	ConfigID uint64  `json:"configId,omitempty"`
+}
+
+// Check is one item of the gVisor precheck. Detail is what was found, or what to do when OK is false.
+type Check struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail"`
+}
+
+// GVisorInstallable reports whether the one-click install can help: the system meets gVisor's
+// requirements and runsc is missing or not registered with the container engine.
+func GVisorInstallable(checks []Check) bool {
+	missing := false
+	for _, c := range checks {
+		switch c.ID {
+		case "linux", "arch", "kernel", "engine":
+			if !c.OK {
+				return false
+			}
+		case "runsc", "runtime":
+			missing = missing || !c.OK
+		}
+	}
+	return missing
+}
+
+// GVisorResult ends a gVisor install with the machine's sandboxes and precheck afterwards, and
+// the reason when it failed.
+type GVisorResult struct {
+	Sandboxes []string `json:"sandboxes"`
+	GVisor    []Check  `json:"gvisor"`
+	Error     string   `json:"error,omitempty"`
 }
 type Shell struct {
 	ID   string `json:"id"`
@@ -216,11 +253,17 @@ type Assignment struct {
 	Repo           string `json:"repo"`
 	BaseVersionID  string `json:"baseVersionId"`
 	Branch         string `json:"branch"`
-	ExpectedTip    string `json:"expectedTip"`
-	Input          Input  `json:"input"`
+	// BranchNumber, with an empty Branch, opens a new feature branch the Agent names: opengamebox-feat/<name>-<number>.
+	BranchNumber uint64 `json:"branchNumber,omitempty"`
+	ExpectedTip  string `json:"expectedTip"`
+	Input        Input  `json:"input"`
+	// Session is the studio session the Agent's tools call the core with, as the author of the request.
+	Session string `json:"session,omitempty"`
 	// Options are the author's choices for this task, applied over the Agent's configured defaults.
 	Options        map[string]string `json:"options,omitempty"`
 	PermissionMode string            `json:"permissionMode"`
+	// Assets are the library assets of the project, its org and the author, listed for the Agent.
+	Assets []AssetRef `json:"assets,omitempty"`
 	// WorkDir is the folder on the Harness's machine the project chose to work in, or empty for the Harness's own.
 	WorkDir string `json:"workDir,omitempty"`
 	// Server is the server the project runs on. When set, the Agent runs there over SSH whatever its sandbox.
@@ -240,6 +283,8 @@ type Report struct {
 	Title string `json:"title,omitempty"`
 	// Stopped reports that the author stopped the task before it finished.
 	Stopped bool `json:"stopped,omitempty"`
+	// Branch is the feature branch the Agent named, for a task that opened one.
+	Branch string `json:"branch,omitempty"`
 	Permission
 }
 
@@ -297,9 +342,81 @@ type Remote struct {
 	Port    int    `yaml:"port" json:"port"`
 	User    string `yaml:"user" json:"user"`
 	WorkDir string `yaml:"workDir" json:"workDir"`
+	// Relay makes the Harness carry the repository to and from the server over SSH, for servers
+	// that cannot reach the core; otherwise the server clones from and pushes to the core itself.
+	Relay bool `yaml:"relay,omitempty" json:"relay,omitempty"`
+	// Password logs in with this password instead of the deploy key.
+	Password string `yaml:"password,omitempty" json:"password,omitempty"`
+	// Jumps are the hosts the connection passes through, in order, before reaching Host; each logs in on its own.
+	Jumps []Hop `yaml:"jumps,omitempty" json:"jumps,omitempty"`
+	// Sandbox is how the Agent runs on the server: local (empty), docker or isolated (gVisor), the
+	// containers from Image, which the deployer prepares on the server.
+	Sandbox string `yaml:"sandbox,omitempty" json:"sandbox,omitempty"`
+	Image   string `yaml:"image,omitempty" json:"image,omitempty"`
 }
+
+// Hop is a host an SSH connection passes through; without Password it logs in with the deploy key.
+type Hop struct {
+	Host     string `yaml:"host" json:"host"`
+	Port     int    `yaml:"port" json:"port"`
+	User     string `yaml:"user" json:"user"`
+	Password string `yaml:"password,omitempty" json:"password,omitempty"`
+}
+
+func (h Hop) valid() bool { return h.Host != "" && h.User != "" && h.Port >= 1 && h.Port <= 65535 }
 
 // Valid reports whether every field of the destination is filled in.
 func (r Remote) Valid() bool {
-	return r.Host != "" && r.User != "" && r.WorkDir != "" && r.Port >= 1 && r.Port <= 65535
+	for _, hop := range r.Jumps {
+		if !hop.valid() {
+			return false
+		}
+	}
+	sandbox := r.Sandbox == "" || ((r.Sandbox == "docker" || r.Sandbox == "isolated") && r.Image != "")
+	return sandbox && r.WorkDir != "" && Hop{Host: r.Host, Port: r.Port, User: r.User}.valid()
+}
+
+// Challenge is the first frame on a runner's connection. The runner answers it with Auth, the
+// challenge sealed with its long-term key (runnerkey.Answer).
+type Challenge struct {
+	Challenge []byte `json:"challenge"`
+}
+type Auth struct {
+	Answer []byte `json:"answer"`
+}
+
+// FeaturePrefix starts every branch work lands on before the author merges it into main.
+const FeaturePrefix = "opengamebox-feat/"
+
+// FeatureName is the English name of a feature branch: two to five lowercase words joined by hyphens.
+var FeatureName = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+){1,4}$`)
+
+// FeatureNameLimit is the longest feature name, in characters.
+const FeatureNameLimit = 30
+
+// FeatureBranch is the branch a task opens for the feature name, numbered to stay unique.
+func FeatureBranch(name string, n uint64) string {
+	return fmt.Sprintf("%s%s-%d", FeaturePrefix, name, n)
+}
+
+// AssetRef is a library asset a task may use: the Agent downloads it from URL on the core.
+type AssetRef struct {
+	Name string `json:"name"`
+	Kind string `json:"kind"`
+	URL  string `json:"url"`
+}
+
+// DirList asks a Harness for the folders in Path on its machine, or on Server when set; an empty Path is the home folder.
+type DirList struct {
+	RequestID string  `json:"requestId"`
+	Path      string  `json:"path"`
+	Server    *Remote `json:"server,omitempty"`
+}
+
+// DirResult is the folder listed, as an absolute path, and its subfolders' names; Error says why it could not be read.
+type DirResult struct {
+	RequestID string   `json:"requestId"`
+	Path      string   `json:"path"`
+	Dirs      []string `json:"dirs"`
+	Error     string   `json:"error,omitempty"`
 }

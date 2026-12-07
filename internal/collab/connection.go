@@ -9,7 +9,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/MoYoez/openGameBox/internal/api"
+	"github.com/MoYoez/openGameBox/internal/auth"
 	"github.com/MoYoez/openGameBox/internal/projects"
+	"github.com/MoYoez/openGameBox/internal/runnerkey"
 	"github.com/MoYoez/openGameBox/internal/wire"
 	"github.com/bytedance/sonic"
 	"github.com/gin-gonic/gin"
@@ -26,8 +28,25 @@ func (s *Service) connect(c *gin.Context) {
 		api.Abort(c, noAgent)
 		return
 	}
+	var sealed runnerkey.Key
+	if err := s.db.Take(&sealed, "harness_id = ?", id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			err = unregistered
+		}
+		api.Abort(c, err)
+		return
+	}
+	key, err := runnerkey.Open(s.master, sealed.Sealed, id)
+	if err != nil {
+		api.Abort(c, err)
+		return
+	}
 	socket(c, func(ws *websocket.Conn) {
 		ctx := c.Request.Context()
+		if err := authenticate(ws, key, id); err != nil {
+			log.Printf("Harness %s: %v", id, err)
+			return
+		}
 		p := &peer{ws: ws}
 		s.mu.Lock()
 		if !s.configured(id) {
@@ -69,6 +88,7 @@ func (s *Service) disconnect(id string, p *peer) {
 	if err := s.endRunning(s.db.Where("harness_id = ?", id)); err != nil {
 		log.Print(err)
 	}
+	s.harnessesChanged()
 }
 
 // After a core restart no connection from the previous process can finish its running work.
@@ -104,10 +124,10 @@ func (s *Service) receive(ctx context.Context, id string, p *peer, f wire.Frame)
 			return errors.New("expected agent and shell lists")
 		}
 		if !p.online {
-			if hello.Platform == "" || len(hello.Sandboxes) == 0 {
-				return errors.New("hello requires platform and sandboxes")
+			if hello.Platform == "" || len(hello.Sandboxes) == 0 || len(hello.GVisor) == 0 {
+				return errors.New("hello requires platform, sandboxes and the gVisor precheck")
 			}
-			p.platform, p.sandboxes, p.installed, p.shells = hello.Platform, hello.Sandboxes, hello.Installed, hello.Shells
+			p.platform, p.sandboxes, p.installed, p.shells, p.gvisor = hello.Platform, hello.Sandboxes, hello.Installed, hello.Shells, hello.GVisor
 			p.online = true
 			return s.sendConfig(id, p)
 		} else if hello.ConfigID != 0 && hello.ConfigID != p.configID {
@@ -138,10 +158,34 @@ func (s *Service) receive(ctx context.Context, id string, p *peer, f wire.Frame)
 		p.agents = hello.Agents
 		p.online = true
 		p.configPending = false
+		s.harnessesChanged()
 		return s.dispatchNext(ctx, id)
 	}
 	if !p.online {
 		return errors.New("expected hello")
+	}
+	if f.Type == "dirs.result" {
+		var result wire.DirResult
+		if e := sonic.Unmarshal(f.Data, &result); e != nil {
+			return e
+		}
+		s.dirsListed(result)
+		return nil
+	}
+	if f.Type == "gvisor.result" {
+		var result wire.GVisorResult
+		if e := sonic.Unmarshal(f.Data, &result); e != nil {
+			return e
+		}
+		if !p.gvisorInstalling || len(result.Sandboxes) == 0 || len(result.GVisor) == 0 {
+			return errors.New("unexpected gVisor result")
+		}
+		p.sandboxes, p.gvisor, p.gvisorError, p.gvisorInstalling = result.Sandboxes, result.GVisor, result.Error, false
+		if result.Error != "" {
+			return nil
+		}
+		// Agents set to run in gVisor were left out before; probing them again brings them in.
+		return s.sendConfig(id, p)
 	}
 	if strings.HasPrefix(f.Type, "terminal.") {
 		return s.terminalFrame(ctx, id, p, f)
@@ -213,19 +257,37 @@ func (s *Service) receive(ctx context.Context, id string, p *peer, f wire.Frame)
 			}
 		}
 		chunk := u.Type == "agent_message_chunk" && text.Type == "text"
-		if t.MessageID != nil && (u.Type == "plan" || chunk) {
+		if t.MessageID != nil && (u.Type == "plan" || u.Type == "tool_call" || chunk) {
 			var m Message
 			if e := db.Take(&m, "id = ?", t.MessageID).Error; e != nil {
 				return e
 			}
-			// Agent-mode replies stream their text; a confirmed plan keeps the text it was reviewed with.
+			// Agent-mode replies stream their text; a confirmed plan keeps the text it was reviewed with, and
+			// what the Agent says while making it streams into the message's parts.
 			agentReply := m.Mode != nil && *m.Mode == "agent"
+			streams := agentReply || t.Kind == "build" || t.Kind == "target"
 			changed := true
 			switch {
-			case chunk && (t.Kind == "plan" || agentReply):
+			case chunk && streams:
+				if len(m.Parts) == 0 {
+					m.Parts = []string{""}
+				} else if m.Parts[len(m.Parts)-1] == "" && agentReply {
+					m.Text += "\n\n"
+				}
+				m.Parts[len(m.Parts)-1] += text.Text
+				if agentReply {
+					m.Text += text.Text
+				}
+			case chunk && t.Kind == "plan":
 				m.Text += text.Text
 			case chunk:
 				changed = false
+			// Text after a tool call is a new message from the Agent, so it opens a new part.
+			case u.Type == "tool_call":
+				changed = streams && len(m.Parts) > 0 && m.Parts[len(m.Parts)-1] != ""
+				if changed {
+					m.Parts = append(m.Parts, "")
+				}
 			case t.Kind == "plan":
 				m.Plan.Entries = u.Entries
 			case m.Plan == nil:
@@ -297,6 +359,12 @@ func (s *Service) finish(ctx context.Context, t *Task, r wire.Report) error {
 	if r.Stopped {
 		why = stoppedMessage
 	}
+	if t.Branch == "" && r.Branch != "" {
+		if !namedBranch(r.Branch, t.BranchNumber) {
+			return fmt.Errorf("Harness 报的分支名 %q 不合规", r.Branch)
+		}
+		t.Branch = r.Branch
+	}
 	if r.Overflow {
 		why = overflowMessage + "，这一轮还没有改动。"
 		if r.Progress != "" {
@@ -359,12 +427,16 @@ func (s *Service) finish(ctx context.Context, t *Task, r wire.Report) error {
 			if why == "" {
 				reply.Plan.State = "ready"
 				if proposal != "" {
-					reply.Text, reply.Plan.Summary = proposal, proposal
+					reply.Text, reply.Plan.Summary, reply.Parts = proposal, proposal, nil
 				}
 				if r.Plan != nil {
 					// The streamed text is the raw JSON the plan was parsed from.
 					reply.Text = ""
 					reply.Plan.Summary, reply.Plan.Entries, reply.Plan.Risks, reply.Plan.Acceptance = r.Plan.Summary, r.Plan.Entries, r.Plan.Risks, r.Plan.Acceptance
+				}
+				// The Agent judged that this turn needed no plan and answered in words.
+				if len(reply.Plan.Entries) == 0 {
+					reply.Plan = nil
 				}
 			} else {
 				reply.Plan.State = "failed"
@@ -443,6 +515,11 @@ func (s *Service) finish(ctx context.Context, t *Task, r wire.Report) error {
 		if e := touchConversation(tx, t.ConversationID, ""); e != nil {
 			return e
 		}
+		if t.ToolSession != "" {
+			if e := tx.Delete(&auth.Session{}, "token = ?", t.ToolSession).Error; e != nil {
+				return e
+			}
+		}
 		return tx.Save(t).Error
 	})
 	if e != nil {
@@ -476,6 +553,28 @@ func (s *Service) finish(ctx context.Context, t *Task, r wire.Report) error {
 		if _, err := s.startCompact(ctx, s.db.WithContext(ctx), projects.Conversation{ID: t.ConversationID, ProjectID: t.ProjectID}, !r.Overflow); err != nil {
 			log.Printf("compact conversation %d: %v", t.ConversationID, err)
 		}
+	}
+	if r.Overflow && (t.Kind == "build" || t.Kind == "target") {
+		if err := s.continueTurn(ctx, *t); err != nil {
+			log.Printf("continue task %d: %v", t.ID, err)
+		}
+	}
+	return nil
+}
+
+// authenticate has the runner registered as id prove it holds key: it must seal a fresh challenge.
+func authenticate(ws *websocket.Conn, key []byte, id string) error {
+	challenge := runnerkey.New()
+	if err := wire.Send(ws, "challenge", wire.Challenge{Challenge: challenge}); err != nil {
+		return err
+	}
+	var f wire.Frame
+	if err := wire.Codec.Receive(ws, &f); err != nil {
+		return err
+	}
+	var auth wire.Auth
+	if f.Type != "auth" || sonic.Unmarshal(f.Data, &auth) != nil || !runnerkey.Verify(key, challenge, auth.Answer, id) {
+		return errors.New("the runner did not answer the challenge with its key")
 	}
 	return nil
 }

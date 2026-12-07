@@ -7,11 +7,13 @@ import (
 	"github.com/MoYoez/openGameBox/internal/api"
 	"github.com/MoYoez/openGameBox/internal/auth"
 	"github.com/MoYoez/openGameBox/internal/projects"
+	"github.com/MoYoez/openGameBox/internal/repo"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
 
 var commitMessageRequired = api.Problem{Status: http.StatusBadRequest, Message: "请写下这次修改的说明。"}
+var noChanges = api.Problem{Status: http.StatusBadRequest, Message: "没有要提交的文件操作。"}
 
 func latestConversation(tx *gorm.DB, project uint64) (projects.Conversation, error) {
 	var conv projects.Conversation
@@ -57,10 +59,53 @@ func (s *Service) saveFile(c *gin.Context) {
 		api.Abort(c, err)
 		return
 	}
+	s.recordEdit(c, id, parent, sha)
+}
+
+// changeFiles commits what the author did in the file tree, new files, uploads, folders, deletions and
+// executable bits, as one commit on top of the version, like an edit of one file.
+func (s *Service) changeFiles(c *gin.Context) {
+	var in struct {
+		Message string            `json:"message"`
+		Changes []repo.FileChange `json:"changes"`
+	}
+	if !api.ReadJSON(c, &in) {
+		return
+	}
+	message := strings.TrimSpace(in.Message)
+	if message == "" {
+		api.Abort(c, commitMessageRequired)
+		return
+	}
+	if len(in.Changes) == 0 {
+		api.Abort(c, noChanges)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ctx := c.Request.Context()
+	id := projectID(c)
+	parent, err := s.repos.CommitID(ctx, id, c.Param("version"))
+	if err != nil {
+		api.Abort(c, err)
+		return
+	}
+	author := auth.Current(c)
+	sha, err := s.repos.CommitChanges(ctx, id, parent, in.Changes, message, author.Name, author.ID)
+	if err != nil {
+		api.Abort(c, err)
+		return
+	}
+	s.recordEdit(c, id, parent, sha)
+}
+
+// recordEdit puts the author's commit on the branch the task rules choose and tells the conversation.
+func (s *Service) recordEdit(c *gin.Context, id uint64, parent, sha string) {
+	ctx := c.Request.Context()
 	t := Task{ProjectID: id, BaseVersionID: parent}
 	var event Message
-	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := s.branch(ctx, tx, &t, message); err != nil {
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := s.branch(ctx, tx, &t, fileEditName); err != nil {
 			return err
 		}
 		conv, err := latestConversation(tx, id)

@@ -15,12 +15,21 @@ import (
 )
 
 func (t *execution) RequestPermission(ctx context.Context, p acp.RequestPermissionRequest) (res acp.RequestPermissionResponse, err error) {
-	t.permissionMu.Lock()
-	defer t.permissionMu.Unlock()
 	raw, err := sonic.Marshal(p.ToolCall)
 	if err != nil {
 		return res, err
 	}
+	// The Harness decides on studio tools itself when they are called, so the Agent's own ask passes.
+	if studioCall(raw) {
+		return choose(p.Options, acp.PermissionOptionKindAllowOnce)
+	}
+	return t.permit(ctx, raw, p.Options)
+}
+
+// permit decides on a tool call by the turn's permission mode.
+func (t *execution) permit(ctx context.Context, raw []byte, options []acp.PermissionOption) (res acp.RequestPermissionResponse, err error) {
+	t.permissionMu.Lock()
+	defer t.permissionMu.Unlock()
 	choice := acp.PermissionOptionKindRejectOnce
 	if !t.readOnly() {
 		switch t.task.PermissionMode {
@@ -40,16 +49,20 @@ func (t *execution) RequestPermission(ctx context.Context, p acp.RequestPermissi
 				return res, e
 			}
 			if !allowed {
-				return t.askAuthor(ctx, p, raw, reason)
+				return t.askAuthor(ctx, options, raw, reason)
 			}
 			choice = acp.PermissionOptionKindAllowOnce
 		case "ask":
-			return t.askAuthor(ctx, p, raw, "")
+			return t.askAuthor(ctx, options, raw, "")
 		default:
 			return res, fmt.Errorf("unknown permission mode %q", t.task.PermissionMode)
 		}
 	}
-	for _, o := range p.Options {
+	return choose(options, choice)
+}
+
+func choose(options []acp.PermissionOption, choice acp.PermissionOptionKind) (res acp.RequestPermissionResponse, err error) {
+	for _, o := range options {
 		if o.Kind == choice {
 			res.Outcome = acp.NewRequestPermissionOutcomeSelected(o.OptionId)
 			return res, nil
@@ -59,7 +72,7 @@ func (t *execution) RequestPermission(ctx context.Context, p acp.RequestPermissi
 }
 
 // askAuthor passes the request to the project page and waits for the author's choice.
-func (t *execution) askAuthor(ctx context.Context, p acp.RequestPermissionRequest, raw []byte, reason string) (res acp.RequestPermissionResponse, err error) {
+func (t *execution) askAuthor(ctx context.Context, options []acp.PermissionOption, raw []byte, reason string) (res acp.RequestPermissionResponse, err error) {
 	id := rand.Text()
 	answer := make(chan wire.Answer, 1)
 	r := t.r
@@ -67,11 +80,11 @@ func (t *execution) askAuthor(ctx context.Context, p acp.RequestPermissionReques
 	r.wait[id] = answer
 	r.mu.Unlock()
 	defer func() { r.mu.Lock(); delete(r.wait, id); r.mu.Unlock() }()
-	options := make([]wire.Option, len(p.Options))
-	for i, o := range p.Options {
-		options[i] = wire.Option{OptionID: string(o.OptionId), Name: o.Name, Kind: string(o.Kind)}
+	offered := make([]wire.Option, len(options))
+	for i, o := range options {
+		offered[i] = wire.Option{OptionID: string(o.OptionId), Name: o.Name, Kind: string(o.Kind)}
 	}
-	err = wire.Send(r.ws, "permission.request", wire.Report{TaskID: t.task.ID, Permission: wire.Permission{Reason: reason, RequestID: id, ToolCall: raw, Options: options}})
+	err = wire.Send(r.ws, "permission.request", wire.Report{TaskID: t.task.ID, Permission: wire.Permission{Reason: reason, RequestID: id, ToolCall: raw, Options: offered}})
 	if err != nil {
 		return res, err
 	}
@@ -80,7 +93,7 @@ func (t *execution) askAuthor(ctx context.Context, p acp.RequestPermissionReques
 		if a.TaskID != t.task.ID {
 			return res, fmt.Errorf("permission answer has wrong task %d", a.TaskID)
 		}
-		for _, o := range p.Options {
+		for _, o := range options {
 			if string(o.OptionId) == a.OptionID {
 				res.Outcome = acp.NewRequestPermissionOutcomeSelected(o.OptionId)
 				return res, nil

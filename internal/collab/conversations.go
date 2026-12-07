@@ -128,12 +128,18 @@ func (s *Service) listConversations(c *gin.Context) {
 func (s *Service) newConversation(c *gin.Context) {
 	var in struct {
 		SeedID *uint64 `json:"seedId"`
+		// BranchFrom is a message the new conversation copies the conversation up to, going its own way from there.
+		BranchFrom *uint64 `json:"branchFrom"`
 	}
 	if !api.ReadJSON(c, &in) {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if in.BranchFrom != nil {
+		s.branchConversation(c, *in.BranchFrom)
+		return
+	}
 	conv := projects.Conversation{ProjectID: projectID(c), SeedID: in.SeedID}
 	var seed Message
 	err := s.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {

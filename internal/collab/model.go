@@ -21,6 +21,8 @@ type SystemEvent struct {
 	Operation   string        `json:"operation,omitempty"`
 	Summary     *wire.Summary `json:"summary,omitempty"`
 	CoversUntil uint64        `json:"coversUntil,omitempty"`
+	// Resumes is the task a continue event picks up after it ran out of context.
+	Resumes uint64 `json:"resumes,omitempty"`
 }
 type Location struct {
 	Path string `json:"path"`
@@ -45,35 +47,41 @@ type Message struct {
 	Author         MessageAuthor     `json:"author" gorm:"serializer:json;not null"`
 	ReplyToID      *uint64           `json:"replyToId"`
 	Text           string            `json:"text" gorm:"not null"`
-	Mode           *string           `json:"mode"`
-	Attachments    []wire.Attachment `json:"attachments" gorm:"serializer:json;not null;default:'[]'"`
-	Target         *wire.Target      `json:"-" gorm:"serializer:json"`
-	Plan           *wire.Plan        `json:"plan" gorm:"serializer:json"`
-	CreatedAt      time.Time         `json:"createdAt"`
+	// Parts is an Agent-mode reply split where the Agent called tools, one bubble each; Text joins them.
+	Parts       []string          `json:"parts" gorm:"serializer:json;not null;default:'[]'"`
+	Mode        *string           `json:"mode"`
+	Attachments []wire.Attachment `json:"attachments" gorm:"serializer:json;not null;default:'[]'"`
+	Target      *wire.Target      `json:"-" gorm:"serializer:json"`
+	Plan        *wire.Plan        `json:"plan" gorm:"serializer:json"`
+	CreatedAt   time.Time         `json:"createdAt"`
 }
 type Task struct {
-	ConversationID  uint64            `json:"conversationId" gorm:"not null;default:0;index"`
-	ToolCalls       []ToolCallRecord  `json:"toolCalls" gorm:"serializer:json;not null;default:'[]'"`
-	Options         map[string]string `json:"options" gorm:"serializer:json"`
-	PermissionMode  string            `json:"permissionMode" gorm:"not null;default:''"`
-	CoversUntil     uint64            `json:"-"`
-	ID              uint64            `json:"id" gorm:"primaryKey"`
-	ProjectID       uint64            `json:"-" gorm:"not null;index"`
-	Kind            string            `json:"kind" gorm:"not null"`
-	HarnessID       string            `json:"harnessId" gorm:"not null"`
-	AgentID         string            `json:"agentId" gorm:"not null"`
-	MessageID       *uint64           `json:"messageId" gorm:"index:confirmed_plan,unique,where:kind = 'build'"`
-	Operation       string            `json:"operation,omitempty"`
-	SubjectID       string            `json:"subjectId,omitempty"`
-	BaseVersionID   string            `json:"baseVersionId"`
-	Branch          string            `json:"branch"`
-	ExpectedTip     string            `json:"-"`
-	State           string            `json:"state" gorm:"not null"`
-	ResultVersionID string            `json:"resultVersionId,omitempty"`
-	ErrorMessage    string            `json:"errorMessage,omitempty"`
-	Permission      *wire.Permission  `json:"permission" gorm:"serializer:json"`
-	CreatedAt       time.Time         `json:"createdAt"`
-	UpdatedAt       time.Time         `json:"updatedAt"`
+	ConversationID uint64            `json:"conversationId" gorm:"not null;default:0;index"`
+	ToolCalls      []ToolCallRecord  `json:"toolCalls" gorm:"serializer:json;not null;default:'[]'"`
+	Options        map[string]string `json:"options" gorm:"serializer:json"`
+	PermissionMode string            `json:"permissionMode" gorm:"not null;default:''"`
+	// ToolSession is the session the Agent's studio tools act in, as the author whose request the task answers.
+	ToolSession   string  `json:"-" gorm:"not null;default:''"`
+	CoversUntil   uint64  `json:"-"`
+	ID            uint64  `json:"id" gorm:"primaryKey"`
+	ProjectID     uint64  `json:"-" gorm:"not null;index"`
+	Kind          string  `json:"kind" gorm:"not null"`
+	HarnessID     string  `json:"harnessId" gorm:"not null"`
+	AgentID       string  `json:"agentId" gorm:"not null"`
+	MessageID     *uint64 `json:"messageId" gorm:"index:confirmed_plan,unique,where:kind = 'build'"`
+	Operation     string  `json:"operation,omitempty"`
+	SubjectID     string  `json:"subjectId,omitempty"`
+	BaseVersionID string  `json:"baseVersionId"`
+	Branch        string  `json:"branch"`
+	// BranchNumber is reserved for a new branch the Agent names when it finishes.
+	BranchNumber    uint64           `json:"-"`
+	ExpectedTip     string           `json:"-"`
+	State           string           `json:"state" gorm:"not null"`
+	ResultVersionID string           `json:"resultVersionId,omitempty"`
+	ErrorMessage    string           `json:"errorMessage,omitempty"`
+	Permission      *wire.Permission `json:"permission" gorm:"serializer:json"`
+	CreatedAt       time.Time        `json:"createdAt"`
+	UpdatedAt       time.Time        `json:"updatedAt"`
 }
 
 type Terminal struct {

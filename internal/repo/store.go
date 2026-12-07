@@ -26,13 +26,16 @@ type Template struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	License     string `json:"license,omitempty"`
 	dir         string
 }
 type BuildConfig struct {
-	Name        string   `yaml:"name,omitempty"`
-	Description string   `yaml:"description,omitempty"`
-	Build       []string `yaml:"build"`
-	Output      string   `yaml:"output"`
+	Name        string `yaml:"name,omitempty"`
+	Description string `yaml:"description,omitempty"`
+	// License credits the third-party engine a template is built on; the template card shows it.
+	License string   `yaml:"license,omitempty"`
+	Build   []string `yaml:"build"`
+	Output  string   `yaml:"output"`
 	// Properties are the game's tunable numbers; cheats are switches and actions for testing.
 	// The play page changes both live through the bridge injected into index.html.
 	Properties []Property `yaml:"properties,omitempty" json:"properties"`
@@ -168,7 +171,7 @@ func loadTemplates(root string) ([]Template, error) {
 		if _, err = os.Stat(filepath.Join(dir, templatePreview)); err != nil {
 			return nil, fmt.Errorf("template %s: %w", entry.Name(), err)
 		}
-		templates = append(templates, Template{ID: entry.Name(), Name: cfg.Name, Description: cfg.Description, dir: dir})
+		templates = append(templates, Template{ID: entry.Name(), Name: cfg.Name, Description: cfg.Description, License: cfg.License, dir: dir})
 	}
 	rank := func(id string) int {
 		if i := slices.Index(templateOrder, id); i >= 0 {
@@ -230,6 +233,25 @@ func (s *Store) Create(ctx context.Context, id uint64, template string) error {
 	if i < 0 {
 		return TemplateMissing
 	}
+	return s.seed(ctx, id, "初始工程", func(work string) error {
+		if e := os.CopyFS(work, os.DirFS(s.Templates[i].dir)); e != nil {
+			return e
+		}
+		if e := os.Remove(filepath.Join(work, templatePreview)); e != nil {
+			return e
+		}
+		if _, e := os.Stat(filepath.Join(work, templateIgnore)); e == nil {
+			return os.Rename(filepath.Join(work, templateIgnore), filepath.Join(work, ".gitignore"))
+		} else if !errors.Is(e, os.ErrNotExist) {
+			return e
+		}
+		return nil
+	})
+}
+
+// seed makes project id's repository from the files fill writes into an empty folder, as its first
+// commit on main, and keeps the build output in it as that version's play build.
+func (s *Store) seed(ctx context.Context, id uint64, message string, fill func(work string) error) error {
 	stage, e := os.MkdirTemp(s.Dir, ".project-")
 	if e != nil {
 		return e
@@ -237,17 +259,10 @@ func (s *Store) Create(ctx context.Context, id uint64, template string) error {
 	defer os.RemoveAll(stage)
 	work := filepath.Join(stage, "work")
 	bare := filepath.Join(stage, "repo.git")
-	if e = os.CopyFS(work, os.DirFS(s.Templates[i].dir)); e != nil {
+	if e = os.Mkdir(work, 0755); e != nil {
 		return e
 	}
-	if e = os.Remove(filepath.Join(work, templatePreview)); e != nil {
-		return e
-	}
-	if _, e = os.Stat(filepath.Join(work, templateIgnore)); e == nil {
-		if e = os.Rename(filepath.Join(work, templateIgnore), filepath.Join(work, ".gitignore")); e != nil {
-			return e
-		}
-	} else if !errors.Is(e, os.ErrNotExist) {
+	if e = fill(work); e != nil {
 		return e
 	}
 	commands := [][]string{
@@ -255,7 +270,7 @@ func (s *Store) Create(ctx context.Context, id uint64, template string) error {
 		{"--git-dir", bare, "config", "http.receivepack", "true"},
 		{"init", "--initial-branch=main"},
 		{"add", "-A"},
-		{"-c", "user.name=openGameBox", "-c", "user.email=studio@opengamebox.local", "commit", "-m", "初始工程"},
+		{"-c", "user.name=openGameBox", "-c", "user.email=studio@opengamebox.local", "commit", "-m", message},
 		{"push", bare, "HEAD:refs/heads/main"},
 	}
 	for _, args := range commands {

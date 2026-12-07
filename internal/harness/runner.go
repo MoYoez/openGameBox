@@ -28,7 +28,7 @@ import (
 )
 
 type runner struct {
-	cfg          config
+	cfg          Config
 	core         *url.URL
 	ws           *websocket.Conn
 	wsDone       <-chan struct{}
@@ -54,21 +54,16 @@ type runner struct {
 	stops     map[uint64]bool
 }
 
-// Run connects the Harness that the YAML at path, or core and id, describe.
-func Run(ctx context.Context, path, core, id string) error {
-	cfg, e := loadConfig(path, core, id)
+// Run connects the runner cfg describes and works until the studio ends the connection.
+func Run(ctx context.Context, cfg Config) error {
+	key, e := cfg.key()
 	if e != nil {
 		return e
 	}
-	return run(ctx, cfg)
+	return run(ctx, cfg, key)
 }
 
-// RunIn connects the Harness id to core, working in workDir.
-func RunIn(ctx context.Context, core, id, workDir string) error {
-	return run(ctx, config{Core: core, ID: id, WorkDir: workDir})
-}
-
-func run(ctx context.Context, cfg config) error {
+func run(ctx context.Context, cfg Config, key []byte) error {
 	u, e := url.Parse(cfg.Core)
 	if e != nil {
 		return e
@@ -91,18 +86,28 @@ func run(ctx context.Context, cfg config) error {
 	if e != nil {
 		return e
 	}
+	if e = answerChallenge(ws, key, cfg.ID); e != nil {
+		ws.Close()
+		return e
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	r := &runner{cfg: cfg, core: u, ws: ws, wsDone: ctx.Done(), wait: map[string]chan wire.Answer{}, sessions: map[string]acp.SessionId{}, terminals: map[uint64]*terminal{}, bind: map[string]*terminal{}, stops: map[uint64]bool{}}
 	defer ws.Close()
 	stop := context.AfterFunc(ctx, func() { ws.Close() })
 	defer stop()
-	r.platform, r.sandboxes, r.engine = machineCapabilities(ctx)
+	var gvisor []wire.Check
+	r.platform, r.sandboxes, r.engine, gvisor = machineCapabilities(ctx)
+	for _, c := range gvisor {
+		if !c.OK {
+			log.Printf("gVisor 预检未通过：%s：%s", c.Name, c.Detail)
+		}
+	}
 	if r.localShells, e = localShells(ctx, cfg.WorkDir); e != nil {
 		cancel()
 		return e
 	}
 	r.agents, r.shells = []wire.Agent{}, r.machineShells()
-	if e = wire.Send(ws, "hello", wire.Hello{Agents: r.agents, Platform: r.platform, Sandboxes: r.sandboxes, Shells: r.shells, Installed: installedAgents()}); e != nil {
+	if e = wire.Send(ws, "hello", wire.Hello{Agents: r.agents, Platform: r.platform, Sandboxes: r.sandboxes, Shells: r.shells, Installed: InstalledAgents(), GVisor: gvisor}); e != nil {
 		cancel()
 		return e
 	}
@@ -153,7 +158,7 @@ func run(ctx context.Context, cfg config) error {
 			if e = r.terminalFrame(ctx, f); e != nil {
 				return e
 			}
-		case "config", "task.assign":
+		case "config", "task.assign", "gvisor.install":
 			queueMu.Lock()
 			queue = append(queue, f)
 			queueMu.Unlock()
@@ -161,6 +166,16 @@ func run(ctx context.Context, cfg config) error {
 			case wake <- struct{}{}:
 			default:
 			}
+		case "dirs.list":
+			var in wire.DirList
+			if e = sonic.Unmarshal(f.Data, &in); e != nil {
+				return e
+			}
+			go func() {
+				if err := wire.Send(r.ws, "dirs.result", r.listDirs(ctx, in)); err != nil {
+					log.Printf("send folders: %v", err)
+				}
+			}()
 		case "task.stop":
 			var stop wire.Report
 			if e = sonic.Unmarshal(f.Data, &stop); e != nil {
@@ -193,9 +208,12 @@ func run(ctx context.Context, cfg config) error {
 var gitEnv = []string{"GIT_EDITOR=true", "GIT_SEQUENCE_EDITOR=true", "GIT_AUTHOR_NAME=openGameBox", "GIT_COMMITTER_NAME=openGameBox", "GIT_AUTHOR_EMAIL=studio@opengamebox.local", "GIT_COMMITTER_EMAIL=studio@opengamebox.local"}
 
 func git(ctx context.Context, dir string, args ...string) (string, error) {
+	return gitWith(ctx, dir, nil, args...)
+}
+func gitWith(ctx context.Context, dir string, env []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), gitEnv...)
+	cmd.Env = append(append(os.Environ(), gitEnv...), env...)
 	b, e := cmd.CombinedOutput()
 	if e != nil {
 		return "", fmt.Errorf("git %s: %s: %w", args[0], strings.TrimSpace(string(b)), e)
@@ -280,8 +298,10 @@ func (r *runner) work(ctx context.Context, a wire.Assignment, result *wire.Repor
 	r.running = task
 	r.mu.Unlock()
 	if agent.Sandbox == "remote" {
-		task.remote = r.remoteHost(agent)
-		if task.dir, err = task.remote.checkout(ctx, r.core.JoinPath(a.Repo).String(), fmt.Sprintf("%d-%d", a.ProjectID, a.ID), start); err != nil {
+		if task.remote, err = r.remoteHost(agent); err != nil {
+			return "", err
+		}
+		if task.dir, err = r.remoteCheckout(ctx, task.remote, a.WorkDir, a.ProjectID, a.Repo, fmt.Sprintf("%d-%d", a.ProjectID, a.ID), start); err != nil {
 			return "", err
 		}
 		defer func() { err = errors.Join(err, task.remote.remove(context.WithoutCancel(ctx), task.dir)) }()
@@ -317,8 +337,14 @@ func (r *runner) work(ctx context.Context, a wire.Assignment, result *wire.Repor
 			task.forgetSession()
 			result.Overflow = true
 			if a.Kind == "build" || a.Kind == "target" {
+				if a.Branch == "" {
+					a.Branch = wire.FeatureBranch(unfinishedName, a.BranchNumber)
+				}
 				if result.Progress, err = r.saveProgress(ctx, task, a); err != nil {
 					return "", err
+				}
+				if result.Progress != "" && a.BranchNumber != 0 {
+					result.Branch = a.Branch
 				}
 			}
 			return "", e
@@ -342,14 +368,15 @@ func (r *runner) work(ctx context.Context, a wire.Assignment, result *wire.Repor
 				result.Title = strings.TrimSpace(text)
 			}
 			if a.Kind == "compact" {
-				if err := sonic.UnmarshalString(text, &result.Summary); err != nil {
+				if err := unmarshalReply(text, &result.Summary); err != nil {
 					return "", fmt.Errorf("解析对话摘要: %w", err)
 				}
 				if !result.Summary.Valid() {
 					return "", errors.New("Agent 返回的摘要结构无效。")
 				}
 			}
-			if a.Kind == "plan" && agent.planFormat() == "json" {
+			// A reply without any JSON object answers the author instead of planning.
+			if a.Kind == "plan" && agent.planFormat() == "json" && lastObject(text) != "" {
 				if result.Plan, err = parsePlan(text); err != nil {
 					return "", err
 				}
@@ -366,7 +393,7 @@ func (r *runner) work(ctx context.Context, a wire.Assignment, result *wire.Repor
 		if e != nil {
 			return "", e
 		}
-		return a.BaseVersionID, r.uploadArtifact(ctx, task, a.ID, a.BaseVersionID, output)
+		return a.BaseVersionID, r.uploadArtifact(ctx, task, a.ID, a.Branch, a.BaseVersionID, output)
 	default:
 		return "", fmt.Errorf("unsupported task kind %q", a.Kind)
 	}
@@ -377,6 +404,9 @@ func (r *runner) work(ctx context.Context, a wire.Assignment, result *wire.Repor
 		}
 		if status == "" {
 			return "", nil
+		}
+		if e = task.checkReport(&a, result); e != nil {
+			return "", e
 		}
 	}
 	if _, e := task.git(ctx, "add", "-A"); e != nil {
@@ -422,11 +452,10 @@ func (r *runner) work(ctx context.Context, a wire.Assignment, result *wire.Repor
 	if e != nil {
 		return "", e
 	}
-	ref := "refs/heads/" + a.Branch
-	if _, e = task.git(ctx, "push", "--force-with-lease="+ref+":"+a.ExpectedTip, "origin", "HEAD:"+ref); e != nil {
+	if e = task.push(ctx, sha, "refs/heads/"+a.Branch, a.ExpectedTip); e != nil {
 		return "", e
 	}
-	return sha, r.uploadArtifact(ctx, task, a.ID, sha, output)
+	return sha, r.uploadArtifact(ctx, task, a.ID, a.Branch, sha, output)
 }
 
 // buildOutput runs the project's build and returns the directory it wrote the game to.
@@ -444,10 +473,11 @@ func (t *execution) buildOutput(ctx context.Context) (string, error) {
 	return build.Output, t.checkOutput(ctx, build.Output)
 }
 
-func (r *runner) uploadArtifact(ctx context.Context, t *execution, task uint64, sha, output string) error {
+func (r *runner) uploadArtifact(ctx context.Context, t *execution, task uint64, branch, sha, output string) error {
 	endpoint := r.core.JoinPath("harness/v1/tasks", strconv.FormatUint(task, 10), "artifact")
 	q := endpoint.Query()
 	q.Set("versionId", sha)
+	q.Set("branch", branch)
 	endpoint.RawQuery = q.Encode()
 	return t.uploadOutput(ctx, endpoint.String(), output)
 }
@@ -567,8 +597,9 @@ func (r *runner) removeContainer(ctx context.Context, name string) error {
 	return errors.Join(fmt.Errorf("remove container %s: %s: %w", name, strings.TrimSpace(string(out)), err), listErr)
 }
 
-// overflowMarkers are the phrases Agents use when a prompt no longer fits their context window.
-var overflowMarkers = []string{"context length", "context window", "maximum context", "context_length_exceeded", "prompt is too long", "too many tokens", "上下文"}
+// overflowMarkers are the phrases Agents use when a prompt no longer fits their context window. A turn the
+// Agent ends with the ACP stop reason max_tokens has run out of room as well.
+var overflowMarkers = []string{"context length", "context window", "maximum context", "context_length_exceeded", "prompt is too long", "too many tokens", "max_tokens", "上下文"}
 
 func overflowed(err error) bool {
 	text := strings.ToLower(err.Error())
@@ -600,7 +631,41 @@ func (r *runner) saveProgress(ctx context.Context, task *execution, a wire.Assig
 	if e != nil {
 		return "", e
 	}
-	ref := "refs/heads/" + a.Branch
-	_, e = task.git(ctx, "push", "--force-with-lease="+ref+":"+a.ExpectedTip, "origin", "HEAD:"+ref)
-	return sha, e
+	return sha, task.push(ctx, sha, "refs/heads/"+a.Branch, a.ExpectedTip)
+}
+
+// unfinishedName names a new branch that only holds what an interrupted turn saved.
+const unfinishedName = "unfinished-work"
+
+// checkReport takes the report the Agent made with report_work before a turn that changed the project ends. The confirmed plan's
+// steps are marked done for the author, and a new branch takes the English name the Agent chose.
+func (t *execution) checkReport(a *wire.Assignment, result *wire.Report) error {
+	var entries []wire.PlanEntry
+	if a.Input.Plan != nil {
+		entries = a.Input.Plan.Entries
+	}
+	t.outputMu.Lock()
+	report := t.report
+	t.outputMu.Unlock()
+	if report == nil {
+		return errors.New("Agent 没有调用 report_work 汇报这一轮的改动，改动没有提交。")
+	}
+	if len(entries) > 0 {
+		done := make([]map[string]string, len(entries))
+		for i, entry := range entries {
+			done[i] = map[string]string{"content": entry.Content, "status": "completed", "priority": entry.Priority}
+		}
+		update, err := sonic.Marshal(map[string]any{"sessionUpdate": "plan", "entries": done})
+		if err != nil {
+			return err
+		}
+		if err = wire.Send(t.r.ws, "task.update", wire.Report{TaskID: a.ID, Update: update}); err != nil {
+			return err
+		}
+	}
+	if a.Branch == "" {
+		a.Branch = wire.FeatureBranch(report.Branch, a.BranchNumber)
+		result.Branch = a.Branch
+	}
+	return nil
 }

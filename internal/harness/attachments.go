@@ -126,7 +126,7 @@ func (t *execution) prompt(ctx context.Context) ([]acp.ContentBlock, error) {
 	if err != nil {
 		return nil, err
 	}
-	return slices.Concat(prefix, projectBlocks, blocks, content), nil
+	return slices.Concat(prefix, projectBlocks, t.assetBlocks(), blocks, content), nil
 }
 func (t *execution) attachmentBlock(ctx context.Context, a wire.Attachment) (acp.ContentBlock, error) {
 	switch a.Kind {
@@ -136,6 +136,8 @@ func (t *execution) attachmentBlock(ctx context.Context, a wire.Attachment) (acp
 		return t.downloadImage(ctx, a.URL)
 	case "upload":
 		return t.downloadResource(ctx, a)
+	case "asset":
+		return t.assetAttachment(ctx, a)
 	case "link":
 		return acp.TextBlock(fmt.Sprintf("请用 Figma MCP 的 get_design_context 和 get_screenshot 读取该节点作为设计参考。\n%s\n%s", a.Title, a.URL)), nil
 	}
@@ -178,30 +180,51 @@ func (t *execution) attachmentRoot(ctx context.Context) (string, error) {
 	return dir, nil
 }
 
-// writeAttachment stores data as a file the Agent can open and links it.
-func (t *execution) writeAttachment(ctx context.Context, name string, data []byte) (acp.ContentBlock, error) {
-	dir, err := t.attachmentRoot(ctx)
+// assetAttachment downloads a library asset the author picked next to the worktree, so an Agent that
+// cannot reach the core, in a container or on a server, still has it, and tells the Agent where it is.
+func (t *execution) assetAttachment(ctx context.Context, a wire.Attachment) (acp.ContentBlock, error) {
+	data, _, err := t.download(ctx, a.URL)
 	if err != nil {
 		return acp.ContentBlock{}, err
+	}
+	visible, err := t.saveAttachment(ctx, "asset-"+a.ID+"-"+a.Name, data)
+	if err != nil {
+		return acp.ContentBlock{}, err
+	}
+	return acp.TextBlock(fmt.Sprintf("作者指定使用资源库里的素材 %s，文件在 %s，复制到工程里合适的素材目录再使用。", a.Name, visible)), nil
+}
+
+// writeAttachment stores data as a file the Agent can open and links it.
+func (t *execution) writeAttachment(ctx context.Context, name string, data []byte) (acp.ContentBlock, error) {
+	visible, err := t.saveAttachment(ctx, name, data)
+	if err != nil {
+		return acp.ContentBlock{}, err
+	}
+	return fileResource(name, visible), nil
+}
+
+// saveAttachment stores data as a file outside the worktree and returns its path as the Agent sees it.
+func (t *execution) saveAttachment(ctx context.Context, name string, data []byte) (string, error) {
+	dir, err := t.attachmentRoot(ctx)
+	if err != nil {
+		return "", err
 	}
 	if t.remote != nil {
 		dest := path.Join(dir, name)
 		cmd := t.remote.command(ctx, "cat > "+shellQuote(dest))
 		cmd.Stdin = bytes.NewReader(data)
 		if out, err := cmd.CombinedOutput(); err != nil {
-			return acp.ContentBlock{}, fmt.Errorf("write %s: %w: %s", dest, err, out)
+			return "", fmt.Errorf("write %s: %w: %s", dest, err, out)
 		}
-		return fileResource(name, dest), nil
+		return dest, nil
 	}
-	dest := filepath.Join(dir, name)
-	if err := os.WriteFile(dest, data, 0644); err != nil {
-		return acp.ContentBlock{}, err
+	if err := os.WriteFile(filepath.Join(dir, name), data, 0644); err != nil {
+		return "", err
 	}
-	visible := filepath.ToSlash(dest)
 	if t.agent.contained() {
-		visible = "/attachments/" + name
+		return "/attachments/" + name, nil
 	}
-	return fileResource(name, visible), nil
+	return filepath.ToSlash(filepath.Join(dir, name)), nil
 }
 
 // supported turns images and embedded resources the Agent did not advertise into resource
@@ -246,3 +269,23 @@ func (t *execution) supported(ctx context.Context, blocks []acp.ContentBlock) ([
 	}
 	return out, nil
 }
+
+// assetBlocks lists the library assets the Agent may download into the project when it needs them, and
+// lets an Agent that can generate images add new ones, which the author may then keep in the library.
+func (t *execution) assetBlocks() []acp.ContentBlock {
+	if t.task.Kind != "build" && t.task.Kind != "target" {
+		return nil
+	}
+	var b strings.Builder
+	b.WriteString("需要新的图片素材、而你能生成图片时，可以生成后放进工程里合适的素材目录；作者确认后会把它存进资源库。\n")
+	if len(t.task.Assets) == 0 {
+		return []acp.ContentBlock{acp.TextBlock(b.String())}
+	}
+	b.WriteString("资源库里有这些素材可以用。需要时用 curl 下载到工程里合适的素材目录，不需要就不要下载：\n")
+	for _, a := range t.task.Assets {
+		fmt.Fprintf(&b, "- %s（%s）：%s\n", a.Name, assetKinds[a.Kind], t.r.core.JoinPath(a.URL))
+	}
+	return []acp.ContentBlock{acp.TextBlock(b.String())}
+}
+
+var assetKinds = map[string]string{"image": "图片", "audio": "音频"}

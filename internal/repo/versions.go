@@ -42,7 +42,8 @@ var binaryFile = api.Problem{Status: 415, Message: "这个文件不是文本，�
 
 const contentTypeSampleSize = 512 // Maximum examined by http.DetectContentType.
 
-func (s *Store) FileText(ctx context.Context, id uint64, version, path string) (string, error) {
+// File is the raw content of path in version, text or binary.
+func (s *Store) File(ctx context.Context, id uint64, version, path string) (string, error) {
 	sha, err := s.CommitID(ctx, id, version)
 	if err != nil {
 		return "", err
@@ -54,7 +55,10 @@ func (s *Store) FileText(ctx context.Context, id uint64, version, path string) (
 	if !found {
 		return "", fileMissing
 	}
-	content, err := s.git(ctx, id, "cat-file", "blob", sha+":"+path)
+	return s.git(ctx, id, "cat-file", "blob", sha+":"+path)
+}
+func (s *Store) FileText(ctx context.Context, id uint64, version, path string) (string, error) {
+	content, err := s.File(ctx, id, version, path)
 	if err != nil {
 		return "", err
 	}

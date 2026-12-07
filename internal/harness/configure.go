@@ -18,18 +18,19 @@ import (
 	"github.com/bytedance/sonic"
 )
 
-// machineCapabilities reports the platform, the sandboxes this machine offers and the
-// container engine, preferring Podman over Docker. Remote Agents need only ssh.
-func machineCapabilities(ctx context.Context) (string, []string, string) {
+// machineCapabilities reports the platform, the sandboxes this machine offers, the container
+// engine, preferring Podman over Docker, and the gVisor precheck. Remote Agents need only ssh.
+func machineCapabilities(ctx context.Context) (string, []string, string, []wire.Check) {
 	sandboxes := []string{"local"}
 	engine := containerEngine(ctx)
+	registered := false
 	if engine != "" {
 		sandboxes = append(sandboxes, "docker")
-		if hasRunsc(ctx, engine) {
+		if registered = hasRunsc(ctx, engine); registered {
 			sandboxes = append(sandboxes, "isolated")
 		}
 	}
-	return machinePlatform(), append(sandboxes, "remote"), engine
+	return machinePlatform(), append(sandboxes, "remote"), engine, gvisorChecks(engine, registered)
 }
 func machinePlatform() string {
 	if runtime.GOOS == "windows" {
@@ -63,8 +64,8 @@ var agentPresets = []struct{ preset, program, login string }{
 	{"deepseek", "dsh", ".dsh/llm-deepseek"},
 }
 
-// installedAgents lists the presets whose program is on PATH and whose login folder exists.
-func installedAgents() []string {
+// InstalledAgents lists the presets whose program is on PATH and whose login folder exists.
+func InstalledAgents() []string {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		panic(err)
@@ -120,6 +121,18 @@ func (r *runner) queued(ctx context.Context, f wire.Frame) error {
 			}
 		}
 		return r.applyAgents(ctx, update.Agents, update.ConfigID)
+	}
+	if f.Type == "gvisor.install" {
+		var result wire.GVisorResult
+		if err := installGVisor(ctx, r.cfg.WorkDir, r.engine); err != nil {
+			log.Printf("install gVisor: %v", err)
+			result.Error = err.Error()
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.platform, r.sandboxes, r.engine, result.GVisor = machineCapabilities(ctx)
+		result.Sandboxes = r.sandboxes
+		return wire.Send(r.ws, "gvisor.result", result)
 	}
 	var a wire.Assignment
 	if err := sonic.Unmarshal(f.Data, &a); err != nil {
@@ -179,7 +192,9 @@ func (r *runner) probeAgent(ctx context.Context, root string, a *agentConfig, in
 		if _, err := os.Stat(filepath.Join(r.cfg.WorkDir, deployKeyFile)); err != nil {
 			return fmt.Errorf("the core has not sent a deploy key yet: %w", err)
 		}
-		t.remote = r.remoteHost(*a)
+		if t.remote, err = r.remoteHost(*a); err != nil {
+			return err
+		}
 		if t.dir, err = t.remote.workspace(ctx, "probe-"+info.ID); err != nil {
 			return err
 		}

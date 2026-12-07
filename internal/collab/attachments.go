@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/MoYoez/openGameBox/internal/api"
+	"github.com/MoYoez/openGameBox/internal/assets"
 	"github.com/MoYoez/openGameBox/internal/attach"
 	"github.com/MoYoez/openGameBox/internal/projects"
 	"github.com/MoYoez/openGameBox/internal/wire"
@@ -50,6 +51,16 @@ func (s *Service) storeAttachment(ctx context.Context, m *Message, agent wire.Ag
 			return wire.Attachment{}, targetFileMissing
 		}
 		return wire.Attachment{Kind: "file", VersionID: sha, Path: input.Path}, nil
+	case "asset":
+		p, err := s.project(s.db.WithContext(ctx), m.ProjectID)
+		if err != nil {
+			return wire.Attachment{}, err
+		}
+		id, err := strconv.ParseUint(input.ID, 10, 64)
+		if err != nil {
+			return wire.Attachment{}, attach.Invalid
+		}
+		return assets.Attachment(s.db.WithContext(ctx), p, m.Author.AuthorID, id)
 	case "link":
 		if !slices.Contains(agent.Imports, input.Source) {
 			return wire.Attachment{}, unsupportedImport

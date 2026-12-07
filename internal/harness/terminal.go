@@ -143,7 +143,10 @@ func (t *terminal) start() {
 			exitCode, signal = processExit(exited.ProcessState)
 		} else if err != nil {
 			exitCode = 1
-			_, _ = t.Write([]byte(err.Error() + "\n"))
+		}
+		// Anything but the Shell's own exit, such as a checkout that failed before it started, is shown in the terminal.
+		if err != nil && (exited == nil || err.Error() != exited.Error()) {
+			_, _ = t.Write([]byte("\r\n" + failedStyle + "终端没能启动：" + err.Error() + resetStyle + "\r\n"))
 		}
 		t.mu.Lock()
 		if len(t.remainder) != 0 {
@@ -221,9 +224,12 @@ func (t *terminal) authorSession(in wire.TerminalStart, agent agentConfig) (err 
 		return fmt.Errorf("unknown sandbox shell %q", in.Shell)
 	}
 	if agent.Sandbox == "remote" {
-		host := r.remoteHost(agent)
+		host, err := r.remoteHost(agent)
+		if err != nil {
+			return err
+		}
 		var dir string
-		dir, err = host.checkout(t.ctx, r.core.JoinPath(repo).String(), fmt.Sprintf("%d-terminal-%d", in.ProjectID, in.TerminalID), in.VersionID)
+		dir, err = r.remoteCheckout(t.ctx, host, in.WorkDir, in.ProjectID, repo, fmt.Sprintf("%d-terminal-%d", in.ProjectID, in.TerminalID), in.VersionID)
 		if err != nil {
 			return err
 		}
@@ -232,7 +238,7 @@ func (t *terminal) authorSession(in wire.TerminalStart, agent agentConfig) (err 
 		defer func() { err = errors.Join(err, host.remove(context.WithoutCancel(t.ctx), dir, marker, marker+".stop")) }()
 		// setsid -c keeps the remote pseudo-terminal as the Shell's controlling terminal.
 		launch := append([]string{"setsid", "-c"}, groupLaunch(marker)[1:]...)
-		cmd := host.in(t.ctx, dir, append(agent.environment(), terminalType), append(launch, in.Shell))
+		cmd := host.in(t.ctx, dir, append(agent.environment(), terminalType), append(launch, in.Shell), nil)
 		cmd.Args = slices.Insert(cmd.Args, 1, "-tt")
 		return t.session(cmd, func(p *os.Process) error {
 			_, stopErr := host.run(context.WithoutCancel(t.ctx), shellWords(groupStop(marker)))
@@ -281,7 +287,20 @@ func (t *terminal) session(spec *exec.Cmd, stop func(*os.Process) error) error {
 	if err != nil {
 		return err
 	}
-	defer p.Close()
+	// The pseudo-terminal is closed exactly once, and forgotten first, so a resize never reaches a closed one;
+	// closing a ConPTY twice corrupts the process's heap.
+	closed := false
+	release := func() error {
+		t.mu.Lock()
+		t.pty = nil
+		t.mu.Unlock()
+		if closed {
+			return nil
+		}
+		closed = true
+		return p.Close()
+	}
+	defer release()
 	t.mu.Lock()
 	t.pty = p
 	size := t.size
@@ -306,7 +325,7 @@ func (t *terminal) session(spec *exec.Cmd, stop func(*os.Process) error) error {
 	if u, ok := p.(pty.UnixPty); ok {
 		err = errors.Join(err, u.Slave().Close())
 	} else {
-		err = errors.Join(err, p.Close())
+		err = errors.Join(err, release())
 	}
 	<-copied
 	return err
@@ -334,3 +353,9 @@ func (t *terminal) feed(in io.Writer) {
 		}
 	}
 }
+
+// ANSI styles for the line a terminal shows when it could not start.
+const (
+	failedStyle = "\x1b[31m"
+	resetStyle  = "\x1b[0m"
+)

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/MoYoez/openGameBox/internal/api"
@@ -104,6 +105,8 @@ type Choices struct {
 	Tunnel        *TunnelChoice           `json:"tunnel"`
 	ThinkingWords []string                `json:"thinkingWords"`
 	ShareURL      string                  `json:"shareUrl"`
+	// LocalRunner is read only: the Harness the studio runs itself, which the settings cannot remove.
+	LocalRunner string `json:"localRunner"`
 }
 type TunnelChoice struct {
 	Provider  string   `json:"provider"`
@@ -137,7 +140,7 @@ func (t *TunnelChoice) settings(previous *TunnelConfig) *TunnelConfig {
 }
 
 func (cfg Config) Choices(admin bool) Choices {
-	out := Choices{Plugins: make(map[string]PluginChoice), Harnesses: append([]HarnessConfig{}, cfg.Harnesses...), ThinkingWords: append([]string{}, cfg.ThinkingWords...), ShareURL: cfg.ShareURL}
+	out := Choices{Plugins: make(map[string]PluginChoice), Harnesses: append([]HarnessConfig{}, cfg.Harnesses...), ThinkingWords: append([]string{}, cfg.ThinkingWords...), ShareURL: cfg.ShareURL, LocalRunner: cfg.LocalRunner}
 	for i, h := range out.Harnesses {
 		if h.Agents == nil {
 			out.Harnesses[i].Agents = []AgentConfig{}
@@ -204,6 +207,22 @@ func SaveChoices(db *gorm.DB, cfg Config, input Choices) (Config, error) {
 		}
 	}
 	cfg.Plugins, cfg.Harnesses, cfg.Tunnel, cfg.ThinkingWords, cfg.ShareURL = plugins, input.Harnesses, input.Tunnel.settings(cfg.Tunnel), input.ThinkingWords, strings.TrimRight(strings.TrimSpace(input.ShareURL), "/")
+	return save(db, cfg)
+}
+
+var harnessTaken = api.Problem{Status: 409, Message: "这个 Harness ID 已经登记。"}
+
+// AddHarness registers one more Harness with its Agents.
+func AddHarness(db *gorm.DB, cfg Config, h HarnessConfig) (Config, error) {
+	if slices.ContainsFunc(cfg.Harnesses, func(existing HarnessConfig) bool { return existing.ID == h.ID }) {
+		return cfg, harnessTaken
+	}
+	cfg.Harnesses = append(slices.Clone(cfg.Harnesses), h)
+	return save(db, cfg)
+}
+
+// save checks cfg as a whole and writes it as the studio settings.
+func save(db *gorm.DB, cfg Config) (Config, error) {
 	data, err := yaml.Marshal(cfg)
 	if err != nil {
 		return cfg, err
@@ -214,7 +233,7 @@ func SaveChoices(db *gorm.DB, cfg Config, input Choices) (Config, error) {
 		if errors.As(err, &problem) {
 			return cfg, problem
 		}
-		return cfg, settingsInvalid
+		return cfg, api.Problem{Status: settingsInvalid.Status, Message: settingsInvalid.Message + "（" + err.Error() + "）"}
 	}
 	err = db.Model(&Setting{}).Where("name = ?", studioSettingName).Update("yaml", string(data)).Error
 	return cfg, err

@@ -2,6 +2,7 @@ package studio
 
 import (
 	"errors"
+	"github.com/MoYoez/openGameBox/internal/secret"
 	"net/http"
 	"reflect"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/MoYoez/openGameBox/internal/collab"
 	"github.com/MoYoez/openGameBox/internal/deploykey"
 	"github.com/MoYoez/openGameBox/internal/plugin"
+	"github.com/MoYoez/openGameBox/internal/runnerkey"
 	"github.com/MoYoez/openGameBox/internal/settings"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -32,12 +34,15 @@ type setup struct {
 	plugins *plugin.Host
 	rooms   *collab.Service
 	tunnel  *tunnel
-	mu      sync.Mutex
-	cfg     settings.Config
+	master  []byte
+	// box seals the SSH passwords of remote Agents before the settings are saved.
+	box *secret.Box
+	mu  sync.Mutex
+	cfg settings.Config
 }
 
-func registerSetup(v1 *gin.RouterGroup, identity *auth.Service, plugins *plugin.Host, rooms *collab.Service, public *tunnel, cfg settings.Config) error {
-	s := &setup{auth: identity, plugins: plugins, rooms: rooms, tunnel: public, cfg: cfg}
+func registerSetup(v1 *gin.RouterGroup, identity *auth.Service, plugins *plugin.Host, rooms *collab.Service, public *tunnel, cfg settings.Config, master []byte, box *secret.Box) (*setup, error) {
+	s := &setup{auth: identity, plugins: plugins, rooms: rooms, tunnel: public, cfg: cfg, master: master, box: box}
 	err := identity.DB.Transaction(func(tx *gorm.DB) error {
 		state := settings.Setting{Name: setupKey, YAML: setupPending}
 		insert := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&state)
@@ -55,15 +60,16 @@ func registerSetup(v1 *gin.RouterGroup, identity *auth.Service, plugins *plugin.
 		return tx.Model(&state).Update("yaml", setupComplete).Error
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var row settings.Setting
 	if err := identity.DB.Take(&row, "name = ?", setupKey).Error; err != nil {
-		return err
+		return nil, err
 	}
 	identity.SetupDone.Store(row.YAML == setupComplete)
 	v1.GET("/setup", s.read)
 	v1.POST("/setup/admin", s.createAdmin)
+	v1.POST("/harness-registrations", s.register)
 	admin := v1.Group("/setup", identity.Require, func(c *gin.Context) {
 		if !auth.Current(c).Admin {
 			api.Abort(c, adminRequired)
@@ -74,7 +80,17 @@ func registerSetup(v1 *gin.RouterGroup, identity *auth.Service, plugins *plugin.
 	admin.PUT("", s.save)
 	admin.POST("/complete", s.complete)
 	admin.POST("/deploy-key", s.deployKey)
-	return nil
+	// Authors setting up a game's server read the public key the deploy key logs in with.
+	v1.GET("/deploy-key", identity.Require, s.deployKey)
+	admin.POST("/harness-tokens", s.newHarnessToken)
+	admin.POST("/harnesses/:harnessId/gvisor", func(c *gin.Context) {
+		if err := s.rooms.InstallGVisor(c.Param("harnessId")); err != nil {
+			api.Abort(c, err)
+			return
+		}
+		api.Success(c, http.StatusAccepted, nil)
+	})
+	return s, nil
 }
 
 func (s *setup) state(c *gin.Context, admin bool) {
@@ -165,6 +181,11 @@ func (s *setup) save(c *gin.Context) {
 	if !api.ReadJSON(c, &input) {
 		return
 	}
+	for _, h := range input.Harnesses {
+		for _, a := range h.Agents {
+			s.box.SealRemote(a.Remote)
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	previous := s.cfg.Tunnel
@@ -174,6 +195,14 @@ func (s *setup) save(c *gin.Context) {
 	err := s.auth.DB.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
 		var err error
 		if cfg, err = settings.SaveChoices(tx, s.cfg, input); err != nil {
+			return err
+		}
+		ids := make([]string, len(cfg.Harnesses))
+		for i, h := range cfg.Harnesses {
+			ids[i] = h.ID
+		}
+		// A Harness taken out of the settings has to register again to come back.
+		if err = runnerkey.Prune(tx, ids); err != nil {
 			return err
 		}
 		if reflect.DeepEqual(previous, cfg.Tunnel) {

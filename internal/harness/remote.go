@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/MoYoez/openGameBox/internal/settings"
@@ -19,24 +19,26 @@ const knownHostsFile = "known_hosts"
 // OpenSSH prints this when a known host presents a different key.
 const hostKeyChanged = "REMOTE HOST IDENTIFICATION HAS CHANGED"
 
-// remoteHost runs commands on a remote Agent's server through the system ssh client.
-// The first connection records the host key in {workDir}/known_hosts.
+// remoteHost runs commands on a remote Agent's server through the system ssh client, with the
+// ssh_config writeConfig made for it. The first connection records each host key in {workDir}/known_hosts.
 type remoteHost struct {
 	settings.RemoteConfig
-	key, knownHosts string
+	key, knownHosts, config string
+	// env is what ssh needs to answer password prompts; empty when every hop uses the deploy key.
+	env []string
 }
 
-func (r *runner) remoteHost(a agentConfig) *remoteHost {
-	return &remoteHost{*a.Remote, filepath.Join(r.cfg.WorkDir, deployKeyFile), filepath.Join(r.cfg.WorkDir, knownHostsFile)}
+func (r *runner) remoteHost(a agentConfig) (*remoteHost, error) {
+	h := &remoteHost{RemoteConfig: *a.Remote, key: filepath.Join(r.cfg.WorkDir, deployKeyFile), knownHosts: filepath.Join(r.cfg.WorkDir, knownHostsFile)}
+	return h, h.writeConfig(r.cfg.WorkDir)
 }
 
 // command runs script in a remote bash login shell, so PATH set by the profile (nvm and
 // the like) applies. Its stdin and stdout are the SSH channel.
-func (h *remoteHost) command(ctx context.Context, script string) *exec.Cmd {
-	return exec.CommandContext(ctx, "ssh", "-i", h.key, "-p", strconv.Itoa(h.Port),
-		"-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=accept-new",
-		"-o", `UserKnownHostsFile="`+filepath.ToSlash(h.knownHosts)+`"`,
-		h.User+"@"+h.Host, "bash -lc "+shellQuote(script))
+func (h *remoteHost) command(ctx context.Context, script string, sshArgs ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "ssh", append(append([]string{"-F", h.config}, sshArgs...), targetAlias, "bash -lc "+shellQuote(script))...)
+	cmd.Env = append(os.Environ(), h.env...)
+	return cmd
 }
 
 func (h *remoteHost) run(ctx context.Context, script string) (string, error) {
@@ -64,6 +66,27 @@ func (h *remoteHost) checkout(ctx context.Context, repo, name, version string) (
 		"; cd "+dir+"; git checkout --quiet --detach "+shellQuote(version)+"; pwd")
 }
 
+// init creates the empty repository workDir/name and returns its absolute path.
+func (h *remoteHost) init(ctx context.Context, name string) (string, error) {
+	dir := remotePath(path.Join(h.WorkDir, name))
+	return h.run(ctx, "set -e; mkdir -p "+dir+"; git init --quiet "+dir+"; cd "+dir+"; pwd")
+}
+
+// url addresses the repository at the absolute path dir on the server for git over SSH.
+func (h *remoteHost) url(dir string) string {
+	return "ssh://" + targetAlias + dir
+}
+
+// git runs git in dir on this machine, reaching the server with the deploy key and known_hosts.
+func (h *remoteHost) git(ctx context.Context, dir string, args ...string) (string, error) {
+	ssh := "ssh -F " + shellQuote(filepath.ToSlash(h.config))
+	out, err := gitWith(ctx, dir, append([]string{"GIT_SSH_COMMAND=" + ssh}, h.env...), args...)
+	if err != nil && strings.Contains(err.Error(), hostKeyChanged) {
+		return "", h.failure(hostKeyChanged, err)
+	}
+	return out, err
+}
+
 // workspace creates an empty directory workDir/name and returns its absolute path.
 func (h *remoteHost) workspace(ctx context.Context, name string) (string, error) {
 	dir := remotePath(path.Join(h.WorkDir, name))
@@ -75,9 +98,24 @@ func (h *remoteHost) remove(ctx context.Context, dirs ...string) error {
 	return err
 }
 
-// in runs argv with env in dir on the remote server.
-func (h *remoteHost) in(ctx context.Context, dir string, env, argv []string) *exec.Cmd {
-	return h.command(ctx, "cd "+shellQuote(dir)+" && exec env "+shellWords(env)+" "+shellWords(argv))
+// in runs argv with env in dir on the remote server: directly, or in a Docker container from the
+// server's image, with gVisor's runtime for isolated. The container sees dir and mounts at the same paths;
+// sshArgs go to the ssh client, such as the forward that brings the studio tools to the server.
+func (h *remoteHost) in(ctx context.Context, dir string, env, argv, mounts []string, sshArgs ...string) *exec.Cmd {
+	if h.Sandbox == "" {
+		return h.command(ctx, "cd "+shellQuote(dir)+" && exec env "+shellWords(env)+" "+shellWords(argv), sshArgs...)
+	}
+	args := []string{"docker", "run", "--rm", "-i", "-w", dir}
+	for _, m := range append([]string{dir}, mounts...) {
+		args = append(args, "-v", m+":"+m)
+	}
+	if h.Sandbox == "isolated" {
+		args = append(args, "--runtime=runsc")
+	}
+	for _, e := range env {
+		args = append(args, "-e", e)
+	}
+	return h.command(ctx, "exec "+shellWords(append(append(args, h.Image), argv...)), sshArgs...)
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

@@ -2,27 +2,20 @@ package collab
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
+
+	"github.com/MoYoez/openGameBox/internal/wire"
 )
 
-// featurePrefix names the branch each piece of work lands on before the author merges it into main.
-const featurePrefix = "opengamebox-feat/"
+// fileEditName names the branch of an author's own edit, which no Agent names.
+const fileEditName = "file-edit"
 
-// featureLimit is the longest feature name taken from the request, in characters.
-const featureLimit = 20
-
-var branchUnsafe = regexp.MustCompile(`[\s~^:?*\[\]\\@{}"'<>|/.,，。！？、；：（）()#+=!$%&;\x60]+`)
-
-// featureBranch names a new branch after what the author asked for. The counter keeps names unique.
-func featureBranch(request string, n uint64) string {
-	name := []rune(strings.Trim(branchUnsafe.ReplaceAllString(strings.TrimSpace(request), "-"), "-"))
-	if len(name) > featureLimit {
-		name = name[:featureLimit]
+// namedBranch reports whether branch is the feature branch numbered n under an English feature name.
+func namedBranch(branch string, n uint64) bool {
+	suffix := fmt.Sprintf("-%d", n)
+	if !strings.HasPrefix(branch, wire.FeaturePrefix) || !strings.HasSuffix(branch, suffix) {
+		return false
 	}
-	short := strings.Trim(string(name), "-")
-	if short == "" {
-		short = "改动"
-	}
-	return fmt.Sprintf("%s%s-%d", featurePrefix, short, n)
+	name := strings.TrimSuffix(strings.TrimPrefix(branch, wire.FeaturePrefix), suffix)
+	return len(name) <= wire.FeatureNameLimit && wire.FeatureName.MatchString(name)
 }

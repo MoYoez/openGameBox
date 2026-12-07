@@ -6,6 +6,7 @@ pluginDir: ./plugins
 projectTemplate: ./template
 harnesses:
   - { id: desktop, name: 本机 }
+localRunner: desktop
 plugins:
   auth-local: { config: { registration: true } }
   ~auth-github:

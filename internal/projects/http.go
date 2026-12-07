@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/MoYoez/openGameBox/internal/auth"
+	"github.com/MoYoez/openGameBox/internal/secret"
 	"net/http"
 	"strconv"
 	"strings"
@@ -18,8 +19,10 @@ import (
 )
 
 type handler struct {
-	db      *gorm.DB
-	repos   *repo.Store
+	db    *gorm.DB
+	repos *repo.Store
+	// box seals the SSH passwords of a project's server before they are stored.
+	box     *secret.Box
 	updated func(Detail)
 }
 
@@ -32,8 +35,8 @@ var (
 	templateNotFound = api.Problem{Status: http.StatusNotFound, Message: "没有这个模板。"}
 )
 
-func RegisterRoutes(routes, templates, shares, orgs, play, published *gin.RouterGroup, db *gorm.DB, repos *repo.Store, updated func(Detail)) *gin.RouterGroup {
-	h := handler{db: db, repos: repos, updated: updated}
+func RegisterRoutes(routes, templates, shares, orgs, play, published *gin.RouterGroup, db *gorm.DB, repos *repo.Store, box *secret.Box, updated func(Detail)) *gin.RouterGroup {
+	h := handler{db: db, repos: repos, box: box, updated: updated}
 	routes.GET("", h.list)
 	templates.GET("", func(c *gin.Context) { api.Success(c, http.StatusOK, repos.Templates) })
 	templates.GET("/:id/preview", func(c *gin.Context) {
@@ -45,6 +48,7 @@ func RegisterRoutes(routes, templates, shares, orgs, play, published *gin.Router
 		c.File(preview)
 	})
 	routes.POST("", h.create)
+	routes.POST("/import", h.importProject)
 	project := routes.Group("/:id", h.load)
 	project.GET("", h.get)
 	project.PATCH("", h.rename)
@@ -237,6 +241,7 @@ func (h handler) rename(c *gin.Context) {
 				api.Abort(c, badServer)
 				return
 			}
+			h.box.SealRemote(p.Server)
 		}
 		columns = append(columns, "server")
 	}

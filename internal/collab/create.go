@@ -92,6 +92,10 @@ func (s *Service) newMessage(c *gin.Context) {
 	defer s.mu.Unlock()
 	id := projectID(c)
 	ctx := c.Request.Context()
+	if e := s.inScope(c, in.HarnessID); e != nil {
+		api.Abort(c, e)
+		return
+	}
 	agent, e := s.selected(in.HarnessID, in.AgentID)
 	if e != nil {
 		api.Abort(c, e)
@@ -141,7 +145,7 @@ func (s *Service) newMessage(c *gin.Context) {
 			return e
 		}
 		if kind == "build" {
-			if e := s.branch(ctx, tx, &t, in.Text); e != nil {
+			if e := s.branch(ctx, tx, &t, ""); e != nil {
 				return e
 			}
 		}
@@ -282,7 +286,9 @@ func (s *Service) gitTask(ctx context.Context, t *Task, in request) error {
 
 // branch continues the draft whose tip the task starts from, so each change moves that
 // branch forward by one commit. Starting from main opens a feature branch named after the request.
-func (s *Service) branch(ctx context.Context, tx *gorm.DB, t *Task, request string) error {
+// branch puts the task on the feature branch it continues, or opens a new one named name. An empty
+// name only reserves the number: the Agent names the branch when it finishes.
+func (s *Service) branch(ctx context.Context, tx *gorm.DB, t *Task, name string) error {
 	if t.Branch != "" {
 		return nil
 	}
@@ -309,7 +315,10 @@ func (s *Service) branch(ctx context.Context, tx *gorm.DB, t *Task, request stri
 	if result.RowsAffected != 1 {
 		return errors.New("missing project draft counter")
 	}
-	t.Branch = featureBranch(request, counter.NextDraft-1)
+	t.BranchNumber = counter.NextDraft - 1
+	if name != "" {
+		t.Branch = wire.FeatureBranch(name, t.BranchNumber)
+	}
 	return nil
 }
 func (s *Service) newTask(c *gin.Context) {
@@ -399,6 +408,9 @@ func (s *Service) newTask(c *gin.Context) {
 			}
 			t.ConversationID = conv.ID
 		}
+		if e := s.inScope(c, t.HarnessID); e != nil {
+			return e
+		}
 		agent, e := s.selected(t.HarnessID, t.AgentID)
 		if e != nil {
 			return e
@@ -417,20 +429,13 @@ func (s *Service) newTask(c *gin.Context) {
 				return e
 			}
 		}
-		feature := in.Text
-		if in.Kind == "build" {
-			var request Message
-			if e := tx.Take(&request, "id = ?", reply.ReplyToID).Error; e != nil {
-				return e
-			}
-			// A confirmed plan names its branch after its own summary; the request may only say "go on".
-			feature = request.Text
-			if reply.Plan.Summary != "" {
-				feature = reply.Plan.Summary
-			}
+		// The Agent names the branch of its own work; a git operation is named after what it does.
+		var name string
+		if t.Kind == "git" {
+			name = t.Operation + "-" + t.SubjectID[:7]
 		}
 		if t.Kind != "rebuild" {
-			if e = s.branch(ctx, tx, &t, feature); e != nil {
+			if e = s.branch(ctx, tx, &t, name); e != nil {
 				return e
 			}
 		}

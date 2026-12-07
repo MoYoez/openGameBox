@@ -109,7 +109,29 @@ func (s *Store) Register(router *gin.Engine) error {
 		return e
 	}
 	backend := &cgi.Handler{Path: git, Root: "/git", Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + filepath.Join(s.Dir, "repos"), "GIT_HTTP_EXPORT_ALL=1"}}
-	router.Any("/git/*path", gin.WrapH(backend))
+	router.Any("/git/*path", func(c *gin.Context) {
+		// git sends a push larger than its http.postBuffer in chunks, which CGI cannot pass on, so the
+		// body is written to a file first and handed to git http-backend with its length.
+		if c.Request.ContentLength < 0 && len(c.Request.TransferEncoding) > 0 {
+			f, err := os.CreateTemp(s.Dir, ".push-")
+			if err != nil {
+				api.Abort(c, err)
+				return
+			}
+			defer os.Remove(f.Name())
+			defer f.Close()
+			n, err := io.Copy(f, c.Request.Body)
+			if err == nil {
+				_, err = f.Seek(0, io.SeekStart)
+			}
+			if err != nil {
+				api.Abort(c, err)
+				return
+			}
+			c.Request.Body, c.Request.ContentLength, c.Request.TransferEncoding = f, n, nil
+		}
+		backend.ServeHTTP(c.Writer, c.Request)
+	})
 	return nil
 }
 
