@@ -20,7 +20,7 @@ export function StudioShell() {
   const editor = useQuery({ queryKey: [...setupKey, 'admin'], queryFn: getSetup, enabled: resume })
   // Without an account, a share link still opens its project to read.
   const path = useRouterState({ select: state => state.location.pathname })
-  const visitor = me.data === null && (path.startsWith('/share/') || (!!shareToken() && path.startsWith('/projects/')))
+  const visitor = me.data === null && (path.startsWith('/share/') || path.startsWith('/c/') || (!!shareToken() && path.startsWith('/projects/')))
   return <div className="studio-shell">
     <header className="masthead">
       <Link className="brand" to="/" aria-label="openGameBox Studio 创作室首页">

@@ -26,6 +26,8 @@ func RegisterRoutes(router *gin.Engine) error {
 	router.GET("/", page)
 	router.GET("/projects/:id", page)
 	router.GET("/admin", page)
+	router.GET("/c/:token", page)
+	router.GET("/share/:token", page)
 	router.StaticFS("/assets", http.FS(assets))
 	return nil
 }

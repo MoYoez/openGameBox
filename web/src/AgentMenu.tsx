@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import '@material/web/ripple/ripple.js'
 import { Bot, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react'
+import { Switch } from './controls'
 import type { AgentOption, Harness } from './api'
 
 function Option({ selected, disabled, onPick, children, detail }: { selected: boolean; disabled?: boolean; onPick: () => void; children: ReactNode; detail?: ReactNode }) {
@@ -44,6 +45,8 @@ interface AgentMenuProps {
   agentKey?: string
   model?: AgentOption
   effort?: AgentOption
+  // speed is the Agent's optional fast mode, an on and off option.
+  speed?: AgentOption
   picks: Record<string, string>
   pending: boolean
   onAgent: (key: string) => void
@@ -51,7 +54,7 @@ interface AgentMenuProps {
 }
 
 // AgentMenu shows the model on the composer. Inside are the models, the reasoning effort and, two levels down, the Harness.
-export function AgentMenu({ harnesses, agentKey, model, effort, picks, pending, onAgent, onOption }: AgentMenuProps) {
+export function AgentMenu({ harnesses, agentKey, model, effort, speed, picks, pending, onAgent, onOption }: AgentMenuProps) {
   const id = useId()
   const trigger = useRef<HTMLButtonElement>(null)
   const menu = useRef<HTMLDivElement>(null)
@@ -97,6 +100,8 @@ export function AgentMenu({ harnesses, agentKey, model, effort, picks, pending, 
           </div>)}
         </section>}
         {effort && <EffortSlider option={effort} value={picks[effort.id]} onChange={value => onOption(effort.id, value)} />}
+        {speed && <div className="agent-menu-speed"><span>{speed.name}<small>可选</small></span>
+          <Switch label={speed.name} checked={picks[speed.id] === 'on'} onChange={on => onOption(speed.id, on ? 'on' : 'off')} /></div>}
         {agent && <NextRow icon={<Bot size={15} />} label="Agent" value={`${agent.item.name}（${agent.harness.name}）`} onOpen={() => setAgents(true)} />}
       </>}
       {agents && <>

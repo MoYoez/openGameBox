@@ -1,13 +1,16 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { ClipboardEvent, DragEvent, FormEvent, ReactNode } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import '@material/web/button/filled-button.js'
 import '@material/web/ripple/ripple.js'
 import { sendKey, submitOnSendKey } from './GameIdea'
-import { listFiles } from './api'
-import type { Attachment, ChatMode, CustomSkill, ImportSourceId, Skill } from './api'
+import { assetFile, assetsKey, attachmentDrag, dragAttachment, listAssets, listFiles, uploadAsset } from './api'
+import type { AssetScope, Attachment, ChatMode, CustomSkill, ImportSourceId, Skill } from './api'
+import { Choice } from './controls'
 import { scopeLabel } from './Skills'
-import { Bot, ListChecks, Plus, SendHorizontal, Square } from 'lucide-react'
+import { Bot, ListChecks, Music, Plus, SendHorizontal, Square } from 'lucide-react'
+
+export const assetScopeLabel: Record<AssetScope, string> = { personal: '个人', project: '项目', org: '组织' }
 import { TargetSummary, targetDetail } from './pick'
 import { ImagePreview } from './ImagePreview'
 import { AttachmentChip } from './Attachment'
@@ -61,7 +64,7 @@ const readImage = (file: File) => new Promise<Attachment>((resolve, reject) => {
 })
 
 const chipKey = (item: Attachment) =>
-  item.kind === 'image' || item.kind === 'upload' ? `${item.kind}:${item.name}:${item.data.length}` : item.kind === 'skill' ? `skill:${item.id}`
+  item.kind === 'image' || item.kind === 'upload' ? `${item.kind}:${item.name}:${item.data.length}` : item.kind === 'skill' || item.kind === 'asset' ? `${item.kind}:${item.id}`
     : item.kind === 'file' ? `file:${item.versionId}:${item.path}` : `link:${item.url}`
 
 interface TargetChipProps {
@@ -188,7 +191,12 @@ export function Composer(props: ComposerProps) {
     onDraftApplied()
   }, [draft])
   const [problem, setProblem] = useState<string>()
-  const [panel, setPanel] = useState<'root' | 'files' | ImportSource>('root')
+  const [panel, setPanel] = useState<'root' | 'files' | 'assets' | ImportSource>('root')
+  const [assetScope, setAssetScope] = useState<AssetScope>('project')
+  const library = useQuery({ queryKey: assetsKey(projectId), queryFn: () => listAssets(projectId), enabled: panel === 'assets' })
+  const assetUpload = useRef<HTMLInputElement>(null)
+  const client = useQueryClient()
+  const addAsset = useMutation({ mutationFn: (file: File) => uploadAsset(projectId, file, assetScope), onSuccess: () => client.invalidateQueries({ queryKey: assetsKey(projectId) }) })
   const [query, setQuery] = useState('')
   const [link, setLink] = useState('')
   const menu = useRef<HTMLDivElement>(null)
@@ -224,6 +232,11 @@ export function Composer(props: ComposerProps) {
     onInjected()
   }, [inject])
   const [slashAt, setSlashAt] = useState(0)
+  const slashMenu = useRef<HTMLUListElement>(null)
+  // The highlighted command stays in view while the arrow keys move through a list taller than its menu.
+  useEffect(() => {
+    slashMenu.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
+  }, [slashAt])
   const slash = /^\/(\S*)$/.exec(text)?.[1]
   // Later entries win a name: Agent skills, then built-in commands, then the author's account skills, then project skills.
   const named = new Map<string, SlashCommand & { badge?: string }>()
@@ -284,6 +297,12 @@ export function Composer(props: ComposerProps) {
     }
   }
   function drop(event: DragEvent<HTMLFormElement>) {
+    const dragged = event.dataTransfer.getData(attachmentDrag)
+    if (dragged) {
+      event.preventDefault()
+      add(JSON.parse(dragged))
+      return
+    }
     if (!event.dataTransfer.files.length) return
     event.preventDefault()
     addImages([...event.dataTransfer.files])
@@ -297,9 +316,13 @@ export function Composer(props: ComposerProps) {
       return
     }
     if ((!message && !noted) || !ready || pending) return
-    await onSend(message, attachments)
+    // The box empties at once and gets the words back if sending fails; the error shows below it.
     setText('')
     setAttachments([])
+    await onSend(message, attachments).catch(() => {
+      setText(message)
+      setAttachments(attachments)
+    })
   }
   function submitLink(source: ImportSource) {
     if (!source.pattern.test(link.trim())) {
@@ -323,7 +346,7 @@ export function Composer(props: ComposerProps) {
     <textarea ref={input} value={text} rows={3} aria-label="发给 Agent 的消息" readOnly={pending}
       placeholder={picked.length ? '整体还想补充什么？可以不填，发送后按批注直接修改' : placeholder[effective]}
       onChange={event => { setText(event.target.value); setSlashAt(0) }} onKeyDown={slashKey} onPaste={paste} />
-    {slash !== undefined && suggestions.length > 0 && <ul className="slash-menu popover-surface" role="listbox" aria-label="指令">
+    {slash !== undefined && suggestions.length > 0 && <ul ref={slashMenu} className="slash-menu popover-surface" role="listbox" aria-label="指令">
       {suggestions.map((item, index) => <li key={item.name} role="option" aria-selected={index === slashAt}
         onMouseDown={event => { event.preventDefault(); runSlash(item) }} onMouseEnter={() => setSlashAt(index)}>
         <b className="mono">/{item.name}</b><span>{item.description}</span>{item.badge && <small>{item.badge}</small>}
@@ -373,6 +396,9 @@ export function Composer(props: ComposerProps) {
         <button type="button" className="attach-item" onClick={() => { close(); onStartPick() }}>
           <md-ripple aria-hidden="true" /><b>游戏元素</b><span>在试玩画面里点选元素或圈出区域</span>
         </button>
+        <button type="button" className="attach-item" onClick={() => setPanel('assets')}>
+          <md-ripple aria-hidden="true" /><b>资源库</b><span>个人、项目和组织的图片与声音</span>
+        </button>
         <button type="button" className="attach-item" onClick={() => setPanel('files')}>
           <md-ripple aria-hidden="true" /><b>工程文件</b><span>从 {versionId.slice(0, 7)} 里选文件</span>
         </button>
@@ -381,13 +407,35 @@ export function Composer(props: ComposerProps) {
           <md-ripple aria-hidden="true" /><b>{item.label}</b><span>粘贴链接，Agent 会通过 {item.label} MCP 读取</span>
         </button>)}
       </>}
+      {panel === 'assets' && <>
+        <button type="button" className="attach-back" onClick={() => setPanel('root')}><md-ripple aria-hidden="true" />‹ 资源库</button>
+        <div className="asset-upload">
+          <Choice label="存到" value={assetScope} onChange={setAssetScope} options={[{ value: 'personal', label: '个人' }, { value: 'project', label: '项目' }, { value: 'org', label: '组织' }]} />
+          <button type="button" className="tool-button" disabled={addAsset.isPending} onClick={() => assetUpload.current!.click()}>
+            <md-ripple aria-hidden="true" />{addAsset.isPending ? '正在上传…' : '上传'}
+          </button>
+          <input ref={assetUpload} type="file" accept="image/*,audio/*" hidden onChange={event => { addAsset.mutate(event.target.files![0]); event.target.value = '' }} />
+        </div>
+        {addAsset.isError && <p className="attach-empty error">{addAsset.error.message}</p>}
+        <div className="attach-files">
+          {library.isPending && <p className="attach-empty">正在读取…</p>}
+          {library.isError && <p className="attach-empty error">{library.error.message}</p>}
+          {library.data?.length === 0 && <p className="attach-empty">资源库还是空的</p>}
+          {library.data?.map(asset => <button key={asset.id} type="button" className="attach-item" draggable
+            onDragStart={event => dragAttachment(event, { kind: 'asset', id: String(asset.id), name: asset.name })} onClick={() => { add({ kind: 'asset', id: String(asset.id), name: asset.name }); close() }}>
+            <md-ripple aria-hidden="true" />{asset.kind === 'image' ? <img className="asset-thumb" src={assetFile(asset.id)} alt="" /> : <Music size={16} />}
+            <b>{asset.name}</b><small>{assetScopeLabel[asset.scope]}</small>
+          </button>)}
+        </div>
+      </>}
       {panel === 'files' && <>
         <button type="button" className="attach-back" onClick={() => setPanel('root')}><md-ripple aria-hidden="true" />‹ 工程文件</button>
         <input className="attach-search" value={query} autoFocus placeholder="搜索文件" onChange={event => setQuery(event.target.value)} />
         <div className="attach-files">
           {files.isPending && <p className="attach-empty">正在读取…</p>}
           {files.isError && <p className="attach-empty error">{files.error.message}</p>}
-          {shownFiles.map(path => <button key={path} type="button" className="attach-item mono" onClick={() => { add({ kind: 'file', versionId, path }); close() }}>
+          {shownFiles.map(path => <button key={path} type="button" className="attach-item mono" draggable
+            onDragStart={event => dragAttachment(event, { kind: 'file', versionId, path })} onClick={() => { add({ kind: 'file', versionId, path }); close() }}>
             <md-ripple aria-hidden="true" />{path}
           </button>)}
         </div>

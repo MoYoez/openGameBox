@@ -1,9 +1,9 @@
-import { useEffect, useId, useRef } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import '@material/web/ripple/ripple.js'
 import { Terminal as Xterm } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
-import { Plus, SquareTerminal, X } from 'lucide-react'
+import { MessageSquareQuote, Plus, SquareTerminal, X } from 'lucide-react'
 import type { Terminal, TerminalSize } from './api'
 
 export interface Shell {
@@ -23,9 +23,15 @@ interface TerminalPaneProps {
   onInput: (id: number, data: string) => void
   onResize: (id: number, size: TerminalSize) => void
   onClose: (id: number) => void
+  // onQuote brings the text selected in the terminal into the composer.
+  onQuote: (text: string) => void
 }
 
-export function TerminalPane({ terminals, outputs, active, shells, ready, error, onSelect, onOpen, onInput, onResize, onClose }: TerminalPaneProps) {
+// closedKey keeps the terminals the author closed, by ID, so they stay closed after a reload.
+const closedKey = 'opengamebox.terminals.closed'
+
+export function TerminalPane({ terminals, outputs, active, shells, ready, error, onSelect, onOpen, onInput, onResize, onClose, onQuote }: TerminalPaneProps) {
+  const [selected, setSelected] = useState('')
   const menuId = useId()
   const add = useRef<HTMLButtonElement>(null)
   const menu = useRef<HTMLDivElement>(null)
@@ -33,7 +39,11 @@ export function TerminalPane({ terminals, outputs, active, shells, ready, error,
   const xterm = useRef<{ term: Xterm; fit: FitAddon }>(null)
   // written is how much of the shown terminal's output the emulator has drawn.
   const written = useRef<{ id?: number; length: number }>({ length: 0 })
-  const sessions = terminals.filter(item => item.state === 'running' || item.source === 'agent')
+  // A terminal that ended with an error stays, so its author reads why; one that ended cleanly goes away.
+  // closed are the terminals the author closed here; they go away whatever their exit code.
+  const [closed, setClosed] = useState<number[]>(() => JSON.parse(localStorage.getItem(closedKey) ?? '[]'))
+  const close = (id: number) => setClosed(list => { const next = [...list, id]; localStorage.setItem(closedKey, JSON.stringify(next)); return next })
+  const sessions = terminals.filter(item => !closed.includes(item.id) && (item.state === 'running' || item.source === 'agent' || (item.exitCode ?? 0) !== 0))
   const shown = sessions.find(item => item.id === active) ?? sessions.at(-1)
   const output = shown ? outputs[shown.id] : undefined
   const writable = shown?.source === 'author' && shown.state === 'running'
@@ -47,6 +57,9 @@ export function TerminalPane({ terminals, outputs, active, shells, ready, error,
     const fit = new FitAddon()
     term.loadAddon(fit)
     term.open(screen.current!)
+    const selection = term.onSelectionChange(() => setSelected(term.getSelection().trim()))
+    // The prompt icons come from a font loaded on first use; the screen is drawn again once it is there.
+    document.fonts.load('13px "Symbols Nerd Font Mono"', '\ue0b0').then(() => term.refresh(0, term.rows - 1))
     fit.fit()
     xterm.current = { term, fit }
     const typed = term.onData(data => {
@@ -59,7 +72,7 @@ export function TerminalPane({ terminals, outputs, active, shells, ready, error,
     })
     const observer = new ResizeObserver(() => fit.fit())
     observer.observe(screen.current!)
-    return () => { observer.disconnect(); typed.dispose(); resized.dispose(); term.dispose() }
+    return () => { observer.disconnect(); typed.dispose(); resized.dispose(); selection.dispose(); term.dispose() }
   }, [])
 
   useEffect(() => {
@@ -99,7 +112,7 @@ export function TerminalPane({ terminals, outputs, active, shells, ready, error,
         <span className="terminal-source">{item.source === 'agent' ? 'Agent' : item.shell}</span>
         {item.source === 'agent' && <span className="mono">{item.command}</span>}
         {item.source === 'author' && <button type="button" className="tab-close" aria-label="关闭终端" data-tip="关闭终端"
-          onClick={event => { event.stopPropagation(); onClose(item.id) }}><X size={11} /></button>}
+          onClick={event => { event.stopPropagation(); close(item.id); if (item.state === 'running') onClose(item.id) }}><X size={11} /></button>}
       </span>)}
       <button ref={add} type="button" className="icon-action small terminal-add" aria-label="新建终端" data-tip="新建终端" disabled={!ready}
         popoverTarget={menuId} onClick={event => event.stopPropagation()}><md-ripple aria-hidden="true" /><Plus size={14} /></button>
@@ -117,6 +130,8 @@ export function TerminalPane({ terminals, outputs, active, shells, ready, error,
     </div>
     <div className="terminal-body">
       <div ref={screen} className="terminal-screen" data-selectable />
+      {selected && <button type="button" className="tool-button terminal-quote" onMouseDown={event => event.preventDefault()}
+        onClick={() => { onQuote(selected); xterm.current!.term.clearSelection() }}><md-ripple aria-hidden="true" /><MessageSquareQuote size={14} />带入对话</button>}
       {!shown && <p className="terminal-hint">{ready ? '点上方的 + 选择 Shell，在当前 HEAD 的工作目录里新建终端。' : '没有在线的 Agent，无法新建终端。'}</p>}
       {shown && output === undefined && <p className="terminal-hint">正在读取输出…</p>}
     </div>

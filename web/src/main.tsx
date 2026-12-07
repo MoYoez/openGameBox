@@ -6,6 +6,8 @@ import { createRootRoute, createRoute, createRouter, RouterProvider } from '@tan
 import { StudioShell } from './StudioShell'
 import { GameIdea } from './GameIdea'
 import { GameDetails } from './GameDetails'
+import { SharedConversation } from './ConversationShare'
+import { ErrorView } from './ErrorView'
 import '@fontsource/ubuntu/400.css'
 import '@fontsource/ubuntu/500.css'
 import '@fontsource/noto-sans-sc/400.css'
@@ -26,7 +28,8 @@ const home = createRoute({ getParentRoute: () => rootRoute, path: '/', component
 const game = createRoute({ getParentRoute: () => rootRoute, path: '/projects/$projectId', component: GameDetails })
 const admin = createRoute({ getParentRoute: () => rootRoute, path: '/admin', component: AdminPage })
 const share = createRoute({ getParentRoute: () => rootRoute, path: '/share/$token', component: ShareOpen })
-const router = createRouter({ routeTree: rootRoute.addChildren([home, game, admin, share]) })
+const sharedConversation = createRoute({ getParentRoute: () => rootRoute, path: '/c/$token', component: SharedConversation })
+const router = createRouter({ routeTree: rootRoute.addChildren([home, game, admin, share, sharedConversation]), defaultErrorComponent: ErrorView })
 
 declare module '@tanstack/react-router' {
   interface Register { router: typeof router }

@@ -1,4 +1,4 @@
-export type AtomId = 'talk' | 'play' | 'history' | 'terminal' | 'logs'
+export type AtomId = 'talk' | 'play' | 'file' | 'history' | 'terminal' | 'logs'
 export type Zone = 'center' | 'left' | 'right' | 'top' | 'bottom'
 
 export interface Pane {
@@ -12,15 +12,19 @@ export interface Column {
   panes: Pane[]
 }
 
-export const atomOrder: AtomId[] = ['talk', 'play', 'history', 'terminal', 'logs']
+export const atomOrder: AtomId[] = ['talk', 'play', 'file', 'history', 'terminal', 'logs']
 export const maxPanes = 3
 const minShare = 0.15
 const edgeShare = 0.25
 
 export const defaultLayout: Column[] = [
   { size: 0.6, panes: [{ tabs: ['talk', 'terminal'], active: 'talk', size: 1 }] },
-  { size: 0.4, panes: [{ tabs: ['play', 'history', 'logs'], active: 'play', size: 1 }] },
+  { size: 0.4, panes: [{ tabs: ['play', 'file', 'history', 'logs'], active: 'play', size: 1 }] },
 ]
+
+// withFile adds the file tab, next to play, to a layout saved before files opened in a pane.
+export const withFile = (columns: Column[]) => columns.some(column => column.panes.some(pane => pane.tabs.includes('file'))) ? columns
+  : columns.map(column => ({ ...column, panes: column.panes.map(pane => pane.tabs.includes('play') ? { ...pane, tabs: [...pane.tabs, 'file' as AtomId] } : pane) }))
 
 export const paneCount = (columns: Column[]) => columns.reduce((count, column) => count + column.panes.length, 0)
 

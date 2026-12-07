@@ -1,3 +1,5 @@
+import { ScopedRunner } from './SetupAgents'
+import { createScopedToken } from './api'
 import { useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -75,6 +77,9 @@ export function ProfileDialog({ me, dialog }: { me: Author; dialog: React.RefObj
           <Choice label="发送消息" value={send} onChange={value => { setSend(value); setSendKey(value) }}
             options={[{ value: 'enter', label: 'Enter 发送' }, { value: 'ctrl-enter', label: 'Ctrl + Enter 发送' }]} />
         </div>
+      </Section>
+      <Section title="个人 runner">
+        <ScopedRunner hint="在你自己的机器上运行这条命令，注册的 runner 只接你发起的任务。命令只能用一次。" issue={() => createScopedToken('/v1/me/harness-tokens')} />
       </Section>
       {local?.passwordUrl && hasLocal && <Section title="修改密码">
         <form className="profile-form" onSubmit={submit(() => secret.mutate())}>

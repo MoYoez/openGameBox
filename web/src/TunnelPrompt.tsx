@@ -3,7 +3,7 @@ import type { FormEvent } from 'react'
 import '@material/web/ripple/ripple.js'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Globe } from 'lucide-react'
-import { getSetup, meKey, saveSetup, setupKey } from './api'
+import { getSetup, getTunnel, meKey, saveSetup, setupKey } from './api'
 import type { Author, SetupSettings } from './api'
 import { Choice } from './controls'
 
@@ -12,10 +12,10 @@ type Way = 'quick' | 'ngrok' | 'own'
 // TunnelPrompt shows when links point at this machine's loopback address, which nobody else can
 // open, and offers to switch to a public link: a temporary Cloudflare address, ngrok, or an address
 // the author forwards with a tool of their own, such as SakuraFRP or frp. A tunnel starts at once.
-export function TunnelPrompt() {
+export function TunnelPrompt({ title = '这个链接只有这台电脑能打开', purpose = '要发给别人' }: { title?: string; purpose?: string }) {
   const client = useQueryClient()
   // Only an instance admin can turn on the public link.
-  const admin = client.getQueryData<Author>(meKey)!.admin
+  const admin = client.getQueryData<Author | null>(meKey)?.admin === true
   const setup = useQuery({ queryKey: setupKey, queryFn: getSetup, enabled: admin })
   const [way, setWay] = useState<Way>('quick')
   const [token, setToken] = useState('')
@@ -35,9 +35,9 @@ export function TunnelPrompt() {
   }
 
   return <section className="tunnel-prompt">
-    <p><Globe size={14} /><b>这个链接只有这台电脑能打开</b></p>
-    {!admin ? <p className="faint">要发给别人，请管理员开启公开链接。</p> : <form onSubmit={submit}>
-      <p className="faint">要发给别人，换成公开链接：</p>
+    <p><Globe size={14} /><b>{title}</b></p>
+    {!admin ? <p className="faint">{purpose}，请管理员开启公开链接。</p> : <form onSubmit={submit}>
+      <p className="faint">{purpose}，换成公开链接：</p>
       <Choice label="公开方式" value={way} onChange={next => { setWay(next); save.reset() }} options={[
         { value: 'quick', label: '临时链接', tip: 'Cloudflare 匿名临时地址，不用注册' },
         { value: 'ngrok', label: 'ngrok', tip: '用自己的 ngrok 账号' },
@@ -59,6 +59,13 @@ export function TunnelPrompt() {
       </button>
     </form>}
   </section>
+}
+
+// useStudioAddress is where other machines reach this studio: its public link, the share address, or this page.
+export function useStudioAddress() {
+  const tunnel = useQuery({ queryKey: ['tunnel'], queryFn: getTunnel })
+  const setup = useQuery({ queryKey: setupKey, queryFn: getSetup })
+  return tunnel.data?.publicUrl ?? (setup.data?.settings.shareUrl || location.origin)
 }
 
 // loopback reports whether an address only opens on this machine.

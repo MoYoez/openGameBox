@@ -60,8 +60,18 @@ export const logout = () => request<null>('/v1/auth/logout', { method: 'POST' })
 export type Sandbox = 'local' | 'docker' | 'isolated' | 'remote'
 export type AgentPreset = 'codex' | 'claude-code' | 'deepseek' | 'custom'
 
-// Remote is an SSH destination where the Harness runs Agents. workDir may start with ~/.
-export interface Remote { host: string; port: number; user: string; workDir: string }
+// Remote is an SSH destination where the Harness runs Agents. workDir may start with ~/. relay has the
+// Harness carry the repository to and from the server over SSH, for servers that cannot reach the studio.
+// A host an SSH connection passes through; without a password it logs in with the deploy key.
+export interface Hop { host: string; port: number; user: string; password?: string }
+export interface Remote {
+  host: string; port: number; user: string; workDir: string; relay?: boolean
+  password?: string
+  jumps?: Hop[]
+  // sandbox is how the Agent runs on the server: absent runs it directly, docker or isolated (gVisor) in image.
+  sandbox?: 'docker' | 'isolated'
+  image?: string
+}
 
 export interface SetupAgent {
   id: string
@@ -95,6 +105,8 @@ export interface OwnTunnel {
 }
 
 export interface SetupSettings {
+  // localRunner is the Harness the studio runs itself, which the settings cannot remove.
+  localRunner: string
   plugins: Record<string, { enabled: boolean; config: Record<string, string | boolean> }>
   harnesses: SetupHarness[]
   tunnel: { provider: 'quick' } | OwnTunnel | null
@@ -112,7 +124,13 @@ export const setupKey = ['setup'] as const
 export const getSetup = () => request<SetupState>('/v1/setup')
 export const createAdmin = (body: { name: string; email: string; password: string }) => request<Author>('/v1/setup/admin', sendJSON('POST', body))
 export const saveSetup = (settings: SetupSettings) => request<SetupState>('/v1/setup', sendJSON('PUT', settings))
+// getDeployKey is the public key the Harness logs in to servers with; the first call creates the key.
+export const getDeployKey = () => request<{ publicKey: string }>('/v1/deploy-key')
 export const createDeployKey = () => request<{ publicKey: string }>('/v1/setup/deploy-key', { method: 'POST' })
+export const createHarnessToken = () => request<{ token: string }>('/v1/setup/harness-tokens', { method: 'POST' })
+// createScopedToken issues a token for a runner that serves only the author, an org or a project.
+export const createScopedToken = (path: string) => request<{ token: string }>(path, { method: 'POST' })
+export const installGVisor = (harnessId: string) => request<null>(`/v1/setup/harnesses/${encodeURIComponent(harnessId)}/gvisor`, { method: 'POST' })
 export const finishSetup = () => request<SetupState>('/v1/setup/complete', { method: 'POST' })
 export const authorsKey = ['authors'] as const
 export const listAuthors = () => request<Author[]>('/v1/authors')
@@ -147,6 +165,19 @@ export interface Harness {
   installed?: AgentPreset[]
   shells?: { id: string; name: string }[]
   platform?: string
+  gvisor: GVisorStatus
+  // registered tells whether a runner holds this Harness's key.
+  registered: boolean
+  // scope limits the runner to an org, a project or one author (personal); absent serves everyone.
+  scope?: { kind: 'org' | 'project' | 'personal'; id: number }
+}
+
+// GVisorStatus is the gVisor precheck of a Harness machine and the state of its one-click install.
+export interface GVisorStatus {
+  checks: { id: string; name: string; ok: boolean; detail: string }[]
+  installable: boolean
+  installing: boolean
+  error: string
 }
 
 export interface AgentOption {
@@ -160,7 +191,8 @@ export interface AgentOption {
 export type ImportSourceId = 'figma'
 
 export const harnessesKey = ['harnesses'] as const
-export const listHarnesses = () => request<Harness[]>('/v1/harnesses')
+// With a project, only the runners that serve the current author on it.
+export const listHarnesses = (projectId?: string) => request<Harness[]>('/v1/harnesses' + (projectId ? '?projectId=' + projectId : ''))
 
 export interface MessageAuthor {
   kind: 'coauthor' | 'agent' | 'system'
@@ -208,12 +240,30 @@ export interface TargetNote {
 
 export type ChatMode = 'agent' | 'plan'
 
+// An asset of the library: an image or sound kept for one author, one project or one org.
+export type AssetScope = 'personal' | 'project' | 'org'
+export interface Asset { id: number; kind: 'image' | 'audio'; name: string; mime: string; size: number; scope: AssetScope; scopeId: number; createdBy: number }
+export const assetsKey = (projectId: string) => ['projects', projectId, 'assets'] as const
+export const assetFile = (id: number) => `/v1/assets/${id}/file`
+export const listAssets = (projectId: string) => request<Asset[]>(`/v1/projects/${projectId}/assets`)
+// exportUrl downloads a version's files as a zip, for another studio to import and go on making.
+export const exportUrl = (id: string, versionId: string) => project(id) + `/versions/${versionId}/export`
+export const uploadAsset = (projectId: string, file: File, scope: AssetScope) => {
+  const form = new FormData()
+  form.append('file', file)
+  form.append('scope', scope)
+  return request<Asset>(`/v1/projects/${projectId}/assets`, { method: 'POST', body: form })
+}
+export const saveAssetFromVersion = (projectId: string, versionId: string, path: string, scope: AssetScope) =>
+  request<Asset>(`/v1/projects/${projectId}/assets/from-version`, sendJSON('POST', { versionId, path, scope }))
+
 export type Attachment =
   | { kind: 'image'; name: string; mime: string; data: string }
   | { kind: 'upload'; name: string; mime: string; data: string }
   | { kind: 'skill'; id: string; name: string }
   | { kind: 'file'; versionId: string; path: string }
   | { kind: 'link'; source: ImportSourceId; url: string; title: string }
+  | { kind: 'asset'; id: string; name: string }
 
 export type StoredAttachment =
   | { kind: 'image'; name: string; url: string }
@@ -221,13 +271,15 @@ export type StoredAttachment =
   | Exclude<Attachment, { kind: 'image' | 'upload' }>
 
 export interface SystemEvent {
-  kind: 'branch' | 'commit' | 'merge' | 'git' | 'summary'
+  kind: 'branch' | 'commit' | 'merge' | 'git' | 'summary' | 'continue'
   branch?: string
   versionId?: string
   subjectId?: string
   operation?: GitOperation
   summary?: { goal: string; decisions: string[]; done: string[]; open: string[]; files: string[] }
   coversUntil?: number
+  // resumes is the task a continue event picks up after it ran out of context.
+  resumes?: number
 }
 
 export interface ToolCallRecord {
@@ -266,6 +318,8 @@ export interface Message {
   author: MessageAuthor
   replyToId: number | null
   text: string
+  // parts is an Agent-mode reply split where the Agent called tools; null or empty for other messages.
+  parts: string[] | null
   mode: ChatMode | 'discuss' | 'execute' | null
   attachments: StoredAttachment[]
   targets: TargetNote[]
@@ -294,6 +348,8 @@ export interface Task {
   kind: 'discuss' | 'plan' | 'build' | 'target' | 'git' | 'compact' | 'title' | 'rebuild'
   conversationId: number | null
   toolCalls: ToolCallRecord[]
+  // options are the model and reasoning choices the turn ran with, by option ID.
+  options: Record<string, string> | null
   harnessId: string
   agentId: string
   messageId: number | null
@@ -412,6 +468,9 @@ export const savePlanDocument = (id: string, messageId: number, document: string
 export const stopTask = (id: string, taskId: number) => request<Task>(project(id) + '/tasks/' + taskId + '/stop', { method: 'POST' })
 export const answerPermission = (id: string, requestId: string, optionId: string) =>
   request<Task>(project(id) + '/permissions/' + encodeURIComponent(requestId), sendJSON('POST', { optionId }))
+// postInspection answers the core's look inside the game this page plays, for an Agent's inspect_game.
+export const postInspection = (id: string, requestId: string, inspection: object) =>
+  request<null>(project(id) + '/game-inspections/' + encodeURIComponent(requestId), sendJSON('POST', inspection))
 export const getVersions = (id: string) => request<Versions>(project(id) + '/versions')
 export const mergeVersion = (id: string, versionId: string) =>
   request<{ currentVersionId: string }>(project(id) + '/current-version', sendJSON('PUT', { versionId }))
@@ -438,8 +497,21 @@ export const startTerminal = (id: string, body: { versionId: string; shell: stri
   request<Terminal>(project(id) + '/terminals', sendJSON('POST', body))
 export const terminalOutput = (id: string, terminalId: number) => request<{ output: string }>(project(id) + `/terminals/${terminalId}/output`)
 export const killTerminal = (id: string, terminalId: number) => request<Terminal>(project(id) + `/terminals/${terminalId}/kill`, { method: 'POST' })
+// attachmentDrag carries an attachment, a project file or a library asset, dragged onto the composer.
+export const attachmentDrag = 'application/x-opengamebox-attachment'
+export const dragAttachment = (event: { dataTransfer: DataTransfer }, item: Attachment) => {
+  event.dataTransfer.setData(attachmentDrag, JSON.stringify(item))
+  event.dataTransfer.effectAllowed = 'copy'
+}
+// changeFiles commits what the author does in the file tree on top of a version: put (data is base64), delete, mode.
+export type FileOperation = { op: 'put'; path: string; data: string } | { op: 'delete'; path: string } | { op: 'mode'; path: string; executable: boolean }
+  | { op: 'move' | 'copy'; path: string; to: string }
+export const changeFiles = (id: string, versionId: string, changes: FileOperation[], message: string) =>
+  request<{ versionId: string; branch: string }>(project(id) + `/versions/${versionId}/changes`, sendJSON('POST', { changes, message }))
 export const listFiles = (id: string, versionId: string) => request<string[]>(project(id) + `/versions/${versionId}/files`)
 export const getTunnel = () => request<{ publicUrl: string }>('/v1/tunnel').catch(error => { if (error instanceof ApiError && error.status === 404) return null; throw error })
+// rawFileUrl serves a file as it is, for the images, sounds and videos the file pane shows and plays.
+export const rawFileUrl = (id: string, versionId: string, path: string) => project(id) + `/versions/${versionId}/raw/${path.split('/').map(encodeURIComponent).join('/')}`
 export const fileContent = (id: string, versionId: string, path: string) =>
   request<{ content: string }>(project(id) + `/versions/${versionId}/files/${path.split('/').map(encodeURIComponent).join('/')}`).then(result => result.content)
 export const saveFile = (id: string, versionId: string, path: string, content: string, message: string) =>
@@ -457,6 +529,8 @@ export interface ProjectTemplate {
   id: string
   name: string
   description: string
+  // license credits the engine the template is built on, as in WebGAL（MPL-2.0）.
+  license?: string
 }
 export const templatesKey = ['templates'] as const
 export const listTemplates = () => request<ProjectTemplate[]>('/v1/templates')
@@ -492,4 +566,24 @@ export type ProjectEvent =
   | { type: 'terminal.output'; data: { terminalId: number; data: string } }
   | { type: 'terminal.rejected'; data: { terminalId: number; message: string } }
   | { type: 'versions.changed'; data: Record<string, never> }
+  | { type: 'harnesses.changed'; data: Record<string, never> }
+  | { type: 'game.inspect'; data: { requestId: string } }
+  | { type: 'view.switch'; data: { versionId: string; authorId: number } }
   | { type: 'main.updated'; data: { currentVersionId: string } }
+
+// branchConversation starts a conversation that copies the conversation up to the message, and goes its own way from there.
+export const branchConversation = (id: string, messageId: number) =>
+  request<Conversation>(project(id) + '/conversations', sendJSON('POST', { branchFrom: messageId }))
+// ConversationShare is a public read-only link to one conversation.
+export interface ConversationShare { token: string; conversationId: number; createdBy: number; createdAt: string }
+export const conversationSharesKey = (id: string, conversation: number) => ['projects', id, 'conversations', conversation, 'shares'] as const
+export const listConversationShares = (id: string, conversation: number) => request<ConversationShare[]>(project(id) + `/conversations/${conversation}/shares`)
+export const shareConversation = (id: string, conversation: number) => request<ConversationShare>(project(id) + `/conversations/${conversation}/shares`, { method: 'POST' })
+export const unshareConversation = (id: string, conversation: number, token: string) =>
+  request<null>(project(id) + `/conversations/${conversation}/shares/${encodeURIComponent(token)}`, { method: 'DELETE' })
+// getSharedConversation reads a public conversation link; no account is needed.
+export const getSharedConversation = (token: string) =>
+  request<{ game: string; title: string; messages: Message[] }>('/v1/conversation-shares/' + encodeURIComponent(token))
+// listDirectories lists the folders in a path on a Harness's machine, or on the server given, through that Harness.
+export const listDirectories = (id: string, input: { harnessId: string; path: string; server?: Remote }) =>
+  request<{ path: string; dirs: string[]; error?: string }>(project(id) + '/directories', sendJSON('POST', input))

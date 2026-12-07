@@ -12,7 +12,7 @@ const imageSource = (item: Attachment | StoredAttachment) =>
   item.kind !== 'image' ? '' : 'data' in item ? `data:${item.mime};base64,${item.data}` : item.url
 
 const labelOf = (item: Attachment | StoredAttachment) =>
-  item.kind === 'image' || item.kind === 'upload' ? item.name : item.kind === 'skill' ? item.name : item.kind === 'file' ? item.path.split('/').at(-1)! : `${sourceLabel[item.source]} ${item.title}`
+  item.kind === 'image' || item.kind === 'upload' ? item.name : item.kind === 'skill' || item.kind === 'asset' ? item.name : item.kind === 'file' ? item.path.split('/').at(-1)! : `${sourceLabel[item.source]} ${item.title}`
 
 function FilePreview({ projectId, versionId, path }: { projectId: string; versionId: string; path: string }) {
   const content = useQuery({ queryKey: ['projects', projectId, 'file', versionId, path], queryFn: () => fileContent(projectId, versionId, path) })

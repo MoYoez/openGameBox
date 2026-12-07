@@ -25,9 +25,8 @@ export function SetupWizard({ state }: { state: SetupState }) {
   const client = useQueryClient()
   const [step, setStep] = useState(state.hasAdmin ? 1 : 0)
   const [settings, setSettings] = useState<SetupSettings>(state.settings)
-  const tunnelMode = !settings.tunnel ? 'none' : settings.tunnel.provider === 'quick' ? 'quick' : 'own'
   const [admin, setAdmin] = useState({ name: '', email: '', password: '' })
-  const harnesses = useQuery({ queryKey: harnessesKey, queryFn: listHarnesses, enabled: step === 2, refetchInterval: harnessPoll })
+  const harnesses = useQuery({ queryKey: harnessesKey, queryFn: () => listHarnesses(), enabled: step === 2, refetchInterval: harnessPoll })
   const signUp = useMutation({ mutationFn: () => createAdmin(admin), onSuccess: author => { client.setQueryData(meKey, author); client.setQueryData(setupKey, { ...state, hasAdmin: true }) } })
   const save = useMutation({ mutationFn: (_advance: boolean) => saveSetup(settings), onSuccess: (next, advance) => {
     client.setQueryData([...setupKey, 'admin'], next)
@@ -72,32 +71,11 @@ export function SetupWizard({ state }: { state: SetupState }) {
           </div>)}
         </div>
       </>}
-      {step === 2 && <HarnessStep harnesses={settings.harnesses} live={harnesses.data ?? []} onChange={value => setSettings({ ...settings, harnesses: value })} />}
+      {step === 2 && <HarnessStep harnesses={settings.harnesses} live={harnesses.data ?? []} localRunner={settings.localRunner} onChange={value => setSettings({ ...settings, harnesses: value })} />}
       {step === 3 && <>
         <h2>公开试玩链接</h2>
         <p className="faint">默认用 Cloudflare 的匿名临时隧道，不需要账号，地址在每次启动时随机分配。需要固定地址时，再换成你自己的隧道。</p>
-        <Choice label="公开方式" value={tunnelMode} onChange={mode => setSettings({ ...settings, tunnel: mode === 'none' ? null : mode === 'quick' ? { provider: 'quick' } : { provider: 'cloudflared', token: '', domain: '' } })}
-          options={[{ value: 'quick', label: '匿名临时链接' }, { value: 'own', label: '自己的隧道' }, { value: 'none', label: '不公开' }]} />
-        {settings.tunnel && settings.tunnel.provider !== 'quick' && <div className="setting-fields">
-          <Choice label="隧道工具" value={settings.tunnel.provider} onChange={provider => setSettings({ ...settings, tunnel: { provider, token: '', domain: '' } })}
-            options={[{ value: 'cloudflared', label: 'cloudflared' }, { value: 'ngrok', label: 'ngrok' }]} />
-          {settings.tunnel.provider === 'cloudflared' ? <>
-            <Field label="Tunnel Token"><input type="password" required={!settings.tunnel.tokenSet} value={settings.tunnel.token} placeholder={settings.tunnel.tokenSet ? '已保存，不改可留空' : '在 Cloudflare Zero Trust 里创建隧道后复制'}
-              onChange={event => setSettings({ ...settings, tunnel: { ...(settings.tunnel as OwnTunnel), token: event.target.value } })} /></Field>
-            <Field label="对外域名"><input required value={settings.tunnel.domain} placeholder="play.example.com"
-              onChange={event => setSettings({ ...settings, tunnel: { ...(settings.tunnel as OwnTunnel), domain: event.target.value } })} /></Field>
-          </> : <>
-            <Field label="Authtoken"><input type="password" required={!settings.tunnel.tokenSet} value={settings.tunnel.token} placeholder={settings.tunnel.tokenSet ? '已保存，不改可留空' : '在 ngrok 控制台的 Your Authtoken 页面复制'}
-              onChange={event => setSettings({ ...settings, tunnel: { ...(settings.tunnel as OwnTunnel), token: event.target.value } })} /></Field>
-            <Field label="固定域名（可选）"><input value={settings.tunnel.domain} placeholder="不填则使用 ngrok 分配的随机地址"
-              onChange={event => setSettings({ ...settings, tunnel: { ...(settings.tunnel as OwnTunnel), domain: event.target.value } })} /></Field>
-          </>}
-          <details className="advanced">
-            <summary>高级</summary>
-            <Field label="自定义启动命令"><input className="mono" value={settings.tunnel.command?.join(' ') ?? ''} placeholder="留空时按上面的配置自动生成"
-              onChange={event => setSettings({ ...settings, tunnel: { ...(settings.tunnel as OwnTunnel), command: event.target.value ? event.target.value.split(' ').filter(Boolean) : undefined } })} /></Field>
-          </details>
-        </div>}
+        <TunnelFields tunnel={settings.tunnel} onChange={tunnel => setSettings({ ...settings, tunnel })} />
       </>}
       {step === 4 && <>
         <h2>确认并完成</h2>
@@ -117,4 +95,34 @@ export function SetupWizard({ state }: { state: SetupState }) {
       </div>
     </form>
   </section>
+}
+
+// TunnelFields picks how the studio is reached from outside: Cloudflare's anonymous link, the author's own
+// cloudflared or ngrok tunnel, or not at all. The wizard and the admin page both edit the setting with it.
+export function TunnelFields({ tunnel, onChange }: { tunnel: SetupSettings['tunnel']; onChange: (tunnel: SetupSettings['tunnel']) => void }) {
+  const mode = !tunnel ? 'none' : tunnel.provider === 'quick' ? 'quick' : 'own'
+  const own = tunnel && tunnel.provider !== 'quick' ? tunnel : undefined
+  const set = (change: Partial<OwnTunnel>) => onChange({ ...own!, ...change })
+  return <>
+    <Choice label="公开方式" value={mode} onChange={next => onChange(next === 'none' ? null : next === 'quick' ? { provider: 'quick' } : { provider: 'cloudflared', token: '', domain: '' })}
+      options={[{ value: 'quick', label: '匿名临时链接' }, { value: 'own', label: '自己的隧道' }, { value: 'none', label: '不公开' }]} />
+    {own && <div className="setting-fields">
+      <Choice label="隧道工具" value={own.provider} onChange={provider => onChange({ provider, token: '', domain: '' })}
+        options={[{ value: 'cloudflared', label: 'cloudflared' }, { value: 'ngrok', label: 'ngrok' }]} />
+      {own.provider === 'cloudflared' ? <>
+        <Field label="Tunnel Token"><input type="password" required={!own.tokenSet} value={own.token} placeholder={own.tokenSet ? '已保存，不改可留空' : '在 Cloudflare Zero Trust 里创建隧道后复制'}
+          onChange={event => set({ token: event.target.value })} /></Field>
+        <Field label="对外域名"><input required value={own.domain} placeholder="play.example.com" onChange={event => set({ domain: event.target.value })} /></Field>
+      </> : <>
+        <Field label="Authtoken"><input type="password" required={!own.tokenSet} value={own.token} placeholder={own.tokenSet ? '已保存，不改可留空' : '在 ngrok 控制台的 Your Authtoken 页面复制'}
+          onChange={event => set({ token: event.target.value })} /></Field>
+        <Field label="固定域名（可选）"><input value={own.domain} placeholder="不填则使用 ngrok 分配的随机地址" onChange={event => set({ domain: event.target.value })} /></Field>
+      </>}
+      <details className="advanced">
+        <summary>高级</summary>
+        <Field label="自定义启动命令"><input className="mono" value={own.command?.join(' ') ?? ''} placeholder="留空时按上面的配置自动生成"
+          onChange={event => set({ command: event.target.value ? event.target.value.split(' ').filter(Boolean) : undefined })} /></Field>
+      </details>
+    </div>}
+  </>
 }

@@ -1,3 +1,5 @@
+import { ScopedRunner } from './SetupAgents'
+import { createScopedToken } from './api'
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import '@material/web/button/filled-button.js'
@@ -79,6 +81,7 @@ function OrgRow({ org, open, onToggle }: { org: Org; open: boolean; onToggle: ()
         </button>)}
     </div>
     {open && <div className="org-body">
+      {admin && <ScopedRunner hint="在那台机器上运行这条命令，注册的 runner 只为这个组织的项目工作。命令只能用一次。" issue={() => createScopedToken(`/v1/orgs/${org.id}/harness-tokens`)} />}
       {members.isPending ? <p className="faint">正在读取…</p> : members.isError ? <p className="error">{members.error.message}</p>
         : <ul className="member-list">{members.data.map(member => <li key={member.id}>
           <span className="member-initial">{member.name.slice(0, 1)}</span>

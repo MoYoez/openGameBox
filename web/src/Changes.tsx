@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react'
 import type { RefObject } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import '@material/web/button/filled-button.js'
 import '@material/web/ripple/ripple.js'
 import { Crosshair, MessageSquarePlus } from 'lucide-react'
-import { compare } from './api'
+import { assetsKey, compare, saveAssetFromVersion } from './api'
+import type { AssetScope } from './api'
+import { Choice } from './controls'
 import { DiffView } from './DiffView'
 
 interface ChangesDialogProps {
@@ -51,6 +53,7 @@ export function ChangesDialog({ dialog, projectId, base, head, title, open, onAt
               <md-ripple aria-hidden="true" /><Crosshair size={15} />
             </button>
           </div>
+          {media.test(file.path) && !(file.added === 0 && file.removed > 0) && <SaveAsset key={file.path} projectId={projectId} versionId={head} path={file.path} />}
           <DiffView key={file.path} projectId={projectId} versionId={head} path={file.path} patch={file.patch} removed={file.added === 0 && file.removed > 0} />
         </div>}
       </div>}
@@ -59,4 +62,19 @@ export function ChangesDialog({ dialog, projectId, base, head, title, open, onAt
       </div>
     </div>
   </dialog>
+}
+
+// Images and sounds an Agent added can be kept in the library once the author confirms.
+const media = /\.(png|jpe?g|webp|gif|svg|mp3|ogg|wav|m4a)$/i
+
+function SaveAsset({ projectId, versionId, path }: { projectId: string; versionId: string; path: string }) {
+  const client = useQueryClient()
+  const [scope, setScope] = useState<AssetScope>('project')
+  const save = useMutation({ mutationFn: () => saveAssetFromVersion(projectId, versionId, path, scope), onSuccess: () => client.invalidateQueries({ queryKey: assetsKey(projectId) }) })
+  return <div className="save-asset">
+    <span className="faint">存到资源库</span>
+    <Choice label="存到资源库" value={scope} onChange={setScope} options={[{ value: 'personal', label: '个人' }, { value: 'project', label: '项目' }, { value: 'org', label: '组织' }]} />
+    <button type="button" className="file-link" disabled={save.isPending || save.isSuccess} onClick={() => save.mutate()}>{save.isSuccess ? '已存入' : save.isPending ? '正在保存…' : '保存'}</button>
+    {save.isError && <span className="error">{save.error.message}</span>}
+  </div>
 }

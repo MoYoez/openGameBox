@@ -1,4 +1,4 @@
-import { BookHeart, Box, Building2, FilePlus2, Gamepad2, Plus, Sparkles } from 'lucide-react'
+import { BookHeart, Box, Building2, Dices, FilePlus2, FolderInput, Gamepad2, Plus, Sparkles } from 'lucide-react'
 import { AttachmentChip } from './Attachment'
 import { importSources } from './Composer'
 import type { Attachment, Org } from './api'
@@ -10,8 +10,19 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import '@material/web/button/filled-button.js'
 import { DraftContext } from './StudioShell'
-import { createProject, listProjects, projectsKey } from './projects'
+import { createProject, importProject, listProjects, projectsKey } from './projects'
 import type { Project } from './projects'
+
+// Ideas the dice offers, each with the template it suits. The first line becomes the game's name.
+const randomIdeas: { template: string; text: string }[] = [
+  { template: 'threejs', text: '雾灯塔\n夜里驾船穿过浓雾，靠灯塔的光束找到回港的航线。' },
+  { template: 'threejs', text: '空中花园\n在漂浮的岛屿间搭桥，把种子送到每一座岛上。' },
+  { template: '2d', text: '云端邮差\n在云海上跳台送信，收齐信件后赶到邮局。' },
+  { template: '2d', text: '夜市小猫\n小猫穿过夜市的屋檐，躲开巡逻的狗，偷到最后一串鱼丸。' },
+  { template: 'galgame', text: '樱花站台\n末班电车前的十分钟，选择要不要把那封信交出去。' },
+  { template: 'galgame', text: '旧书店的委托\n帮客人找一本不存在的书，每个选择都会改变书的结局。' },
+  { template: 'blank', text: '一笔画\n用一笔连起屏幕上所有的星星，不能重复经过同一条线。' },
+]
 
 export type SendKey = 'enter' | 'ctrl-enter'
 const sendKeyName = 'opengamebox.sendKey'
@@ -89,6 +100,14 @@ export function GameIdea() {
     }
   }
   const chosen = template ?? templates.data?.[0]?.id
+  const imported = useRef<HTMLInputElement>(null)
+  const importGame = useMutation({
+    mutationFn: importProject,
+    onSuccess: async project => {
+      await client.invalidateQueries({ queryKey: projectsKey, exact: true })
+      await navigate({ to: '/projects/$projectId', params: { projectId: String(project.id) } })
+    },
+  })
   const create = useMutation({
     mutationFn: createProject,
     onSuccess: async project => {
@@ -126,6 +145,14 @@ export function GameIdea() {
         <button type="button" className="icon-action attach-button" aria-label="添加图片或文件" data-tip="添加图片或文件" onClick={() => upload.current!.click()}>
           <md-ripple aria-hidden="true" /><Plus size={18} />
         </button>
+        <button type="button" className="icon-action attach-button" aria-label="随机想法" data-tip="随机想法" disabled={create.isPending} onClick={() => {
+          const pick = randomIdeas[Math.floor(Math.random() * randomIdeas.length)]
+          setIdea(pick.text)
+          if (templates.data?.some(item => item.id === pick.template)) setTemplate(pick.template)
+          editor.current!.focus()
+        }}>
+          <md-ripple aria-hidden="true" /><Dices size={18} />
+        </button>
         <input ref={upload} type="file" multiple hidden onChange={event => { addFiles([...event.target.files!]); event.target.value = '' }} />
         <md-filled-button className="create-button" type="submit" disabled={!canCreate} >
           {create.isPending ? '创建中…' : '创建游戏'}
@@ -133,10 +160,19 @@ export function GameIdea() {
       </div>
     </form>
     {create.isError && <p className="error composer-error" role="alert">{create.error.message}</p>}
+    <div className="import-row">
+      <button type="button" className="tool-button" disabled={importGame.isPending} onClick={() => imported.current!.click()}>
+        <md-ripple aria-hidden="true" /><FolderInput size={14} />{importGame.isPending ? '正在导入…' : '导入工程'}
+      </button>
+      <span className="faint">从别的创作室导出的工程 zip，导入后成为一个新游戏接着做</span>
+      <input ref={imported} type="file" accept=".zip,application/zip" hidden onChange={event => { const file = event.target.files![0]; event.target.value = ''; importGame.mutate(file) }} />
+    </div>
+    {importGame.isError && <p className="error composer-error" role="alert">{importGame.error.message}</p>}
     {templates.data && <div className="template-grid" role="radiogroup" aria-label="从模板开始">
       {templates.data.map(item => <button key={item.id} type="button" role="radio" data-tip={item.description} aria-checked={item.id === chosen} className="template-card" onClick={() => setTemplate(item.id)}>
         <md-ripple aria-hidden="true" />
         <img className="template-preview" src={`/v1/templates/${item.id}/preview`} alt="" loading="lazy" />
+        {item.license && <small className="template-license">{item.license}</small>}
         <span className="template-label"><span className="template-icon">{templateIcon[item.id] ?? <Sparkles size={14} />}</span><b>{item.name}</b></span>
       </button>)}
     </div>}
@@ -160,4 +196,7 @@ export function GameIdea() {
   </section>
 }
 
-export const defaultThinkingWords = ['浇水中', '咕嘟咕嘟', '想象中~', '搅拌中', '酝酿中', '施肥中', '编织中', '等待下一个魔法']
+export const defaultThinkingWords = [
+  '读条中', '正在存档', '加载下一张地图', '刷怪中', '练级中', '肝进度中', '抽卡中', '保底在路上',
+  '寻找隐藏道具', '解锁新技能', '派遣探索中', '连击中', '经验 +1', '任务进行中', '前往下一个区域', '击败史莱姆中',
+]

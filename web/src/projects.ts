@@ -22,4 +22,10 @@ export const listProjects = () => request<Project[]>(collection)
 export const getProject = (id: string) => request<Project>(collection + '/' + encodeURIComponent(id))
 export const updateProject = (id: string, changes: { name?: string; workDir?: string; server?: Remote | null }) =>
   request<Project>(collection + '/' + encodeURIComponent(id), sendJSON('PATCH', changes))
+// importProject makes a game from a project's files, a zip exported from this or another studio.
+export const importProject = (file: File) => {
+  const form = new FormData()
+  form.append('file', file)
+  return request<Project>('/v1/projects/import', { method: 'POST', body: form })
+}
 export const createProject = (project: NewProject) => request<Project>(collection, sendJSON('POST', project))

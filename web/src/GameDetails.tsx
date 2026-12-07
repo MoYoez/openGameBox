@@ -5,8 +5,8 @@ import { useParams } from '@tanstack/react-router'
 import '@material/web/button/filled-button.js'
 import '@material/web/ripple/ripple.js'
 import {
-  answerPermission, eventsUrl, getTunnel, killTerminal, resizeTerminal, listTerminals, startTerminal, terminalOutput, terminalsKey, getVersions, harnessesKey, listHarnesses, listMessages, listTasks, meKey,
-  mergeVersion, messagesKey, stopTask, savePlanDocument, accessKey, getAccess, gameConfigKey, getGameConfig, shareToken, compactConversation, conversationsKey, pinConversation, deleteConversation, createConversation, listConversations, playUrl, postMessage, postTask, tasksKey, versionsKey,
+  answerPermission, postInspection, eventsUrl, getTunnel, killTerminal, resizeTerminal, listTerminals, startTerminal, terminalOutput, terminalsKey, getVersions, harnessesKey, listHarnesses, listMessages, listTasks, meKey,
+  branchConversation, changeFiles, exportUrl, mergeVersion, messagesKey, stopTask, savePlanDocument, accessKey, getAccess, gameConfigKey, getGameConfig, shareToken, compactConversation, conversationsKey, pinConversation, deleteConversation, createConversation, listConversations, playUrl, postMessage, postTask, tasksKey, versionsKey,
 } from './api'
 import type {
   AgentChoice, Attachment, Author, ChatMode, Commit, Conversation, PlanEntry, SystemEvent, Terminal, TerminalSize, ToolCallRecord, FileChange, GitOperation, Message, ProjectEvent, StreamUpdate, Task, TaskInput, TaskState,
@@ -15,19 +15,21 @@ import { buildGraph } from './graph'
 import type { Row } from './graph'
 import { PickLayer, TargetBox, TargetSummary, targetBox, targetDetail, targetLabel } from './pick'
 import type { PickResult, Picked } from './pick'
-import { ChevronRight, Pencil, X, LoaderCircle, RotateCcwSquare, ShieldCheck, Cherry, Crosshair, FoldVertical, GitCommitHorizontal, Wrench, Gamepad2, GitBranch, GitMerge, GitPullRequestArrow, LayoutDashboard, ListTodo, Maximize, RotateCw, ScrollText, SquareTerminal, Undo2, Bot, Copy, FileDiff, ExternalLink, Share2, Rocket, Settings2 } from 'lucide-react'
+import { Check, ChevronRight, FileCode, FolderOutput, Pencil, X, LoaderCircle, RotateCcwSquare, ShieldCheck, Cherry, Crosshair, FoldVertical, GitCommitHorizontal, Wrench, Gamepad2, GitBranch, GitMerge, GitPullRequestArrow, LayoutDashboard, ListTodo, Maximize, RotateCw, ScrollText, SquareTerminal, Undo2, Bot, Copy, FileDiff, ExternalLink, Share2, Rocket, Settings2 } from 'lucide-react'
 import { AttachmentChip } from './Attachment'
 import { ChangesDialog } from './Changes'
 import { Composer } from './Composer'
 import { defaultThinkingWords } from './GameIdea'
 import { getSetup, listSkills, permissionLabel, permissionModes, setupKey, skillsKey } from './api'
-import type { PermissionMode, SetupState } from './api'
-import { activate, defaultLayout } from './layout'
+import type { FileOperation, PermissionMode, SetupState } from './api'
+import { activate, defaultLayout, withFile } from './layout'
 import type { AtomId, Column } from './layout'
 import { Workspace } from './Workspace'
 import type { AtomView } from './Workspace'
 import { Picker } from './Picker'
 import { AgentMenu } from './AgentMenu'
+import { MoreMenu } from './MoreMenu'
+import { ConversationShareButton } from './ConversationShare'
 import { QueueList } from './Queue'
 import type { Queued } from './Queue'
 import { SelectionMenu } from './SelectionMenu'
@@ -47,7 +49,8 @@ import type { DeviceId } from './Device'
 import { Rail } from './Rail'
 import { Markdown } from './Markdown'
 import { PlanReview } from './PlanReview'
-import { FileView, Sidebar } from './Sidebar'
+import { FileView, Sidebar, TreeMenu } from './Sidebar'
+import type { TreeAction } from './Sidebar'
 import { TerminalPane } from './terminal'
 import { PublishDialog } from './PublishDialog'
 import { getProject, projectsKey, updateProject } from './projects'
@@ -67,6 +70,15 @@ const reconnectDelay = 3000
 const followSlack = 48
 // overflowMessage starts the error of a turn that ran out of context, as the core writes it.
 const overflowMessage = '上下文用完了'
+// pendingMessageId marks the author's message shown while it is being sent; it sorts after every stored one.
+const pendingMessageId = Number.MAX_SAFE_INTEGER
+// notifyKey remembers that the author answered whether to be notified when an Agent finishes.
+const notifyKey = 'opengamebox.notify.asked'
+// Turns an author waits on; their end is worth a notification while the page is in the background.
+const notifiedKinds = new Set(['build', 'target', 'plan', 'discuss'])
+// inspectionWait is how long, in ms, the page waits for the game to answer a look inside.
+const inspectionWait = 10000
+const overflowed = (task?: Task) => task?.state === 'failed' && !!task.errorMessage?.startsWith(overflowMessage)
 const continuePrompt = '上一轮做到一半时上下文用完了，已做的改动已经保存在当前版本里。先看看现在的工程状态，再接着把方案里还没完成的步骤做完，不要重做已经完成的部分。'
 const publishPrompt = '看看这个游戏适合发布到哪种托管，先不要改文件：只有 HTML、JS 和资源文件、不需要后端的，推荐合适的免费静态托管（比如 Cloudflare Pages、GitHub Pages、Netlify）并写出发布步骤；需要后端、联机或存档服务的，说明需要什么样的托管和要准备什么。'
 const pollPeriod = 5000
@@ -77,7 +89,18 @@ const permissionDetail: Record<PermissionMode, string> = {
   rules: '按后台规则自动批准，其余拒绝',
   allow: '全部自动批准',
 }
-const optionLabel: Record<string, string> = { model: '模型', thought_level: '推理强度' }
+const optionLabel: Record<string, string> = { model: '模型', thought_level: '推理强度', speed: '快速模式' }
+// A turn that has not picked a permission mode runs with automatic review, when the Agent allows it.
+const defaultPermission = 'review'
+
+// The JSON report that ends a turn which changed the project is for the Harness, not the author.
+const reportBlock = /\n*```json\s*\{[^`]*"branch"[^`]*\}\s*```\s*$/
+const withoutReport = (text: string) => text.replace(reportBlock, '')
+// Each part of an Agent-mode reply is its own bubble; the report ends the last one.
+const bubbles = (entry: Message) => {
+  const parts = entry.parts?.length ? entry.parts : [entry.text]
+  return parts.map((part, index) => index === parts.length - 1 ? withoutReport(part) : part).filter(part => part.trim())
+}
 
 const modeKey = 'opengamebox.chat-mode'
 
@@ -112,18 +135,21 @@ function ChangeSummary({ changes }: { changes: FileChange[] }) {
 }
 
 
-function streamLine(taskId: number, update: StreamUpdate) {
+// toolStatus names how a tool call ended; a call still running gets no log line of its own.
+const toolStatus: Record<string, string> = { completed: '完成', failed: '失败' }
+
+// streamLine is the log line of an Agent's update, or nothing for the updates only the page uses, such as text,
+// thoughts and context usage. title is the tool's name as it was announced, for an update that leaves it out.
+function streamLine(taskId: number, update: StreamUpdate, title?: string) {
   switch (update.sessionUpdate) {
-    case 'agent_message_chunk':
-      return undefined
     case 'tool_call':
-      return `#${taskId} 工具调用 ${update.title}`
+      return `#${taskId} 调用 ${update.title}`
     case 'tool_call_update':
-      return `#${taskId} ${update.title ?? update.toolCallId} ${update.status ?? ''}`
+      return update.status && toolStatus[update.status] ? `#${taskId} ${toolStatus[update.status]} ${update.title ?? title ?? '工具调用'}` : undefined
     case 'plan':
       return `#${taskId} 方案进度 ${update.entries!.filter(entry => entry.status === 'completed').length}/${update.entries!.length}`
     default:
-      return `#${taskId} ${update.sessionUpdate}`
+      return undefined
   }
 }
 
@@ -164,6 +190,26 @@ const eventText = (event: SystemEvent) => event.kind === 'branch' ? `新开分�
     : event.kind === 'merge' ? `${event.versionId!.slice(0, 7)} 合并到 main`
       : `git ${event.operation} ${event.subjectId!.slice(0, 7)}`
 
+// timeline puts each summary where its compaction cut the conversation: after the messages it covers and
+// their replies, so a compaction in the middle of a turn shows there and the turn goes on below it.
+function timeline(messages: Message[]) {
+  const summaries = messages.filter(item => item.event?.kind === 'summary')
+  const placed = new Set<Message>()
+  const out: Message[] = []
+  for (const item of messages) {
+    if (item.event?.kind === 'summary') continue
+    for (const summary of summaries) {
+      const until = summary.event!.coversUntil!
+      if (!placed.has(summary) && item.id > until && (item.replyToId === null || item.replyToId > until)) {
+        placed.add(summary)
+        out.push(summary)
+      }
+    }
+    out.push(item)
+  }
+  return [...out, ...summaries.filter(summary => !placed.has(summary))]
+}
+
 const reviewable = (message: Message) => message.plan?.state === 'ready' && message.plan.entries.length > 0
 
 interface RunCardProps {
@@ -176,7 +222,8 @@ interface RunCardProps {
   waiting: boolean
   onCheckout: (id: string) => void
   onOpenFile: (versionId: string, path: string) => void
-  // onContinue starts the next turn after this one ran out of context.
+  // continued tells that the core went on by itself after this turn ran out of context; otherwise onContinue does.
+  continued: boolean
   onContinue?: () => void
 }
 
@@ -292,7 +339,7 @@ function ToolRow({ call }: { call: ToolCallRecord }) {
   </li>
 }
 
-function RunCard({ summary, onReview, plan, calls, task, result, waiting, onCheckout, onOpenFile, onContinue }: RunCardProps) {
+function RunCard({ summary, onReview, plan, calls, task, result, waiting, onCheckout, onOpenFile, continued, onContinue }: RunCardProps) {
   const [allCalls, setAllCalls] = useState(false)
   const folded = !allCalls && calls.length > toolTail + 1
   const active = calls.filter(toolActive).at(-1)
@@ -301,8 +348,9 @@ function RunCard({ summary, onReview, plan, calls, task, result, waiting, onChec
   const elapsed = task ? duration((working ? now : Date.parse(task.updatedAt)) - Date.parse(task.createdAt)) : undefined
   const current = plan.find(item => item.status === 'in_progress')
   const lastCall = calls.at(-1)
-  const state = task?.state ?? (waiting ? 'waiting' : 'planning')
-  const text = state === 'succeeded' ? '已完成' : state === 'failed' ? '制作失败' : state === 'stopped' ? '已停止'
+  // A turn the core went on with after compaction reads as handled; one left for the author says why it stopped.
+  const state = overflowed(task) ? continued ? 'handled' : 'overflow' : task?.state ?? (waiting ? 'waiting' : 'planning')
+  const text = state === 'succeeded' ? '已完成' : state === 'handled' ? '已处理' : state === 'overflow' ? '上下文用完了' : state === 'failed' ? '制作失败' : state === 'stopped' ? '已停止'
     : state === 'running' ? `正在${toolVerb[lastCall?.kind ?? ''] ?? '处理'}` : state === 'queued' ? '排队中' : waiting ? `方案共 ${plan.length} 步，等你确认` : '正在整理方案'
   return <details className="run" data-state={state} open={waiting || undefined}>
     <summary>
@@ -311,12 +359,12 @@ function RunCard({ summary, onReview, plan, calls, task, result, waiting, onChec
       {elapsed && <span className="run-time">{elapsed}</span>}
       {result && <ChangeSummary changes={result.changedFiles} />}
     </summary>
-    {onContinue && <div className="run-continue">
+    {state === 'overflow' && onContinue && <div className="run-continue">
       <span>上下文用完了，{result ? '已经做的改动保存好了' : '这一轮还没有改动'}，对话正在整理成摘要。</span>
       <button type="button" className="tool-button" onClick={onContinue}><md-ripple aria-hidden="true" /><RotateCw size={14} />压缩后继续</button>
     </div>}
     <div className="run-body">
-      {plan.length > 0 && <ol className="steps">{plan.map((item, index) => <li key={item.content} data-status={item.status}>
+      {plan.length > 0 && !working && <ol className="steps">{plan.map((item, index) => <li key={item.content} data-status={item.status}>
         <span className="step-node">{index + 1}</span>
         {item.detail || item.files?.length ? <details className="step-detail">
           <summary><span>{item.content}</span>{item.priority === 'high' && <span className="chip" data-priority="high">重要</span>}</summary>
@@ -348,7 +396,7 @@ function RunCard({ summary, onReview, plan, calls, task, result, waiting, onChec
 function SystemRow({ at, event, count }: { at: string; event: SystemEvent; count: number }) {
   if (event.kind === 'summary') return <li className="entry system summary">
     <details>
-      <summary><span className="compact-line"><FoldVertical size={13} />以上 {count} 条消息已整理成摘要<span className="compact-open">查看摘要</span></span></summary>
+      <summary><span className="compact-line"><FoldVertical size={13} />{count ? `以上 ${count} 条消息已整理成摘要` : '接着上一段对话的摘要继续'}<span className="compact-open">查看摘要</span></span></summary>
       <dl>
         <dt>目标</dt><dd>{event.summary!.goal}</dd>
         {(['decisions', 'done', 'open', 'files'] as const).map(key => event.summary![key].length > 0 && <div key={key}>
@@ -364,11 +412,65 @@ function SystemRow({ at, event, count }: { at: string; event: SystemEvent; count
 function ProjectStudio({ game }: { game: Project }) {
   const id = String(game.id)
   const client = useQueryClient()
-  const me = client.getQueryData<Author>(meKey)!
+  // A visitor opening a share link has no account.
+  const me = client.getQueryData<Author | null>(meKey) ?? null
   const versions = useQuery({ queryKey: versionsKey(id), queryFn: () => getVersions(id) })
   const conversations = useQuery({ queryKey: conversationsKey(id), queryFn: () => listConversations(id) })
-  const [chosenConversation, setConversation] = useState<number>()
-  const [openFile, setOpenFile] = useState<{ versionId: string; path: string }>()
+  // A link with ?conversation= opens that conversation.
+  const [chosenConversation, setConversation] = useState<number | undefined>(() => Number(new URLSearchParams(location.search).get('conversation')) || undefined)
+  // The files open in the file pane, one tab each, and the one shown.
+  const [openFiles, setOpenFiles] = useState<{ versionId: string; path: string }[]>([])
+  const [activeFile, setActiveFile] = useState<string>()
+  const openFile = openFiles.find(item => item.path === activeFile)
+  const showFile = (file: { versionId: string; path: string }) => {
+    setOpenFiles(list => list.some(item => item.path === file.path) ? list.map(item => item.path === file.path ? file : item) : [...list, file])
+    setActiveFile(file.path)
+  }
+  // A file tab has the file's own actions: double-click renames it, a right click opens the rest.
+  const [tabMenu, setTabMenu] = useState<{ x: number; y: number; path: string }>()
+  const [renamingTab, setRenamingTab] = useState<{ path: string; name: string }>()
+  const tabChange = useMutation({
+    mutationFn: (input: { file: { versionId: string; path: string }; operation: FileOperation; message: string }) =>
+      changeFiles(id, input.file.versionId, [input.operation], input.message),
+    onSuccess: (result, { file, operation }) => {
+      setRenamingTab(undefined)
+      setHead(result.versionId)
+      record(`文件改动 → ${short(result.versionId)}`)
+      setOpenFiles(list => operation.op === 'delete' ? list.filter(item => item.path !== file.path)
+        : list.map(item => item.path === file.path ? { versionId: result.versionId, path: operation.op === 'move' ? operation.to : item.path } : item))
+      if (operation.op === 'delete' && activeFile === file.path) setActiveFile(openFiles.find(item => item.path !== file.path)?.path)
+      if (operation.op === 'move' && activeFile === file.path) setActiveFile(operation.to)
+      if (operation.op === 'copy') showFile({ versionId: result.versionId, path: operation.to })
+    },
+  })
+  function renameTab() {
+    const file = openFiles.find(item => item.path === renamingTab!.path)!
+    const folder = file.path.includes('/') ? file.path.slice(0, file.path.lastIndexOf('/') + 1) : ''
+    const to = folder + renamingTab!.name.trim()
+    if (!renamingTab!.name.trim() || to === file.path) return setRenamingTab(undefined)
+    tabChange.mutate({ file, operation: { op: 'move', path: file.path, to }, message: `把 ${file.path} 改名为 ${to}` })
+  }
+  function tabActions(path: string): TreeAction[] {
+    const file = openFiles.find(item => item.path === path)!
+    const name = path.split('/').at(-1)!
+    const dot = name.lastIndexOf('.')
+    const copy = path.slice(0, path.length - name.length) + (dot > 0 ? name.slice(0, dot) + ' 副本' + name.slice(dot) : name + ' 副本')
+    const run = (operation: FileOperation, message: string) => () => tabChange.mutate({ file, operation, message })
+    return [
+      { label: '重命名', icon: <Pencil size={15} />, run: () => setRenamingTab({ path, name }) },
+      { label: '复制一份', icon: <Copy size={15} />, run: run({ op: 'copy', path, to: copy }, `复制 ${path} 到 ${copy}`) },
+      { label: '复制路径', icon: <Copy size={15} />, run: () => navigator.clipboard.writeText(path) },
+      { label: '设为可执行', icon: <SquareTerminal size={15} />, run: run({ op: 'mode', path, executable: true }, `把 ${path} 设为可执行`) },
+      { label: '取消可执行', icon: <SquareTerminal size={15} />, run: run({ op: 'mode', path, executable: false }, `取消 ${path} 的可执行权限`) },
+      { label: '删除文件', icon: <X size={15} />, run: run({ op: 'delete', path }, `删除 ${path}`) },
+    ]
+  }
+  const closeFile = (path: string) => {
+    const at = openFiles.findIndex(item => item.path === path)
+    const rest = openFiles.filter(item => item.path !== path)
+    setOpenFiles(rest)
+    if (activeFile === path) setActiveFile(rest[Math.min(at, rest.length - 1)]?.path)
+  }
   const [hiddenChanges, setHiddenChanges] = useState<string>()
   const [inject, setInject] = useState<Attachment[]>([])
   const [changesOpen, setChangesOpen] = useState(false)
@@ -376,11 +478,11 @@ function ProjectStudio({ game }: { game: Project }) {
   const planDialog = useRef<HTMLDialogElement>(null)
   const [reviewing, setReviewing] = useState<number>()
   const seenPlans = useRef<Set<number>>(undefined)
-  const fileDialog = useRef<HTMLDialogElement>(null)
   const conversation = chosenConversation ?? conversations.data?.[0]?.id
-  const messages = useQuery({ queryKey: messagesKey(id, conversation!), queryFn: () => listMessages(id, conversation!), enabled: conversation !== undefined })
+  // Switching conversations keeps the workspace up: the talk is empty until the other conversation loads.
+  const messages = useQuery({ queryKey: messagesKey(id, conversation!), queryFn: () => listMessages(id, conversation!), enabled: conversation !== undefined, placeholderData: previous => previous && [] })
   const tasks = useQuery({ queryKey: tasksKey(id), queryFn: () => listTasks(id) })
-  const harnesses = useQuery({ queryKey: harnessesKey, queryFn: listHarnesses })
+  const harnesses = useQuery({ queryKey: [...harnessesKey, id], queryFn: () => listHarnesses(id) })
   const [mode, setMode] = useState<ChatMode>(() => (localStorage.getItem(modeKey) as ChatMode | null) ?? 'agent')
   // A tunnel that is still starting answers with an error; ask again until its address is known.
   const tunnel = useQuery({ queryKey: ['tunnel'], queryFn: getTunnel, refetchInterval: query => query.state.error ? tunnelPoll : false })
@@ -416,15 +518,37 @@ function ProjectStudio({ game }: { game: Project }) {
   const [editing, setEditing] = useState(false)
   const [title, setTitle] = useState(game.name)
   const [pane, setPane] = useState<AtomId>('talk')
-  const [layout, setLayout] = useState<Column[]>(() => JSON.parse(localStorage.getItem(layoutKey) ?? 'null') ?? defaultLayout)
+  const [layout, setLayout] = useState<Column[]>(() => withFile(JSON.parse(localStorage.getItem(layoutKey) ?? 'null') ?? defaultLayout))
   const [maximized, setMaximized] = useState<string>()
   const talkLog = useRef<HTMLOListElement>(null)
   const logList = useRef<HTMLOListElement>(null)
   const stage = useRef<HTMLDivElement>(null)
   const frame = useRef<HTMLIFrameElement>(null)
+  // inspectGame asks the game in this page's play panel what it is doing, for an Agent; a page without
+  // the game playing stays quiet and another page answers, or the core tells the Agent none did.
+  function inspectGame(requestId: string) {
+    const game = frame.current?.contentWindow
+    if (!game) return
+    const answer = (event: MessageEvent) => {
+      if (event.source !== game || event.data?.source !== 'opengamebox-game' || event.data.type !== 'inspection' || event.data.id !== requestId) return
+      removeEventListener('message', answer)
+      postInspection(id, requestId, { versionId: headRef.current, ...event.data.inspection }).catch(() => {})
+    }
+    addEventListener('message', answer)
+    setTimeout(() => removeEventListener('message', answer), inspectionWait)
+    game.postMessage({ source: 'opengamebox-studio', type: 'inspect', id: requestId }, '*')
+  }
   const access = useQuery({ queryKey: accessKey(id), queryFn: () => getAccess(id) })
   // The shown version's recommended size, which the play stage lays the game out at.
   const shownVersion = versions.data && (head && versions.data.commits.some(commit => commit.id === head) ? head : versions.data.currentVersionId)
+  // An author looking at main follows it when it moves, after a merge by anyone; a branch being looked at stays.
+  const lastMain = useRef<string>(undefined)
+  useEffect(() => {
+    const now = versions.data?.currentVersionId
+    if (!now) return
+    if (lastMain.current && head === lastMain.current) setHead(now)
+    lastMain.current = now
+  }, [versions.data?.currentVersionId])
   const gameConfig = useQuery({ queryKey: gameConfigKey(id, shownVersion!), queryFn: () => getGameConfig(id, shownVersion!), enabled: shownVersion !== undefined })
   const viewport = gameConfig.data?.viewport ?? null
   const viewer = access.data?.role === 'viewer'
@@ -441,12 +565,12 @@ function ProjectStudio({ game }: { game: Project }) {
   useEffect(() => {
     if (live && viewRef.current.headId) live.setPresence({ view: {
       atom: pane, versionId: viewRef.current.headId, overlay,
-      file: overlay === 'file' ? openFile?.path : undefined, plan: overlay === 'plan' ? reviewing : undefined,
+      file: pane === 'file' ? openFile?.path : undefined, plan: overlay === 'plan' ? reviewing : undefined,
     } })
   }, [live, pane, head, openFile?.path, versions.data?.currentVersionId, overlay, reviewing])
   // Which dialog is open is read from the dialogs themselves, however they were opened or closed.
   useEffect(() => {
-    const read = () => setOverlay(fileDialog.current?.open ? 'file' : changesDialog.current?.open ? 'changes' : planDialog.current?.open ? 'plan' : undefined)
+    const read = () => setOverlay(changesDialog.current?.open ? 'changes' : planDialog.current?.open ? 'plan' : undefined)
     const observer = new MutationObserver(read)
     observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open'] })
     return () => observer.disconnect()
@@ -518,13 +642,20 @@ function ProjectStudio({ game }: { game: Project }) {
           putMessage(update.data)
           break
         case 'task.created':
-        case 'task.updated':
+        case 'task.updated': {
+          const before = client.getQueryData<Task[]>(tasksKey(id))?.find(item => item.id === update.data.id)
+          const ended = (before?.state === 'running' || before?.state === 'queued') && (update.data.state === 'succeeded' || update.data.state === 'failed')
+          if (ended && notifiedKinds.has(update.data.kind) && document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+            new Notification(`${game.name}：Agent ${update.data.state === 'succeeded' ? '完成了这一轮' : '这一轮没有完成'}`, { body: update.data.errorMessage || '回到创作室看看结果' })
+          }
           putTask(update.data)
           break
+        }
         case 'task.stream': {
-          const line = streamLine(update.data.taskId, update.data.update)
-          if (line) record(line)
           const change = update.data.update
+          const announced = client.getQueryData<Task[]>(tasksKey(id))?.find(item => item.id === update.data.taskId)?.toolCalls.find(call => call.toolCallId === change.toolCallId)?.title
+          const line = streamLine(update.data.taskId, change, announced)
+          if (line) record(line)
           if (change.sessionUpdate === 'tool_call' || change.sessionUpdate === 'tool_call_update') {
             client.setQueryData<Task[]>(tasksKey(id), list => list?.map(item => item.id !== update.data.taskId ? item : {
               ...item,
@@ -563,6 +694,18 @@ function ProjectStudio({ game }: { game: Project }) {
         case 'versions.changed':
         case 'main.updated':
           client.invalidateQueries({ queryKey: versionsKey(id) })
+          break
+        case 'harnesses.changed':
+          client.invalidateQueries({ queryKey: harnessesKey })
+          break
+        case 'game.inspect':
+          inspectGame(update.data.requestId)
+          break
+        case 'view.switch':
+          if (update.data.authorId === me?.id) {
+            setHead(update.data.versionId)
+            record(`Agent 切到 ${short(update.data.versionId)}`)
+          }
           break
       }
     }
@@ -621,6 +764,7 @@ function ProjectStudio({ game }: { game: Project }) {
   const authorOptions = active?.agent.options.filter(option => option.category && option.category in optionLabel) ?? []
   const model = authorOptions.find(option => option.category === 'model')
   const effort = authorOptions.find(option => option.category === 'thought_level')
+  const speed = authorOptions.find(option => option.category === 'speed')
   const picks = Object.fromEntries(authorOptions.map(option => {
     const saved = optionChoice[activeKey!]?.[option.id]
     return [option.id, option.values.some(item => item.value === saved) ? saved : option.current]
@@ -628,9 +772,16 @@ function ProjectStudio({ game }: { game: Project }) {
   // The admin's setting is the most permissive mode an author may pick for this Agent.
   const allowedModes = active ? permissionModes.slice(0, permissionModes.indexOf(active.agent.permission) + 1) : []
   const savedMode = permissionChoice[activeKey!]
-  const permissionMode = savedMode && allowedModes.includes(savedMode) ? savedMode : active?.agent.permission
+  const permissionMode = savedMode && allowedModes.includes(savedMode) ? savedMode : allowedModes.includes(defaultPermission) ? defaultPermission : active?.agent.permission
   const agent: AgentChoice | undefined = active && { harnessId: active.harness.id, agentId: active.agent.id, options: picks, permissionMode }
 
+  // After the first message the author is asked once whether to be notified when an Agent finishes.
+  const [askNotify, setAskNotify] = useState(false)
+  const answerNotify = (enable: boolean) => {
+    localStorage.setItem(notifyKey, '1')
+    setAskNotify(false)
+    if (enable) Notification.requestPermission()
+  }
   const send = useMutation({
     mutationFn: (input: { text: string; attachments: Attachment[]; base: string; picked: Picked[]; mode?: ChatMode }): Promise<{ task: Task; message?: Message; reply?: Message }> => input.picked.length
       ? postTask(id, {
@@ -639,7 +790,18 @@ function ProjectStudio({ game }: { game: Project }) {
       })
         .then(task => ({ task }))
       : postMessage(id, { conversationId: conversation!, text: input.text, mode: input.mode ?? mode, attachments: input.attachments, baseVersionId: input.base, ...agent! }),
+    // The author's words show at once; the stored message replaces them when the core answers.
+    onMutate: input => {
+      const shown: Message = { id: pendingMessageId, conversationId: conversation!, event: null, author: { kind: 'coauthor', name: me!.name, authorId: me!.id }, replyToId: null,
+        text: input.text, parts: null, mode: input.mode ?? mode, attachments: [], targets: [], plan: null, createdAt: new Date().toISOString() }
+      putMessage(shown)
+      return shown
+    },
+    onSettled: (_result, _error, _input, shown) => {
+      if (shown) client.setQueryData<Message[]>(messagesKey(id, shown.conversationId), list => list?.filter(item => item.id !== pendingMessageId))
+    },
     onSuccess: (result, input) => {
+      if ('Notification' in window && Notification.permission === 'default' && !localStorage.getItem(notifyKey)) setAskNotify(true)
       if (result.message) {
         putMessage(result.message)
         putMessage(result.reply!)
@@ -753,6 +915,9 @@ function ProjectStudio({ game }: { game: Project }) {
     wasBusy.current = busy
     if (ended && !paused && waiting.length > 0) sendQueued(waiting[0])
   }, [busy])
+  // branch starts a conversation that copies this one up to a message and goes another way from there.
+  const [copiedMessage, setCopiedMessage] = useState<number>()
+  const branch = useMutation({ mutationFn: (message: number) => branchConversation(id, message), onSuccess: conv => { putConversation(conv); setConversation(conv.id) } })
   if (versions.isPending || conversations.isPending || messages.isPending || tasks.isPending || terminals.isPending) return <p className="page-note" role="status">正在读取项目…</p>
   if (versions.isError || conversations.isError || messages.isError || tasks.isError || terminals.isError) {
     return <p className="page-note error" role="alert">{(versions.error ?? conversations.error ?? messages.error ?? tasks.error ?? terminals.error)!.message}</p>
@@ -771,10 +936,9 @@ function ProjectStudio({ game }: { game: Project }) {
     apply: next => {
       if (next.versionId !== headId && byId.has(next.versionId)) checkout(next.versionId)
       if (next.atom !== pane) focus(next.atom as AtomId)
-      if (next.overlay !== 'file' && fileDialog.current!.open) fileDialog.current!.close()
       if (next.overlay !== 'changes' && changesDialog.current!.open) changesDialog.current!.close()
       if (next.overlay !== 'plan' && planDialog.current!.open) planDialog.current!.close()
-      if (next.overlay === 'file' && next.file && (openFile?.path !== next.file || !fileDialog.current!.open)) openFileAt(next.versionId, next.file)
+      if (next.atom === 'file' && next.file && openFile?.path !== next.file) showFile({ versionId: next.versionId, path: next.file })
       if (next.overlay === 'changes' && !changesDialog.current!.open) { setChangesOpen(true); changesDialog.current!.showModal() }
       if (next.overlay === 'plan' && next.plan && (reviewing !== next.plan || !planDialog.current!.open)) {
         setReviewing(next.plan)
@@ -792,6 +956,8 @@ function ProjectStudio({ game }: { game: Project }) {
   const building = followed && (followed.state === 'queued' || followed.state === 'running') && making(followed) ? followed : undefined
   const failedFollow = followed?.state === 'failed' && making(followed) ? followed : undefined
   const taskFor = (message: Message) => tasks.data.find(item => item.messageId === message.id && (item.kind === 'build' || item.kind === 'target'))
+  // todo is the plan being made in this conversation; its steps sit above the composer.
+  const todo = [...messages.data].reverse().find(item => !!item.plan?.entries.length && (taskFor(item)?.state === 'running' || taskFor(item)?.state === 'queued'))
   const replyTaskFor = (message: Message) => tasks.data.find(item => item.messageId === message.id && (item.kind === 'plan' || item.kind === 'discuss'))
   const looseRequests = tasks.data.filter(item => item.permission && item.messageId === null)
   const activeGit = tasks.data.filter(item => item.kind === 'git' && (item.state === 'queued' || item.state === 'running' || item.id === failedFollow?.id))
@@ -852,9 +1018,20 @@ function ProjectStudio({ game }: { game: Project }) {
   function pickFile(versionId: string, path: string) {
     addPicked({ target: { kind: 'file', versionId, path } })
   }
+  // A file opens in its own pane, next to the conversation, so the author reads and edits it while talking.
+  // turnAgent names who answered: the Agent, and the model its turn ran on when the Agent offers a choice of models.
+  function turnAgent(message?: Message) {
+    if (!message) return 'Agent'
+    const turn = tasks.data!.find(item => item.messageId === message.id)
+    const agent = harnesses.data?.find(item => item.id === message.author.harnessId)?.agents.find(item => item.id === message.author.agentId)
+    const model = agent?.options.find(option => option.category === 'model')
+    const chosen = model && turn?.options?.[model.id]
+    const name = chosen && model.values.find(value => value.value === chosen)?.name
+    return name ? `${message.author.name}（${name}）` : message.author.name
+  }
   function openFileAt(versionId: string, path: string) {
-    setOpenFile({ versionId, path })
-    fileDialog.current!.showModal()
+    showFile({ versionId, path })
+    focus('file')
   }
   function gitTask(operation: GitOperation, subject: Commit) {
     task.mutate({ kind: 'git', conversationId: conversation!, operation, subjectId: subject.id, baseVersionId: headId, ...agent! })
@@ -879,6 +1056,7 @@ function ProjectStudio({ game }: { game: Project }) {
     })
     if (usable && current.playable && !headLine.has(commit.id)) actions.push({ label: 'cherry-pick 到 HEAD', detail: short(headId), icon: <Cherry size={15} />, run: () => gitTask('cherry-pick', commit) })
     if (usable && current.playable && headLine.has(commit.id)) actions.push({ label: '在 HEAD 上 revert', detail: short(headId), icon: <Undo2 size={15} />, run: () => gitTask('revert', commit) })
+    actions.push({ label: '导出这一版的工程', detail: 'zip', icon: <FolderOutput size={15} />, run: () => { location.href = exportUrl(id, commit.id) } })
     actions.push({ label: '复制提交号', icon: <Copy size={15} />, run: () => navigator.clipboard.writeText(commit.id) })
     return actions
   }
@@ -889,10 +1067,38 @@ function ProjectStudio({ game }: { game: Project }) {
 
 
   const atoms: Record<AtomId, AtomView> = {
+    file: {
+      title: openFile ? openFile.path.split('/').at(-1)! : '文件',
+      tip: openFile ? openFile.path : '文件',
+      icon: <FileCode size={16} />,
+      extra: openFiles.length > 0 && <div className="file-tabs" role="tablist" aria-label="打开的文件">
+        {openFiles.map(item => <div key={item.path} role="tab" aria-selected={item.path === activeFile} className="file-tab" data-tip={`${item.path}，双击改名，右键更多操作`}
+          onContextMenu={event => { event.preventDefault(); setTabMenu({ x: event.clientX, y: event.clientY, path: item.path }) }}>
+          {renamingTab?.path === item.path
+            ? <form className="file-tab-rename" onSubmit={event => { event.preventDefault(); renameTab() }}>
+              <input autoFocus value={renamingTab.name} aria-label="新文件名" disabled={tabChange.isPending} onBlur={() => setRenamingTab(undefined)}
+                onKeyDown={event => { if (event.key === 'Escape') setRenamingTab(undefined) }} onChange={event => setRenamingTab({ ...renamingTab, name: event.target.value })} />
+            </form>
+            : <button type="button" className="file-tab-name" onClick={() => setActiveFile(item.path)}
+              onDoubleClick={() => { tabChange.reset(); setRenamingTab({ path: item.path, name: item.path.split('/').at(-1)! }) }}>{item.path.split('/').at(-1)}</button>}
+          <button type="button" className="icon-action small" aria-label={`关闭 ${item.path}`} onClick={() => closeFile(item.path)}><md-ripple aria-hidden="true" /><X size={12} /></button>
+        </div>)}
+      </div>,
+      body: openFile
+        ? <FileView key={openFile.versionId + openFile.path} onClose={() => closeFile(openFile.path)} projectId={id} versionId={openFile.versionId} path={openFile.path}
+          onTarget={path => pickFile(openFile.versionId, path)}
+          onSaved={(versionId, path) => { setHead(versionId); showFile({ versionId, path }); record(`编辑 ${path} → ${short(versionId)}`) }} />
+        : <p className="empty pane-empty">在左边的文件树里点一个文件，它会在这里打开。</p>,
+      tools: <>
+        {tabChange.isError && <span className="error file-tab-error">{tabChange.error.message}</span>}
+        {tabMenu && <TreeMenu at={tabMenu} title={tabMenu.path} actions={tabActions(tabMenu.path)} onClose={() => setTabMenu(undefined)} />}
+      </>,
+    },
     talk: {
       title: '方案',
       icon: <ListTodo size={16} />,
-      extra: <b className="pane-title">{conversations.data.find(item => item.id === conversation)?.title || '新对话'}</b>,
+      extra: <><b className="pane-title">{conversations.data.find(item => item.id === conversation)?.title || '新对话'}</b>
+</>,
       tip: `方案（${messages.data.length} 条消息）`,
       body: <>
         <div className="talk-wrap"><Rail list={talkLog} version={messages.data.length} />
@@ -909,19 +1115,32 @@ function ProjectStudio({ game }: { game: Project }) {
             <span className="who">构想</span>
             <div className="entry-body">{game.description ? <p>{game.description}</p> : <p className="empty">还没有玩法构想，在下方说说想做什么。</p>}</div>
           </li>
-          {messages.data.map(entry => {
+          {timeline(messages.data).map(entry => {
             const covered = entry.id <= Math.max(0, ...messages.data.map(item => item.event?.kind === 'summary' ? item.event.coversUntil! : 0))
-            if (entry.author.kind === 'system' && (entry.event!.kind === 'branch' || entry.event!.kind === 'commit')) return null
+            if (entry.author.kind === 'system' && (entry.event!.kind === 'branch' || entry.event!.kind === 'commit' || entry.event!.kind === 'continue')) return null
             if (entry.author.kind === 'system') return <SystemRow key={entry.id} at={entry.createdAt} event={entry.event!} count={messages.data.filter(item => item.id <= (entry.event!.coversUntil ?? 0)).length} />
             const built = taskFor(entry)
             const replyTask = replyTaskFor(entry)
             const calls = tasks.data.filter(item => item.messageId === entry.id).flatMap(item => item.toolCalls)
-            return <li key={entry.id} className={'entry ' + (entry.author.kind === 'agent' ? 'agent' : 'you') + (covered ? ' covered' : '')}>
+            // A summarized message still being worked on, or waiting for the author, is not dimmed with the rest.
+            const ongoing = built?.state === 'running' || built?.state === 'queued' || (reviewable(entry) && !built)
+            return <li key={entry.id} className={'entry ' + (entry.author.kind === 'agent' ? 'agent' : 'you') + (covered && !ongoing ? ' covered' : '')}>
               <div className="entry-meta">
-                <span className="who" title={entry.author.name}>{entry.author.kind === 'coauthor' && entry.author.authorId === me.id ? '你' : entry.author.name}</span>
+                <span className="who" title={entry.author.name}>{entry.author.kind === 'coauthor' && entry.author.authorId === me?.id ? '你' : entry.author.name}</span>
                 {(entry.mode === 'discuss' || entry.mode === 'execute') && <span className="mode-tag">{entry.mode === 'discuss' ? '讨论' : '执行'}</span>}
                 <Time at={entry.createdAt} />
               </div>
+              {entry.id !== pendingMessageId && entry.author.kind === 'coauthor' && <div className="entry-actions">
+                <button type="button" className="icon-action small" aria-label="复制" data-tip={copiedMessage === entry.id ? '已复制' : '复制这条消息'}
+                  onClick={() => navigator.clipboard.writeText(entry.parts?.length ? entry.parts.join('\n\n') : entry.text).then(() => { setCopiedMessage(entry.id); setTimeout(() => setCopiedMessage(undefined), 1500) })}>
+                  <md-ripple aria-hidden="true" />{copiedMessage === entry.id ? <Check size={13} /> : <Copy size={13} />}
+                </button>
+                {!viewer && <>
+                  <button type="button" className="icon-action small" aria-label="从这里分支" data-tip="从这里分支：新对话带着到这条为止的消息，原对话不变"
+                    disabled={branch.isPending} onClick={() => branch.mutate(entry.id)}><md-ripple aria-hidden="true" /><GitBranch size={13} /></button>
+                  <ConversationShareButton projectId={id} conversation={conversation!} base={shareBase} />
+                </>}
+              </div>}
               <div className="entry-body">
               {entry.author.kind === 'coauthor' ? <>
                 {entry.text && <AuthorText text={entry.text} at={entry.createdAt} />}
@@ -930,7 +1149,7 @@ function ProjectStudio({ game }: { game: Project }) {
                   {entry.attachments.map((item, index) => <AttachmentChip key={index} item={item} projectId={id} />)}
                 </div>}
               </> : <>
-                {entry.text && (entry.plan?.state === 'planning' ? <PlanStream text={entry.text} /> : <Markdown className="bubble" text={entry.text} />)}
+                {(entry.text || entry.parts?.some(part => part.trim())) && (entry.plan?.state === 'planning' ? <PlanStream text={entry.text} /> : bubbles(entry).map((part, index) => <Markdown key={index} className="bubble" text={part} />))}
                 {!entry.plan && !entry.text && replyTask && replyTask.state !== 'failed' && <p className="entry-note"><Thinking /></p>}
                 {!entry.plan && replyTask?.state === 'failed' && <p className="error">回复失败：{replyTask.errorMessage}</p>}
                 {entry.plan?.state === 'planning' && !entry.plan.entries.length && calls.length === 0 && !built && <p className="entry-note"><Thinking step="整理方案" /></p>}
@@ -938,7 +1157,8 @@ function ProjectStudio({ game }: { game: Project }) {
                 {(entry.plan?.entries.length || calls.length > 0 || built || replyTask?.state === 'stopped') && <RunCard summary={entry.plan?.summary} onReview={entry.plan ? () => { setReviewing(entry.id); planDialog.current!.showModal() } : undefined} plan={entry.plan?.entries ?? []} calls={calls} task={built ?? (entry.plan?.state === 'ready' ? undefined : replyTask)}
                   result={built?.resultVersionId ? byId.get(built.resultVersionId) : undefined} waiting={reviewable(entry) && !built}
                   onCheckout={checkout} onOpenFile={openFileAt}
-                  onContinue={built?.state === 'failed' && built.errorMessage?.startsWith(overflowMessage) && !busy ? () => {
+                  continued={messages.data.some(item => item.event?.kind === 'continue' && item.event.resumes === built?.id)}
+                  onContinue={overflowed(built) && !busy ? () => {
                     if (progressTip) checkout(progressTip)
                     send.mutate({ text: continuePrompt, attachments: [], base: progressTip ?? headId, picked: [], mode: 'agent' })
                   } : undefined} />}
@@ -948,7 +1168,7 @@ function ProjectStudio({ game }: { game: Project }) {
                   </button>
                   <span className="entry-note">确认后开始制作，也可以修改方案</span>
                 </div>}
-                {built?.state === 'failed' && <p className="error">{built.errorMessage}</p>}
+                {built?.state === 'failed' && !overflowed(built) && <p className="error">{built.errorMessage}</p>}
                 {built?.permission && <PermissionCard task={built} pending={answer.isPending}
                   onAnswer={optionId => answer.mutate({ requestId: built.permission!.requestId, optionId })} />}
               </>}
@@ -963,7 +1183,7 @@ function ProjectStudio({ game }: { game: Project }) {
           </li>)}
         </ol></div>
         <PlanReview dialog={planDialog} plan={messages.data.find(item => item.id === reviewing)?.plan ?? undefined}
-          agent={messages.data.find(item => item.id === reviewing)?.author.name ?? 'Agent'} pending={task.isPending}
+          agent={turnAgent(messages.data.find(item => item.id === reviewing))} pending={task.isPending}
           error={task.isError && task.variables?.kind === 'build' ? task.error.message : undefined}
           onRun={document => task.mutate({ kind: 'build', messageId: reviewing!, baseVersionId: progressTip ?? headId, document }, { onSuccess: () => { planDialog.current!.close(); if (progressTip) checkout(progressTip) } })}
           onSave={document => savePlanDocument(id, reviewing!, document).then(putMessage)}
@@ -973,6 +1193,17 @@ function ProjectStudio({ game }: { game: Project }) {
           onAttach={paths => setInject(paths.map(path => ({ kind: 'file', versionId: headId, path })))} onTarget={path => pickFile(headId, path)} />
         {viewer && <p className="viewer-note">你现在是只读，可以看对话、版本、文件和试玩，不能修改。{shareToken() ? '登录后用协作链接打开，就能一起改。' : '想一起改，请项目管理员把你设为编辑。'}</p>}
         <SkillDialog dialog={skillDialog} projectId={id} />
+        {todo && <section className="todo-panel" aria-label="Todo">
+          <p className="todo-head"><ListTodo size={14} /><b>Todo</b><span className="faint">{todo.plan!.entries.filter(item => item.status === 'completed').length}/{todo.plan!.entries.length}</span></p>
+          <ol className="steps">{todo.plan!.entries.map((item, index) => <li key={item.content} data-status={item.status}>
+            <span className="step-node">{index + 1}</span><span>{item.content}</span>
+          </li>)}</ol>
+        </section>}
+        {askNotify && <p className="notify-ask" role="status">
+          <span>Agent 做完时用系统通知提醒你？切到别的窗口时也能知道。</span>
+          <button type="button" className="tool-button" onClick={() => answerNotify(true)}><md-ripple aria-hidden="true" />开启</button>
+          <button type="button" className="file-link faint" onClick={() => answerNotify(false)}>不用了</button>
+        </p>}
         <Composer key={conversation} conversation={conversation!} customSkills={customSkills.data ?? []} onManageSkills={() => skillDialog.current!.showModal()}
           usage={conversations.data.find(item => item.id === conversation)?.usage} inject={inject} onInjected={() => setInject([])} commands={[
           { name: 'clear', description: '清空上下文，开一个全新的对话', run: () => startConversation.mutate(false) },
@@ -1018,7 +1249,7 @@ function ProjectStudio({ game }: { game: Project }) {
               })) }]}>
               <span data-tip={`权限：${permissionLabel[permissionMode!]}`}><ShieldCheck size={15} /></span>
             </Picker>}
-            <AgentMenu harnesses={harnesses.data ?? []} agentKey={activeKey} model={model} effort={effort} picks={picks} pending={harnesses.isPending}
+            <AgentMenu harnesses={harnesses.data ?? []} agentKey={activeKey} model={model} effort={effort} speed={speed} picks={picks} pending={harnesses.isPending}
               onAgent={chooseAgent} onOption={chooseOption} />
           </>} />
       </>,
@@ -1037,13 +1268,13 @@ function ProjectStudio({ game }: { game: Project }) {
         <small>{current.message}</small>
       </Picker>,
       tools: <>
-        <Picker label="试玩设备" className="device-picker" value={device} onChange={value => chooseDevice(value as DeviceId)}
+        <Picker label="试玩设备" className="device-picker overflowable" value={device} onChange={value => chooseDevice(value as DeviceId)}
           groups={[{ label: '试玩设备', options: (Object.keys(devices) as DeviceId[]).map(key => ({
             value: key, label: <>{devices[key].icon}{devices[key].name}</>, detail: devices[key].width ? `${devices[key].width}×${devices[key].height}` : viewport ? `按游戏推荐的 ${viewport.width}×${viewport.height} 等比缩放` : '游戏没有推荐尺寸，铺满试玩区',
           })) }]}>
           <span data-tip={`试玩设备：${devices[device].name}`}>{devices[device].icon}</span>
         </Picker>
-        {(device === 'tablet' || device === 'phone') && <button type="button" className="icon-action" aria-pressed={landscape} aria-label="横屏"
+        {(device === 'tablet' || device === 'phone') && <button type="button" className="icon-action overflowable" aria-pressed={landscape} aria-label="横屏"
           data-tip={landscape ? '切回竖屏' : '切到横屏'} onClick={() => setLandscape(!landscape)}><md-ripple aria-hidden="true" /><RotateCcwSquare size={18} /></button>}
         {current.playable && <GamePanel key={headId} projectId={id} versionId={headId} frame={frame} disabled={!!building}
           onHandOff={text => { focus('talk'); setDraft({ id: Date.now(), text, append: true }) }} />}
@@ -1051,15 +1282,26 @@ function ProjectStudio({ game }: { game: Project }) {
           aria-label="指哪改哪" data-tip="指哪改哪：点选元素或圈出区域" onClick={() => setPicking(!picking)}><md-ripple aria-hidden="true" /><Crosshair size={18} /></button>
         <button type="button" className="icon-action" disabled={!current.playable || !!building} aria-label="重载" data-tip="重新载入"
           onClick={() => { setRun(run + 1); record(`重新载入 ${short(headId)}`) }}><md-ripple aria-hidden="true" /><RotateCw size={18} /></button>
-        <button type="button" className="icon-action" disabled={!current.playable || !!building} aria-label="全屏" data-tip="全屏试玩"
+        <button type="button" className="icon-action overflowable" disabled={!current.playable || !!building} aria-label="全屏" data-tip="全屏试玩"
           onClick={() => stage.current!.requestFullscreen()}><md-ripple aria-hidden="true" /><Maximize size={18} /></button>
-        {current.playable && <a className="icon-action" href={playUrl(id, headId)} target="_blank" rel="noopener" aria-label="新页面打开" data-tip="在新页面打开这一版">
+        {current.playable && <a className="icon-action overflowable" href={playUrl(id, headId)} target="_blank" rel="noopener" aria-label="新页面打开" data-tip="在新页面打开这一版">
           <md-ripple aria-hidden="true" /><ExternalLink size={18} />
         </a>}
-        <button type="button" className="icon-action" aria-label="发布" data-tip={shareWarning ? '发布给别人玩。' + shareWarning : '发布给别人玩'}
+        <button type="button" className="icon-action overflowable" aria-label="发布" data-tip={shareWarning ? '发布给别人玩。' + shareWarning : '发布给别人玩'}
           onClick={() => publishDialog.current!.showModal()}>
           <md-ripple aria-hidden="true" /><Rocket size={18} />
         </button>
+        <MoreMenu groups={[
+          { label: '试玩设备', items: [
+            ...(Object.keys(devices) as DeviceId[]).map(key => ({ label: devices[key].name, icon: devices[key].icon, checked: key === device, run: () => chooseDevice(key) })),
+            ...(device === 'tablet' || device === 'phone' ? [{ label: landscape ? '切回竖屏' : '切到横屏', icon: <RotateCcwSquare size={15} />, run: () => setLandscape(!landscape) }] : []),
+          ] },
+          { items: [
+            { label: '全屏试玩', icon: <Maximize size={15} />, disabled: !current.playable || !!building, run: () => stage.current!.requestFullscreen() },
+            { label: '在新页面打开这一版', icon: <ExternalLink size={15} />, disabled: !current.playable, run: () => open(playUrl(id, headId), '_blank', 'noopener') },
+            { label: '发布给别人玩', icon: <Rocket size={15} />, run: () => publishDialog.current!.showModal() },
+          ] },
+        ]} />
         <button type="button" className="icon-action primary" disabled={!mergeable || merge.isPending || !!building} onClick={() => merge.mutate(headId)}
           aria-label="合并到 main" data-tip={behind(current) ? '落后 main，暂时不能合并。先在版本列表右键这个提交选 rebase：把 main 上别人的新改动接到这条分支前面，有冲突时交给 Agent 解决，然后再合并' : current.branch && !tips.has(current.id) ? '只能合并分支上最新的一版' : '合并到 main'}>
           <md-ripple aria-hidden="true" /><GitMerge size={18} />
@@ -1145,6 +1387,7 @@ function ProjectStudio({ game }: { game: Project }) {
       tip: `终端（${terminals.data.filter(item => item.state === 'running').length} 个运行中）`,
       dot: terminals.data.some(item => item.state === 'running'),
       body: <TerminalPane terminals={terminals.data} outputs={outputs} active={shownTerminal}
+        onQuote={text => { setDraft({ id: Date.now(), text: '```\n' + text + '\n```', append: true }); focus('talk') }}
         ready={!!agent && current.playable && !runCommand.isPending}
         shells={game.server ? serverShells : harnesses.data?.find(item => item.id === agent?.harnessId)?.agents.find(item => item.id === agent?.agentId)?.shells ?? []}
         error={typingError ?? (runCommand.error ?? resize.error ?? kill.error)?.message}
@@ -1156,7 +1399,7 @@ function ProjectStudio({ game }: { game: Project }) {
       title: '日志',
       icon: <ScrollText size={16} />,
       tip: `日志（${logs.length} 条）`,
-      body: <ol className="log-lines" ref={logList}>
+      body: <ol className="log-lines" ref={logList} data-selectable>
         {logs.length === 0 && <li className="faint">打开项目后的操作和 Agent 的工具调用会显示在这里。</li>}
         {logs.map((line, index) => <li key={index}><Time at={line.at} />{line.text}</li>)}
       </ol>,
@@ -1166,7 +1409,7 @@ function ProjectStudio({ game }: { game: Project }) {
 
   return <LiveContext.Provider value={live}><ReadOnlyContext.Provider value={viewer}><section className="project-view" data-viewer={viewer || undefined}>
     <ShareDialog dialog={shareDialog} projectId={id} base={shareBase} />
-    <GameSettings key={`${game.workDir}|${JSON.stringify(game.server)}`} dialog={settingsDialog} game={game} readOnly={viewer} />
+    <GameSettings key={`${game.workDir}|${JSON.stringify(game.server)}`} dialog={settingsDialog} game={game} readOnly={viewer} admin={access.data?.role === 'admin'} />
     <PublishDialog dialog={publishDialog} projectId={id} versionId={headId} playable={current.playable} admin={access.data?.role === 'admin'} base={shareBase} />
     {live && <LiveCursors live={live} frame={frame} overlay={overlay} />}
     <header className="project-head">
@@ -1193,12 +1436,9 @@ function ProjectStudio({ game }: { game: Project }) {
       <button type="button" className="icon-action reset-layout" aria-label="重置布局" data-tip="重置布局"
         onClick={() => { setLayout(defaultLayout); setMaximized(undefined) }}><md-ripple aria-hidden="true" /><LayoutDashboard size={18} /></button>
     </header>
-    <dialog ref={fileDialog} data-atom="file" className="profile-dialog file-dialog" aria-label="查看文件" onClick={event => { if (event.target === event.currentTarget) event.currentTarget.close() }}>
-      <FileView onClose={() => fileDialog.current!.close()} projectId={id} versionId={openFile?.versionId ?? headId} path={openFile?.path} onTarget={path => pickFile(openFile!.versionId, path)}
-        onSaved={(versionId, path) => { setHead(versionId); setOpenFile({ versionId, path }); record(`编辑 ${path} → ${short(versionId)}`) }} />
-    </dialog>
     <div className="project-body">
       <Sidebar projectId={id} versionId={headId} openFile={openFile?.path} onOpenFile={path => openFileAt(headId, path)}
+        onFilesChanged={versionId => { setHead(versionId); record(`文件改动 → ${short(versionId)}`) }}
         conversations={conversations.data} conversation={conversation} onConversation={setConversation} onNewConversation={() => startConversation.mutate(true)}
         working={new Set(tasks.data.filter(item => item.kind !== 'title' && (item.state === 'queued' || item.state === 'running')).flatMap(item => item.conversationId === null ? [] : [item.conversationId]))}
         onPin={(item, pinned) => pinConversation(id, item, pinned).then(putConversation)}
