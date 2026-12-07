@@ -6,7 +6,7 @@ import '@material/web/button/filled-button.js'
 import '@material/web/ripple/ripple.js'
 import {
   answerPermission, postInspection, eventsUrl, getTunnel, killTerminal, resizeTerminal, listTerminals, startTerminal, terminalOutput, terminalsKey, getVersions, harnessesKey, listHarnesses, listMessages, listTasks, meKey,
-  branchConversation, changeFiles, exportUrl, mergeVersion, messagesKey, stopTask, savePlanDocument, accessKey, getAccess, gameConfigKey, getGameConfig, shareToken, compactConversation, conversationsKey, pinConversation, deleteConversation, createConversation, listConversations, playUrl, postMessage, postTask, tasksKey, versionsKey,
+  branchConversation, buildUrl, changeFiles, exportUrl, mergeVersion, messagesKey, stopTask, savePlanDocument, accessKey, getAccess, gameConfigKey, getGameConfig, shareToken, compactConversation, conversationsKey, pinConversation, deleteConversation, createConversation, listConversations, playUrl, postMessage, postTask, tasksKey, versionsKey,
 } from './api'
 import type {
   AgentChoice, Attachment, Author, ChatMode, Commit, Conversation, PlanEntry, SystemEvent, Terminal, TerminalSize, ToolCallRecord, FileChange, GitOperation, Message, ProjectEvent, StreamUpdate, Task, TaskInput, TaskState,
@@ -15,7 +15,7 @@ import { buildGraph } from './graph'
 import type { Row } from './graph'
 import { PickLayer, TargetBox, TargetSummary, targetBox, targetDetail, targetLabel } from './pick'
 import type { PickResult, Picked } from './pick'
-import { Check, ChevronRight, FileCode, FolderOutput, Pencil, X, LoaderCircle, RotateCcwSquare, ShieldCheck, Cherry, Crosshair, FoldVertical, GitCommitHorizontal, Wrench, Gamepad2, GitBranch, GitMerge, GitPullRequestArrow, LayoutDashboard, ListTodo, Maximize, RotateCw, ScrollText, SquareTerminal, Undo2, Bot, Copy, FileDiff, ExternalLink, Share2, Rocket, Settings2 } from 'lucide-react'
+import { Check, ChevronRight, Download, FileCode, FolderOutput, Pencil, X, LoaderCircle, RotateCcwSquare, ShieldCheck, Cherry, Crosshair, FoldVertical, GitCommitHorizontal, Wrench, Gamepad2, GitBranch, GitMerge, GitPullRequestArrow, LayoutDashboard, ListTodo, Maximize, RotateCw, ScrollText, SquareTerminal, Undo2, Bot, Copy, FileDiff, ExternalLink, Share2, Rocket, Settings2 } from 'lucide-react'
 import { AttachmentChip } from './Attachment'
 import { ChangesDialog } from './Changes'
 import { Composer } from './Composer'
@@ -1056,7 +1056,8 @@ function ProjectStudio({ game }: { game: Project }) {
     })
     if (usable && current.playable && !headLine.has(commit.id)) actions.push({ label: 'cherry-pick 到 HEAD', detail: short(headId), icon: <Cherry size={15} />, run: () => gitTask('cherry-pick', commit) })
     if (usable && current.playable && headLine.has(commit.id)) actions.push({ label: '在 HEAD 上 revert', detail: short(headId), icon: <Undo2 size={15} />, run: () => gitTask('revert', commit) })
-    actions.push({ label: '导出这一版的工程', detail: 'zip', icon: <FolderOutput size={15} />, run: () => { location.href = exportUrl(id, commit.id) } })
+    if (commit.playable) actions.push({ label: '下载这一版的成品', detail: 'zip，解压即玩', icon: <Download size={15} />, run: () => { location.href = buildUrl(id, commit.id) } })
+    actions.push({ label: '导出这一版的工程', detail: 'zip，可在别的创作室导入', icon: <FolderOutput size={15} />, run: () => { location.href = exportUrl(id, commit.id) } })
     actions.push({ label: '复制提交号', icon: <Copy size={15} />, run: () => navigator.clipboard.writeText(commit.id) })
     return actions
   }

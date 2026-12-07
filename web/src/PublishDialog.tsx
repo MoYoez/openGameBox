@@ -2,8 +2,8 @@ import { useState } from 'react'
 import type { RefObject } from 'react'
 import '@material/web/ripple/ripple.js'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Copy, Rocket, RefreshCw, Trash2 } from 'lucide-react'
-import { createPublication, listPublications, publicationsKey, removePublication, updatePublication } from './api'
+import { Copy, Download, FolderOutput, Rocket, RefreshCw, Trash2 } from 'lucide-react'
+import { buildUrl, createPublication, exportUrl, listPublications, publicationsKey, removePublication, updatePublication } from './api'
 import type { Publication } from './api'
 import { Switch } from './controls'
 import { TunnelPrompt, loopback } from './TunnelPrompt'
@@ -49,6 +49,11 @@ export function PublishDialog({ dialog, projectId, versionId, playable, admin, b
           <button type="button" className="tool-button" disabled={!playable || create.isPending} onClick={() => create.mutate()}>
             <md-ripple aria-hidden="true" /><Rocket size={14} />{playable ? '发布' : '这一版还不能玩'}
           </button>
+        </div>
+        <div className="publication-downloads">
+          <p className="faint">也可以把这一版带走：成品解压后用任意静态服务器就能玩；工程在另一个创作室导入后接着做。</p>
+          {playable && <a className="tool-button" href={buildUrl(projectId, versionId)} download><md-ripple aria-hidden="true" /><Download size={14} />下载成品</a>}
+          <a className="tool-button" href={exportUrl(projectId, versionId)} download><md-ripple aria-hidden="true" /><FolderOutput size={14} />导出工程</a>
         </div>
       </section>}
       <section>

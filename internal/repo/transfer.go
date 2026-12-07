@@ -101,3 +101,36 @@ func extract(f *zip.File, to string) error {
 	}
 	return err
 }
+
+// WriteBuild writes the play build of version sha as a zip that plays from any static file server. index.html
+// carries the bridge, so the game's properties() and cheat() calls work outside the studio with their defaults.
+func (s *Store) WriteBuild(id uint64, sha string, w io.Writer) error {
+	root := s.Artifact(id, sha)
+	archive := zip.NewWriter(w)
+	err := filepath.WalkDir(root, func(file string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(root, file)
+		if err != nil {
+			return err
+		}
+		content, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		if rel == "index.html" {
+			content = withBridge(content)
+		}
+		out, err := archive.Create(filepath.ToSlash(rel))
+		if err != nil {
+			return err
+		}
+		_, err = out.Write(content)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	return archive.Close()
+}

@@ -290,6 +290,34 @@ func (s *Service) Register(router *gin.Engine, v1 *gin.RouterGroup, project *gin
 			_ = c.Error(err)
 		}
 	})
+	// build downloads a playable version's build as a zip that plays from any static file server.
+	project.GET("/versions/:version/build", func(c *gin.Context) {
+		ctx := c.Request.Context()
+		sha, err := s.repos.CommitID(ctx, projectID(c), c.Param("version"))
+		if err != nil {
+			api.Abort(c, err)
+			return
+		}
+		built, err := s.repos.HasArtifact(projectID(c), sha)
+		if err != nil {
+			api.Abort(c, err)
+			return
+		}
+		if !built {
+			api.Abort(c, notBuilt)
+			return
+		}
+		var game projects.Project
+		if err := s.db.WithContext(ctx).Select("name").Take(&game, "id = ?", projectID(c)).Error; err != nil {
+			api.Abort(c, err)
+			return
+		}
+		c.Header("Content-Type", "application/zip")
+		c.Header("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(game.Name+"-"+sha[:7]+"-成品.zip"))
+		if err := s.repos.WriteBuild(projectID(c), sha, c.Writer); err != nil {
+			_ = c.Error(err)
+		}
+	})
 	project.PUT("/versions/:version/files/*path", s.saveFile)
 	project.POST("/versions/:version/changes", s.changeFiles)
 	project.POST("/directories", s.listDirs)

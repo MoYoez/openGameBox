@@ -1356,3 +1356,8 @@ a.icon-action { color: var(--muted); text-decoration: none; }
 .terminal-quote { position: absolute; top: 8px; right: 14px; z-index: 2; margin: 0; background: var(--surface); color: var(--ink); box-shadow: 0 2px 8px #0000002e; }
 .import-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 4px 0; font-size: 12.5px; }
 .import-row .tool-button { margin: 0; background: var(--container); }
+.publication-downloads { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.publication-downloads .faint { flex-basis: 100%; margin: 0; font-size: 12px; }
+.publication-downloads .tool-button { margin: 0; background: var(--container); text-decoration: none; color: var(--ink); }
+.games-import { margin-left: auto; font-size: 12.5px; }
+#games-heading { display: flex; align-items: center; gap: 6px; }

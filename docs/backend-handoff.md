@@ -1336,12 +1336,14 @@ Agent 用一组 MCP 工具在创作室里做作者能做的事，读写项目，
 - 主核心发 `dirs.list {requestId,path,server?}`（服务器密码已解开），Harness 回 `dirs.result {requestId,path,dirs,error?}`；接口返回 `{"path","dirs","error"?}`，`path` 是解析后的绝对路径。
 - Harness 用自己运行的用户去读，不提权，只返回子目录名字，不读文件。本机：没有权限返回「没有权限读取这个目录。」，不存在返回「没有这个目录。」。服务器：经 SSH 以登录用户执行 `cd` 和列目录，不跟随符号链接；进不去或读不了时返回原因，SSH 连不上时返回 ssh 的报错。前端把这些原因直接显示在选择框里。
 
-### 15.24 导出和导入工程（第二种分享方式）
+### 15.24 下载成品、导出和导入工程（第二种分享方式）
 
-把某个版本的工程交给别人，在另一个创作室里接着做。
+把某个版本交给别人：成品拿去直接玩，工程在另一个创作室里接着做。
 
-- `GET /v1/projects/{id}/versions/{versionId}/export`，项目成员（含只读），返回这一版全部文件的 zip（`git archive --format=zip`），文件名为「游戏名-短提交号.zip」。前端在版本列表的提交菜单里「导出这一版的工程」。
-- `POST /v1/projects/import`，登录作者，multipart：`file` 为 zip，`name` 可选。zip 的根目录或唯一的顶层文件夹里要有 `opengamebox.yaml`，不能带 `.git`，路径必须在工程内，否则 400。新游戏的首个提交「导入的工程」即 zip 里的文件，`output` 目录直接作为这一版的试玩产物（同模板，见 14.4）；游戏名依次取表单的 `name`、zip 文件名（去掉导出时加的「-短提交号」）、`opengamebox.yaml` 的 `name`，构想取 `description`。导入者成为管理员，返回 201 和 `Detail`。前端在首页模板下方「导入工程」。
+- `GET /v1/projects/{id}/versions/{versionId}/build`，项目成员（含只读），返回这一版试玩产物的 zip，文件名为「游戏名-短提交号-成品.zip」。`index.html` 注入和试玩时相同的 bridge，所以游戏里的 `properties()`、`cheat()` 离开创作室也能运行，取声明的默认值。解压后用任意静态服务器打开 `index.html` 即可。没有试玩产物时返回 409 `这一版还没有试玩构建，构建完成后才能下载成品。`。前端在提交菜单「下载这一版的成品」和发布对话框「下载成品」。
+
+- `GET /v1/projects/{id}/versions/{versionId}/export`，项目成员（含只读），返回这一版全部文件的 zip（`git archive --format=zip`），文件名为「游戏名-短提交号.zip」。前端在版本列表的提交菜单里「导出这一版的工程」，发布对话框里「导出工程」。
+- `POST /v1/projects/import`，登录作者，multipart：`file` 为 zip，`name` 可选。zip 的根目录或唯一的顶层文件夹里要有 `opengamebox.yaml`，不能带 `.git`，路径必须在工程内，否则 400。新游戏的首个提交「导入的工程」即 zip 里的文件，`output` 目录直接作为这一版的试玩产物（同模板，见 14.4）；游戏名依次取表单的 `name`、zip 文件名（去掉导出时加的「-短提交号」）、`opengamebox.yaml` 的 `name`，构想取 `description`。导入者成为管理员，返回 201 和 `Detail`。前端在首页模板下方和「我的游戏」标题旁「导入工程」。
 - 对话、方案、素材库和成员不随工程导出，只有版本里的文件。
 
 ## 16. 变更记录
@@ -1350,6 +1352,7 @@ Agent 用一组 MCP 工具在创作室里做作者能做的事，读写项目，
 
 | 日期 | 变更 | 涉及章节 |
 | --- | --- | --- |
+| 2026-12-07 | 下载成品：`GET …/versions/{versionId}/build` | 15.24 |
 | 2026-12-07 | 导出和导入工程：`GET …/versions/{versionId}/export`、`POST /v1/projects/import` | 15.24 |
 | 2026-12-07 | 按方案制作时 Agent 的文字流进方案消息的 `parts`；方案步骤在制作期间作为 Todo 显示在输入框上方 | 15.1 |
 | 2026-12-07 | Agent 工具 `switch_view`（每次问作者）和 `POST /v1/projects/{id}/view`、`view.switch` 事件；停在 main 上的页面在 main 前进时跟过去 | 4.8、15.22 |

@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 )
 
+var notBuilt = api.Problem{Status: http.StatusConflict, Message: "这一版还没有试玩构建，构建完成后才能下载成品。"}
 var commitMessageRequired = api.Problem{Status: http.StatusBadRequest, Message: "请写下这次修改的说明。"}
 var noChanges = api.Problem{Status: http.StatusBadRequest, Message: "没有要提交的文件操作。"}
 

@@ -257,7 +257,7 @@ plugins:
 
 截至 2026-12-05 的进度：
 - **第二、三阶段**：代码按[后端 Handoff](docs/backend-handoff.md) 已全部写完。2026-12-05 在一台 Debian 13 x86_64 服务器（Docker 26 + runsc release-20261130.0）上，用 Codex（codex-acp 2.12.1）和 2d 模板跑过下表场景：只出方案时不改文件，制作后能试玩并合并，落后 main 的分支合并返回 409，rebase、cherry-pick、revert 不调用 Agent，`ask` 策略下批准后任务继续，gVisor 隔离运行能出方案、制作和试玩，任务结束后不留容器和任务目录。本地账号的登录、退出，以及停用插件后入口消失也已通过。GitHub OAuth 和通用 OIDC 的真实登录还没验，需要部署者自己的 OAuth 应用。
-- **第四阶段**：已完成选定版本的试玩链接、公开链接（cloudflared 或 ngrok）、`shareUrl`、项目成员和分享令牌，以及发布给玩家（可撤回、可更新版本、可选金手指）。第二种分享方式选定为可继续编辑的工程：任意版本可导出为 zip，另一个创作室导入成新游戏接着做（[Handoff 15.24](docs/backend-handoff.md)）。2026-12-07 在 Windows 上用 MyGo 桌面端（主核心与 Harness 同进程、不配置公开链接，只保留 Agent 访问模型的网络）以 Codex 走完了创建 2D 游戏、出方案、确认制作和试玩。
+- **第四阶段**：已完成选定版本的试玩链接、公开链接（cloudflared 或 ngrok）、`shareUrl`、项目成员和分享令牌，以及发布给玩家（可撤回、可更新版本、可选金手指）。第二种分享方式两个候选都已实现：能玩的版本可下载成品 zip，解压后用静态服务器即可游玩；任意版本可导出工程 zip，另一个创作室导入成新游戏接着做（[Handoff 15.24](docs/backend-handoff.md)）。2026-12-07 在 Windows 上用 MyGo 桌面端（主核心与 Harness 同进程、不配置公开链接，只保留 Agent 访问模型的网络）以 Codex 走完了创建 2D 游戏、出方案、确认制作和试玩。
 
 | 阶段 | 交付 | 验收场景 |
 | --- | --- | --- |

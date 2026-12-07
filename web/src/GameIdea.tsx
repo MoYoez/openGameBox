@@ -178,7 +178,11 @@ export function GameIdea() {
     </div>}
     </div>
     <section className="game-list" aria-labelledby="games-heading">
-      <h2 id="games-heading">我的游戏{games.data && <span className="count">{games.data.length}</span>}</h2>
+      <h2 id="games-heading">我的游戏{games.data && <span className="count">{games.data.length}</span>}
+        <button type="button" className="tool-button games-import" disabled={importGame.isPending} onClick={() => imported.current!.click()}>
+          <md-ripple aria-hidden="true" /><FolderInput size={14} />导入工程
+        </button>
+      </h2>
       {games.isPending ? <p className="faint">正在读取…</p> : games.isError ? <p className="error">{games.error.message}</p>
         : games.data.length === 0 ? <p className="faint">还没有游戏，从上面选个模板开始吧。</p>
           : groups(games.data, orgs.data ?? []).map(group => <div key={group.id} className="game-group">

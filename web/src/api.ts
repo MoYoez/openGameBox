@@ -246,6 +246,8 @@ export interface Asset { id: number; kind: 'image' | 'audio'; name: string; mime
 export const assetsKey = (projectId: string) => ['projects', projectId, 'assets'] as const
 export const assetFile = (id: number) => `/v1/assets/${id}/file`
 export const listAssets = (projectId: string) => request<Asset[]>(`/v1/projects/${projectId}/assets`)
+// buildUrl downloads a playable version's build as a zip that plays from any static file server.
+export const buildUrl = (id: string, versionId: string) => project(id) + `/versions/${versionId}/build`
 // exportUrl downloads a version's files as a zip, for another studio to import and go on making.
 export const exportUrl = (id: string, versionId: string) => project(id) + `/versions/${versionId}/export`
 export const uploadAsset = (projectId: string, file: File, scope: AssetScope) => {
