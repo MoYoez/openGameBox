@@ -1328,10 +1328,10 @@ a.icon-action { color: var(--muted); text-decoration: none; }
 .conversation-share .tool-button { justify-self: start; margin: 0; background: var(--container); }
 .shared-conversation { width: min(760px, calc(100% - 32px)); margin: 32px auto; }
 .shared-conversation h1 { margin: 4px 0 18px; font-size: 22px; font-weight: 500; }
-.shared-conversation ol { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; }
-.shared-conversation li { display: grid; gap: 6px; justify-items: start; }
-.shared-conversation li.you { justify-items: end; }
-.shared-conversation li.you .bubble { background: var(--accent); color: #fff; }
+.shared-conversation > ol { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; }
+.shared-conversation > ol > li { display: grid; gap: 6px; justify-items: start; }
+.shared-conversation > ol > li.you { justify-items: end; }
+.shared-conversation > ol > li.you > .bubble { background: var(--accent); color: #fff; }
 .shared-conversation .bubble { max-width: 100%; padding: 8px 14px; border-radius: 18px; background: var(--container); }
 .shared-conversation .who { color: var(--muted); font-size: 12px; }
 .dir-picker { position: fixed; inset: auto; margin: 0; width: 340px; gap: 6px; padding: 10px; }
