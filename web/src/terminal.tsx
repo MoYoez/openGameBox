@@ -16,7 +16,8 @@ interface TerminalPaneProps {
   outputs: Record<number, string>
   active?: number
   shells: Shell[]
-  ready: boolean
+  // blocked says why no terminal can be opened now; nothing when one can.
+  blocked?: string
   error?: string
   onSelect: (id: number) => void
   onOpen: (shell: string, size: TerminalSize) => void
@@ -30,7 +31,7 @@ interface TerminalPaneProps {
 // closedKey keeps the terminals the author closed, by ID, so they stay closed after a reload.
 const closedKey = 'opengamebox.terminals.closed'
 
-export function TerminalPane({ terminals, outputs, active, shells, ready, error, onSelect, onOpen, onInput, onResize, onClose, onQuote }: TerminalPaneProps) {
+export function TerminalPane({ terminals, outputs, active, shells, blocked, error, onSelect, onOpen, onInput, onResize, onClose, onQuote }: TerminalPaneProps) {
   const [selected, setSelected] = useState('')
   const menuId = useId()
   const add = useRef<HTMLButtonElement>(null)
@@ -114,7 +115,7 @@ export function TerminalPane({ terminals, outputs, active, shells, ready, error,
         {item.source === 'author' && <button type="button" className="tab-close" aria-label="关闭终端" data-tip="关闭终端"
           onClick={event => { event.stopPropagation(); close(item.id); if (item.state === 'running') onClose(item.id) }}><X size={11} /></button>}
       </span>)}
-      <button ref={add} type="button" className="icon-action small terminal-add" aria-label="新建终端" data-tip="新建终端" disabled={!ready}
+      <button ref={add} type="button" className="icon-action small terminal-add" aria-label="新建终端" data-tip={blocked ?? '新建终端'} disabled={!!blocked}
         popoverTarget={menuId} onClick={event => event.stopPropagation()}><md-ripple aria-hidden="true" /><Plus size={14} /></button>
       <div ref={menu} id={menuId} className="shell-menu" popover="auto" role="menu" aria-label="选择 Shell">
         {shells.map(shell => <button key={shell.id} type="button" role="menuitem" className="shell-item"
@@ -132,7 +133,7 @@ export function TerminalPane({ terminals, outputs, active, shells, ready, error,
       <div ref={screen} className="terminal-screen" data-selectable />
       {selected && <button type="button" className="tool-button terminal-quote" onMouseDown={event => event.preventDefault()}
         onClick={() => { onQuote(selected); xterm.current!.term.clearSelection() }}><md-ripple aria-hidden="true" /><MessageSquareQuote size={14} />带入对话</button>}
-      {!shown && <p className="terminal-hint">{ready ? '点上方的 + 选择 Shell，在当前 HEAD 的工作目录里新建终端。' : '没有在线的 Agent，无法新建终端。'}</p>}
+      {!shown && <p className="terminal-hint">{blocked ?? '点上方的 + 选择 Shell，在当前 HEAD 的工作目录里新建终端。'}</p>}
       {shown && output === undefined && <p className="terminal-hint">正在读取输出…</p>}
     </div>
     {error && <p className="terminal-error">{error}</p>}

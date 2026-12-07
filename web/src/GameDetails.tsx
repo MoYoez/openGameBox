@@ -1388,7 +1388,7 @@ function ProjectStudio({ game }: { game: Project }) {
       dot: terminals.data.some(item => item.state === 'running'),
       body: <TerminalPane terminals={terminals.data} outputs={outputs} active={shownTerminal}
         onQuote={text => { setDraft({ id: Date.now(), text: '```\n' + text + '\n```', append: true }); focus('talk') }}
-        ready={!!agent && current.playable && !runCommand.isPending}
+        blocked={!agent ? '没有在线的 Agent，无法新建终端。' : !current.playable ? '这一版还没有试玩构建，构建完成后才能在它的工作目录里开终端。' : runCommand.isPending ? '正在新建终端…' : undefined}
         shells={game.server ? serverShells : harnesses.data?.find(item => item.id === agent?.harnessId)?.agents.find(item => item.id === agent?.agentId)?.shells ?? []}
         error={typingError ?? (runCommand.error ?? resize.error ?? kill.error)?.message}
         onSelect={setActiveTerminal} onOpen={(shell, size) => runCommand.mutate({ shell, size })} onInput={type}
