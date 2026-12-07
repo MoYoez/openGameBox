@@ -1,0 +1,4 @@
+changeFigure:stand.webp -next;
+小町:谢谢你。我会在车上读的。;
+:电车进站了，樱花落在站台上。;
+end;

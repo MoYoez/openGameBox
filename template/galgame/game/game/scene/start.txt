@@ -1,0 +1,5 @@
+changeBg:bg.webp -next;
+changeFigure:stand.webp -next;
+小町:末班电车还有十分钟。;
+小町:你手里那封信，是要给我的吗？;
+choose:把信交给她:give.txt|再等一等:wait.txt;

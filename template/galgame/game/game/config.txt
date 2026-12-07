@@ -1,0 +1,8 @@
+Game_name:樱花站台;
+Game_key:opengamebox-galgame;
+Default_Language:zh_CN;
+Title_img:WebGAL_New_Enter_Image.webp;
+Game_Logo:WebGalEnter.webp;
+Enable_Appreciation:false;
+Enable_Continue:true;
+Enable_flowchart:false;

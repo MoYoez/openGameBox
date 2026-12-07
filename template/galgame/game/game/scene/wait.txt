@@ -1,0 +1,4 @@
+changeFigure:thinking.webp -next;
+小町:……那就下次吧。;
+:车门合上，信还留在你的口袋里。;
+end;

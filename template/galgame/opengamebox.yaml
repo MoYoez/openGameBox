@@ -1,5 +1,6 @@
 name: 互动叙事
-description: 对话、立绘和分支选项，适合视觉小说
+description: 基于 WebGAL 引擎的视觉小说，对话、立绘和分支选项；剧本在 game/game/scene
+license: WebGAL（MPL-2.0）
 build: [node, check.mjs]
 output: game
 viewport: { width: 1280, height: 720 }
