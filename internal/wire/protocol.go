@@ -26,11 +26,18 @@ var Codec = websocket.Codec{
 	},
 }
 
+type outgoing struct {
+	Type string `json:"type"`
+	Data any    `json:"data"`
+}
+
 func Send(ws *websocket.Conn, kind string, data any) error {
-	return Codec.Send(ws, struct {
-		Type string `json:"type"`
-		Data any    `json:"data"`
-	}{kind, data})
+	return Codec.Send(ws, outgoing{kind, data})
+}
+
+// Encode is the text of the frame Send would write.
+func Encode(kind string, data any) (string, error) {
+	return sonic.MarshalString(outgoing{kind, data})
 }
 
 type Agent struct {

@@ -327,6 +327,8 @@ export interface Message {
   targets: TargetNote[]
   plan: { state: 'planning' | 'ready' | 'failed'; summary?: string; entries: PlanEntry[]; risks?: string[]; acceptance?: string[]; document?: string; editedBy?: number } | null
   createdAt: string
+  // streamed counts the chunks the running task has streamed into the message; message.appended carries the next one as seq.
+  streamed: number
 }
 
 export type TaskState = 'queued' | 'running' | 'succeeded' | 'failed' | 'stopped'
@@ -563,6 +565,7 @@ export type ProjectEvent =
   | { type: 'conversation.created' | 'conversation.updated'; data: Conversation }
   | { type: 'conversation.deleted'; data: { id: number } }
   | { type: 'task.stream'; data: { taskId: number; update: StreamUpdate } }
+  | { type: 'message.appended'; data: { id: number; conversationId: number; seq: number; text: string; part: string; parts: number } }
   | { type: 'project.updated'; data: Project }
   | { type: 'terminal.created' | 'terminal.updated'; data: Terminal }
   | { type: 'terminal.output'; data: { terminalId: number; data: string } }

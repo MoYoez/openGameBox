@@ -45,8 +45,7 @@ func (s *Service) saveFile(c *gin.Context) {
 		api.Abort(c, commitMessageRequired)
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.edits.lock(projectID(c))()
 	ctx := c.Request.Context()
 	id := projectID(c)
 	parent, err := s.repos.CommitID(ctx, id, c.Param("version"))
@@ -82,8 +81,7 @@ func (s *Service) changeFiles(c *gin.Context) {
 		api.Abort(c, noChanges)
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.edits.lock(projectID(c))()
 	ctx := c.Request.Context()
 	id := projectID(c)
 	parent, err := s.repos.CommitID(ctx, id, c.Param("version"))

@@ -158,5 +158,6 @@ func (s *Service) sharedConversation(c *gin.Context) {
 		api.Abort(c, err)
 		return
 	}
+	s.streaming(messages)
 	api.Success(c, http.StatusOK, gin.H{"game": project.Name, "title": conv.Title, "messages": messages})
 }

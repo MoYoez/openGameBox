@@ -364,8 +364,9 @@ type PermissionOption struct {
 | type | data | 前端处理 |
 | --- | --- | --- |
 | `message.created`、`message.updated` | 完整消息 | 更新 `messages` 查询 |
+| `message.appended` | `{"id","conversationId","seq","text","part","parts"}`：Agent 流式输出的一段文字。`text` 追加到消息的 `text`；`parts` 是追加后的段数，比本地多一段时先补一个空段，再把 `part` 追加到最后一段 | `seq` 等于本地 `streamed + 1` 时应用；不大于 `streamed` 时忽略；跳号时重新读取该对话的消息 |
 | `task.created`、`task.updated` | 完整任务 | 更新 `tasks` 查询 |
-| `task.stream` | `{"taskId","update"}`，`update` 是 ACP `session/update` 的 `update` 原文 | 工具调用写入「日志」面板，不持久化 |
+| `task.stream` | `{"taskId","update"}`，`update` 是 ACP `session/update` 的 `update` 原文，`agent_message_chunk` 除外（改由 `message.appended` 推送） | 工具调用写入「日志」面板，不持久化 |
 | `versions.changed` | `{}` | 重新读取 `versions` |
 | `main.updated` | `{"currentVersionId"}` | 更新页头和版本图 |
 | `project.updated` | 完整项目 | 更新页头的游戏名 |
@@ -461,7 +462,7 @@ Harness（runner）用 `GET /harness/v1/connect?id=<harnessId>` 建立 WebSocket
 | `hello` | `{"agents":[{"id":"claude","name":"Claude Code","skills":[…]}],"platform","sandboxes","shells","installed","gvisor","configId"}`，后几项见 11.7、14.3、14.4 | 记录在线状态和 Agent 列表，然后补发该 Harness 所有 `queued` 状态的任务。`installed` 和 `gvisor` 只在连上后的第一个 `hello` 里带，主核心保留到断开。 |
 | `gvisor.result` | `{"sandboxes","gvisor","error"}` | 一键安装 gVisor 结束（14.3）。更新在线信息里的 `sandboxes` 和 `gvisor`；`error` 非空时记下原因，成功时重新下发 `config`，让选了 gVisor 的 Agent 重新探测。 |
 | `task.started` | `{"taskId"}` | 任务改为 `running`，推送 `task.updated`。 |
-| `task.update` | `{"taskId","update"}`，`update` 是 ACP 的 `SessionUpdate` | 按类型处理，见下表，同时向页面推送 `task.stream`。 |
+| `task.update` | `{"taskId","update"}`，`update` 是 ACP 的 `SessionUpdate` | 按类型处理，见下表；除 `agent_message_chunk` 外同时向页面推送 `task.stream`。 |
 | `permission.request` | `{"taskId","requestId","toolCall","options"}` | 写入任务的 `permission`，推送 `task.updated`。 |
 | `task.finished` | `{"taskId","versionId","branch"}` 或 `{"taskId","error"}`；`branch` 只在任务新开功能分支时带，见 15.12 | 见下文。 |
 
@@ -469,7 +470,7 @@ Harness（runner）用 `GET /harness/v1/connect?id=<harnessId>` 建立 WebSocket
 
 | `update.sessionUpdate` | 处理 |
 | --- | --- |
-| `agent_message_chunk` | 只用于 `plan` 任务：把文字追加到回复消息的 `text`，推送 `message.updated`。 |
+| `agent_message_chunk` | 追加到回复消息上（`plan` 任务追加到 `text`；制作中的回复追加到 `parts`，Agent 模式的回复同时追加到 `text`），先只改主核心内存里的这条消息，推送 `message.appended`，消息的 `streamed` 加一。下一次 `tool_call`、`plan` 或任务结束时整条写库；任务结束时 `streamed` 归零并推送 `message.updated`。任务进行中 `GET …/messages` 和公开对话返回内存里的最新内容。 |
 | `plan` | 任务有 `messageId` 时，用 `entries` 整体替换该消息上的 `plan.entries`，推送 `message.updated`。 |
 | 其他 | 只转发，不持久化。 |
 
@@ -1352,6 +1353,7 @@ Agent 用一组 MCP 工具在创作室里做作者能做的事，读写项目，
 
 | 日期 | 变更 | 涉及章节 |
 | --- | --- | --- |
+| 2026-12-15 | Agent 流式文字不再逐段写库和推送整条 `message.updated`，改为新增的 `message.appended` 增量事件，按 `seq` 和消息的 `streamed` 字段排序；`task.stream` 不再转发 `agent_message_chunk`。页面事件按连接排队发送，积压超过 256 帧的连接会被断开，页面重连后重新读取 | 4.8、7.1 |
 | 2026-12-07 | cloudflared（匿名临时链接和自己的隧道）固定用 `--protocol http2`，不再依赖出站 UDP；匿名临时链接等 cloudflared 报告 `Registered tunnel connection` 后才作为公开链接，之前 `GET /v1/tunnel` 仍是 404 | 14.5 |
 | 2026-12-07 | 下载成品：`GET …/versions/{versionId}/build` | 15.24 |
 | 2026-12-07 | 导出和导入工程：`GET …/versions/{versionId}/export`、`POST /v1/projects/import` | 15.24 |

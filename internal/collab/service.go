@@ -50,6 +50,8 @@ type peer struct {
 	shells           []wire.Shell
 	configID         uint64
 	configPending    bool
+	// reply is the message the assigned task writes into, ahead of the database while the Agent streams text.
+	reply *Message
 }
 type Service struct {
 	compactAfter int
@@ -63,14 +65,16 @@ type Service struct {
 	mu      sync.Mutex
 	peers   map[string]*peer
 	eventMu sync.Mutex
-	subs    map[uint64]map[*websocket.Conn]bool
-	rooms   *liveRooms
-	looks   inspections
-	dirs    dirLists
+	subs    map[uint64]map[*subscriber]bool
+	// edits serializes the author's commits and main changes within each project.
+	edits projectLocks
+	rooms *liveRooms
+	looks inspections
+	dirs  dirLists
 }
 
 func New(db *gorm.DB, r *repo.Store, h []settings.HarnessConfig, compactAfter int, master []byte, box *secret.Box) *Service {
-	return &Service{compactAfter: compactAfter, db: db, repos: r, harnesses: h, master: master, box: box, peers: map[string]*peer{}, subs: map[uint64]map[*websocket.Conn]bool{}, rooms: &liveRooms{rooms: map[uint64]*liveRoom{}}, looks: inspections{pending: map[string]chan json.RawMessage{}}, dirs: dirLists{pending: map[string]chan wire.DirResult{}}}
+	return &Service{compactAfter: compactAfter, db: db, repos: r, harnesses: h, master: master, box: box, peers: map[string]*peer{}, subs: map[uint64]map[*subscriber]bool{}, edits: projectLocks{locks: map[uint64]*sync.Mutex{}}, rooms: &liveRooms{rooms: map[uint64]*liveRoom{}}, looks: inspections{pending: map[string]chan json.RawMessage{}}, dirs: dirLists{pending: map[string]chan wire.DirResult{}}}
 }
 func (s *Service) ProjectUpdated(p projects.Detail) { s.publish(p.ID, "project.updated", p) }
 
@@ -384,9 +388,8 @@ func (s *Service) Register(router *gin.Engine, v1 *gin.RouterGroup, project *gin
 		if !api.ReadJSON(c, &v) {
 			return
 		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
 		id := projectID(c)
+		defer s.edits.lock(id)()
 		before, e := s.repos.Main(c.Request.Context(), id)
 		if e != nil {
 			api.Abort(c, e)
@@ -468,32 +471,67 @@ func socket(c *gin.Context, serve func(*websocket.Conn)) {
 	ws.ServeHTTP(c.Writer, c.Request)
 }
 
+// subscriberBacklog is how many events a page may fall behind before the core drops its connection.
+const subscriberBacklog = 256
+
+// subscriber is a page's event socket. Its own goroutine writes the queued frames, so a slow page
+// never holds up the core; one that falls subscriberBacklog frames behind is disconnected and reloads.
+type subscriber struct {
+	ws  *websocket.Conn
+	out chan string
+}
+
+// send queues a frame. s.eventMu is held.
+func (sub *subscriber) send(frame string) {
+	select {
+	case sub.out <- frame:
+	default:
+		sub.ws.Close()
+	}
+}
+
+// write sends the queued frames until events closes the queue.
+func (sub *subscriber) write() {
+	var err error
+	for frame := range sub.out {
+		if err == nil {
+			if err = websocket.Message.Send(sub.ws, frame); err != nil {
+				sub.ws.Close()
+			}
+		}
+	}
+}
+
 // events pushes project updates to the page and takes the keystrokes of its author terminals.
 func (s *Service) events(c *gin.Context) {
 	id := projectID(c)
 	editor := projects.Role(c) != projects.RoleViewer
 	socket(c, func(ws *websocket.Conn) {
+		sub := &subscriber{ws: ws, out: make(chan string, subscriberBacklog)}
+		go sub.write()
 		s.eventMu.Lock()
 		if s.subs[id] == nil {
-			s.subs[id] = map[*websocket.Conn]bool{}
+			s.subs[id] = map[*subscriber]bool{}
 		}
-		s.subs[id][ws] = true
+		s.subs[id][sub] = true
 		s.eventMu.Unlock()
-		if err := s.typing(ws, id, editor); err != nil {
+		if err := s.typing(sub, id, editor); err != nil {
 			log.Printf("project %d events: %v", id, err)
 		}
 		s.eventMu.Lock()
-		delete(s.subs[id], ws)
+		delete(s.subs[id], sub)
 		if len(s.subs[id]) == 0 {
 			delete(s.subs, id)
 		}
+		close(sub.out)
 		s.eventMu.Unlock()
 	})
 }
 
 // typing reads terminal.input frames until the page goes away. A rejected keystroke is
 // answered with terminal.rejected on the same socket; anything else ends the connection.
-func (s *Service) typing(ws *websocket.Conn, project uint64, editor bool) error {
+func (s *Service) typing(sub *subscriber, project uint64, editor bool) error {
+	ws := sub.ws
 	for {
 		var f wire.Frame
 		if err := wire.Codec.Receive(ws, &f); err != nil {
@@ -517,22 +555,27 @@ func (s *Service) typing(ws *websocket.Conn, project uint64, editor bool) error 
 			}
 			continue
 		}
-		s.eventMu.Lock()
-		err = wire.Send(ws, "terminal.rejected", gin.H{"terminalId": in.TerminalID, "message": p.Message})
-		s.eventMu.Unlock()
+		frame, err := wire.Encode("terminal.rejected", gin.H{"terminalId": in.TerminalID, "message": p.Message})
 		if err != nil {
 			return err
 		}
+		s.eventMu.Lock()
+		sub.send(frame)
+		s.eventMu.Unlock()
 	}
 }
+
+// publish encodes the event at once, so the caller may go on changing data, and queues it for every open page.
 func (s *Service) publish(id uint64, kind string, data any) {
+	frame, err := wire.Encode(kind, data)
+	if err != nil {
+		log.Printf("publish %s to project %d: %v", kind, id, err)
+		return
+	}
 	s.eventMu.Lock()
 	defer s.eventMu.Unlock()
-	for ws := range s.subs[id] {
-		if e := wire.Send(ws, kind, data); e != nil {
-			ws.Close()
-			delete(s.subs[id], ws)
-		}
+	for sub := range s.subs[id] {
+		sub.send(frame)
 	}
 }
 

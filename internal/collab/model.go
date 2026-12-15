@@ -54,6 +54,8 @@ type Message struct {
 	Target      *wire.Target      `json:"-" gorm:"serializer:json"`
 	Plan        *wire.Plan        `json:"plan" gorm:"serializer:json"`
 	CreatedAt   time.Time         `json:"createdAt"`
+	// Streamed counts the chunks the running task has streamed into the message, 0 once it ends. Pages use it to apply message.appended in order.
+	Streamed uint64 `json:"streamed" gorm:"-"`
 }
 type Task struct {
 	ConversationID uint64            `json:"conversationId" gorm:"not null;default:0;index"`

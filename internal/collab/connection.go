@@ -6,10 +6,8 @@ import (
 	"fmt"
 	"log"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/MoYoez/openGameBox/internal/api"
-	"github.com/MoYoez/openGameBox/internal/auth"
 	"github.com/MoYoez/openGameBox/internal/projects"
 	"github.com/MoYoez/openGameBox/internal/runnerkey"
 	"github.com/MoYoez/openGameBox/internal/wire"
@@ -85,6 +83,9 @@ func (s *Service) disconnect(id string, p *peer) {
 		return
 	}
 	delete(s.peers, id)
+	if err := s.flush(p); err != nil {
+		log.Print(err)
+	}
 	if err := s.endRunning(s.db.Where("harness_id = ?", id)); err != nil {
 		log.Print(err)
 	}
@@ -218,6 +219,9 @@ func (s *Service) receive(ctx context.Context, id string, p *peer, f wire.Frame)
 	}
 	switch f.Type {
 	case "task.finished":
+		if err := s.flush(p); err != nil {
+			return err
+		}
 		if err := s.finish(ctx, &t, r); err != nil {
 			return err
 		}
@@ -258,30 +262,22 @@ func (s *Service) receive(ctx context.Context, id string, p *peer, f wire.Frame)
 		}
 		chunk := u.Type == "agent_message_chunk" && text.Type == "text"
 		if t.MessageID != nil && (u.Type == "plan" || u.Type == "tool_call" || chunk) {
-			var m Message
-			if e := db.Take(&m, "id = ?", t.MessageID).Error; e != nil {
+			m, e := s.reply(db, p, *t.MessageID)
+			if e != nil {
 				return e
 			}
 			// Agent-mode replies stream their text; a confirmed plan keeps the text it was reviewed with, and
 			// what the Agent says while making it streams into the message's parts.
 			agentReply := m.Mode != nil && *m.Mode == "agent"
 			streams := agentReply || t.Kind == "build" || t.Kind == "target"
+			if chunk {
+				if streams || t.Kind == "plan" {
+					s.appendText(t.ProjectID, m, text.Text, agentReply, streams)
+				}
+				return nil
+			}
 			changed := true
 			switch {
-			case chunk && streams:
-				if len(m.Parts) == 0 {
-					m.Parts = []string{""}
-				} else if m.Parts[len(m.Parts)-1] == "" && agentReply {
-					m.Text += "\n\n"
-				}
-				m.Parts[len(m.Parts)-1] += text.Text
-				if agentReply {
-					m.Text += text.Text
-				}
-			case chunk && t.Kind == "plan":
-				m.Text += text.Text
-			case chunk:
-				changed = false
 			// Text after a tool call is a new message from the Agent, so it opens a new part.
 			case u.Type == "tool_call":
 				changed = streams && len(m.Parts) > 0 && m.Parts[len(m.Parts)-1] != ""
@@ -296,13 +292,16 @@ func (s *Service) receive(ctx context.Context, id string, p *peer, f wire.Frame)
 				m.Plan.Entries = progress(m.Plan.Entries, u.Entries)
 			}
 			if changed {
-				if e := db.Save(&m).Error; e != nil {
+				if e := db.Save(m).Error; e != nil {
 					return e
 				}
 				s.publish(t.ProjectID, "message.updated", m)
 			}
 		}
-		s.publish(t.ProjectID, "task.stream", gin.H{"taskId": t.ID, "update": r.Update})
+		// Text reaches the pages as message.appended.
+		if u.Type != "agent_message_chunk" {
+			s.publish(t.ProjectID, "task.stream", gin.H{"taskId": t.ID, "update": r.Update})
+		}
 		return nil
 	case "permission.request":
 		if t.Permission != nil || r.RequestID == "" || len(r.Options) == 0 {
@@ -351,213 +350,6 @@ func (s *Service) verifyResult(ctx context.Context, t *Task, sha string) error {
 	}
 	if !commit.Playable {
 		return errors.New("任务的试玩产物尚未上传。")
-	}
-	return nil
-}
-func (s *Service) finish(ctx context.Context, t *Task, r wire.Report) error {
-	why := strings.TrimSpace(r.Error)
-	if r.Stopped {
-		why = stoppedMessage
-	}
-	if t.Branch == "" && r.Branch != "" {
-		if !namedBranch(r.Branch, t.BranchNumber) {
-			return fmt.Errorf("Harness 报的分支名 %q 不合规", r.Branch)
-		}
-		t.Branch = r.Branch
-	}
-	if r.Overflow {
-		why = overflowMessage + "，这一轮还没有改动。"
-		if r.Progress != "" {
-			why = overflowMessage + "，已保存进度 " + r.Progress[:7] + "。"
-			t.ResultVersionID = r.Progress
-		}
-	}
-	if why == "" && t.Kind == "compact" && !r.Summary.Valid() {
-		why = "Agent 返回的摘要缺少 goal、decisions、done、open 或 files。"
-	}
-	// An Agent-mode build or a targeted edit may answer without changing the project.
-	unchanged := r.VersionID == "" && (t.Kind == "build" || t.Kind == "target")
-	// An Agent-mode turn that changed nothing and ends with the proposal marker becomes a plan for the author to review.
-	var proposal string
-	if why == "" && unchanged && t.Kind == "build" && t.MessageID != nil {
-		var m Message
-		if e := s.db.WithContext(ctx).Take(&m, "id = ?", *t.MessageID).Error; e != nil {
-			return e
-		}
-		text := strings.TrimSpace(m.Text)
-		if m.Mode != nil && *m.Mode == "agent" && strings.HasSuffix(text, wire.ProposalMarker) && m.Plan != nil && len(m.Plan.Entries) > 0 {
-			proposal = strings.TrimSpace(strings.TrimSuffix(text, wire.ProposalMarker))
-			t.Kind = "plan"
-		}
-	}
-	if why == "" && t.Kind == "title" && (r.Title == "" || utf8.RuneCountInString(r.Title) > titleLimit) {
-		why = fmt.Sprintf("Agent 起的标题为空或超过 %d 个字。", titleLimit)
-	}
-	if why == "" && t.Kind == "rebuild" {
-		if e := s.verifyRebuild(ctx, t, r.VersionID); e != nil {
-			why = e.Error()
-		} else {
-			t.ResultVersionID = r.VersionID
-		}
-	}
-	if why == "" && !unchanged && t.Kind != "plan" && t.Kind != "discuss" && t.Kind != "compact" && t.Kind != "title" && t.Kind != "rebuild" {
-		if e := s.verifyResult(ctx, t, r.VersionID); e != nil {
-			why = e.Error()
-		} else {
-			t.ResultVersionID = r.VersionID
-		}
-	}
-	t.State = "succeeded"
-	t.Permission = nil
-	if why != "" {
-		t.State = "failed"
-		t.ErrorMessage = why
-	}
-	if r.Stopped {
-		t.State = "stopped"
-	}
-	var reply, opened, activity Message
-	var title Task
-	var renamed bool
-	e := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if t.Kind == "plan" {
-			if e := tx.Take(&reply, "id = ?", t.MessageID).Error; e != nil {
-				return e
-			}
-			if why == "" {
-				reply.Plan.State = "ready"
-				if proposal != "" {
-					reply.Text, reply.Plan.Summary, reply.Parts = proposal, proposal, nil
-				}
-				if r.Plan != nil {
-					// The streamed text is the raw JSON the plan was parsed from.
-					reply.Text = ""
-					reply.Plan.Summary, reply.Plan.Entries, reply.Plan.Risks, reply.Plan.Acceptance = r.Plan.Summary, r.Plan.Entries, r.Plan.Risks, r.Plan.Acceptance
-				}
-				// The Agent judged that this turn needed no plan and answered in words.
-				if len(reply.Plan.Entries) == 0 {
-					reply.Plan = nil
-				}
-			} else {
-				reply.Plan.State = "failed"
-			}
-			if e := tx.Save(&reply).Error; e != nil {
-				return e
-			}
-		}
-		// A task that opens a branch records it with its first commit; a turn that only talked opens none.
-		if t.ResultVersionID != "" && t.Branch != "" && t.ExpectedTip == "" {
-			opened = systemMessage(t.ProjectID, t.ConversationID, SystemEvent{Kind: "branch", Branch: t.Branch, VersionID: t.BaseVersionID})
-			if e := tx.Create(&opened).Error; e != nil {
-				return e
-			}
-		}
-		if why == "" {
-			var event SystemEvent
-			switch t.Kind {
-			case "compact":
-				event = SystemEvent{Kind: "summary", Summary: r.Summary, CoversUntil: t.CoversUntil}
-			case "git":
-				event = SystemEvent{Kind: "git", Branch: t.Branch, VersionID: t.ResultVersionID, SubjectID: t.SubjectID, Operation: t.Operation}
-			case "build", "target":
-				if !unchanged {
-					event = SystemEvent{Kind: "commit", Branch: t.Branch, VersionID: t.ResultVersionID}
-				}
-			}
-			if event.Kind != "" {
-				activity = systemMessage(t.ProjectID, t.ConversationID, event)
-				if e := tx.Create(&activity).Error; e != nil {
-					return e
-				}
-				if event.Kind == "summary" {
-					if e := tx.Model(&projects.Conversation{}).Where("id = ?", t.ConversationID).Update("summary_message_id", activity.ID).Error; e != nil {
-						return e
-					}
-				}
-			}
-		}
-		if why == "" && t.Kind == "title" {
-			if e := tx.Model(&projects.Conversation{}).Where("id = ?", t.ConversationID).Update("title", r.Title).Error; e != nil {
-				return e
-			}
-			// A project created from an idea is named after the idea's first line until the author renames it;
-			// the first conversation's title replaces that name.
-			var project projects.Project
-			var first Message
-			if e := tx.Take(&project, "id = ?", t.ProjectID).Error; e != nil {
-				return e
-			}
-			if e := tx.Where("conversation_id = ? AND reply_to_id IS NULL AND event IS NULL", t.ConversationID).Order("id").Take(&first).Error; e != nil {
-				return e
-			}
-			idea, _, _ := strings.Cut(strings.TrimSpace(first.Text), "\n")
-			if project.Name == strings.TrimSpace(idea) {
-				if e := tx.Model(&project).Update("name", r.Title).Error; e != nil {
-					return e
-				}
-				renamed = true
-			}
-		}
-		// The conversation's first finished turn asks the same Agent for a short title.
-		if why == "" && (t.Kind == "build" || t.Kind == "plan" || t.Kind == "target") {
-			var asked int64
-			if e := tx.Model(&Task{}).Where("conversation_id = ? AND kind = ?", t.ConversationID, "title").Count(&asked).Error; e != nil {
-				return e
-			}
-			if asked == 0 {
-				title = Task{Kind: "title", ProjectID: t.ProjectID, ConversationID: t.ConversationID, HarnessID: t.HarnessID, AgentID: t.AgentID, State: "queued",
-					BaseVersionID: t.BaseVersionID, ToolCalls: []ToolCallRecord{}, Options: t.Options, PermissionMode: t.PermissionMode}
-				if e := tx.Create(&title).Error; e != nil {
-					return e
-				}
-			}
-		}
-		if e := touchConversation(tx, t.ConversationID, ""); e != nil {
-			return e
-		}
-		if t.ToolSession != "" {
-			if e := tx.Delete(&auth.Session{}, "token = ?", t.ToolSession).Error; e != nil {
-				return e
-			}
-		}
-		return tx.Save(t).Error
-	})
-	if e != nil {
-		return e
-	}
-	if t.Kind == "title" && why == "" {
-		s.conversationUpdated(ctx, t.ProjectID, t.ConversationID)
-	}
-	if renamed {
-		s.projectRenamed(ctx, t.ProjectID)
-	}
-	if title.ID != 0 {
-		s.created(ctx, &title)
-	}
-	if opened.ID != 0 {
-		s.publish(t.ProjectID, "message.created", opened)
-	}
-	if activity.ID != 0 {
-		s.publish(t.ProjectID, "message.created", activity)
-	}
-	s.conversationUpdated(ctx, t.ProjectID, t.ConversationID)
-	if reply.ID != 0 {
-		s.publish(t.ProjectID, "message.updated", reply)
-	}
-	s.publish(t.ProjectID, "task.updated", t)
-	if t.ResultVersionID != "" {
-		s.publish(t.ProjectID, "versions.changed", gin.H{})
-	}
-	if why == "" || r.Overflow {
-		// After an overflow the conversation is compacted at once, so "go on" starts with room to spare.
-		if _, err := s.startCompact(ctx, s.db.WithContext(ctx), projects.Conversation{ID: t.ConversationID, ProjectID: t.ProjectID}, !r.Overflow); err != nil {
-			log.Printf("compact conversation %d: %v", t.ConversationID, err)
-		}
-	}
-	if r.Overflow && (t.Kind == "build" || t.Kind == "target") {
-		if err := s.continueTurn(ctx, *t); err != nil {
-			log.Printf("continue task %d: %v", t.ID, err)
-		}
 	}
 	return nil
 }

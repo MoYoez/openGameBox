@@ -641,6 +641,24 @@ function ProjectStudio({ game }: { game: Project }) {
         case 'message.updated':
           putMessage(update.data)
           break
+        // A chunk applies only on top of the one before it; a gap reloads the conversation, which carries the text so far.
+        case 'message.appended': {
+          const { id: messageId, conversationId, seq, text, part, parts } = update.data
+          const key = messagesKey(id, conversationId)
+          const list = client.getQueryData<Message[]>(key)
+          if (!list) break
+          const message = list.find(item => item.id === messageId)
+          if (message && seq <= message.streamed) break
+          if (!message || seq !== message.streamed + 1) {
+            client.invalidateQueries({ queryKey: key }, { cancelRefetch: false })
+            break
+          }
+          const nextParts = [...message.parts ?? []]
+          if (parts > nextParts.length) nextParts.push('')
+          if (parts) nextParts[nextParts.length - 1] += part
+          putMessage({ ...message, text: message.text + text, parts: nextParts, streamed: seq })
+          break
+        }
         case 'task.created':
         case 'task.updated': {
           const before = client.getQueryData<Task[]>(tasksKey(id))?.find(item => item.id === update.data.id)
@@ -793,7 +811,7 @@ function ProjectStudio({ game }: { game: Project }) {
     // The author's words show at once; the stored message replaces them when the core answers.
     onMutate: input => {
       const shown: Message = { id: pendingMessageId, conversationId: conversation!, event: null, author: { kind: 'coauthor', name: me!.name, authorId: me!.id }, replyToId: null,
-        text: input.text, parts: null, mode: input.mode ?? mode, attachments: [], targets: [], plan: null, createdAt: new Date().toISOString() }
+        text: input.text, parts: null, mode: input.mode ?? mode, attachments: [], targets: [], plan: null, createdAt: new Date().toISOString(), streamed: 0 }
       putMessage(shown)
       return shown
     },

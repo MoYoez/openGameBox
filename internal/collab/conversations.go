@@ -114,6 +114,7 @@ func (s *Service) listMessages(c *gin.Context) {
 		api.Abort(c, err)
 		return
 	}
+	s.streaming(items)
 	api.Success(c, http.StatusOK, items)
 }
 func (s *Service) listConversations(c *gin.Context) {
