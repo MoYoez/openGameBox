@@ -513,7 +513,23 @@ export type FileOperation = { op: 'put'; path: string; data: string } | { op: 'd
 export const changeFiles = (id: string, versionId: string, changes: FileOperation[], message: string) =>
   request<{ versionId: string; branch: string }>(project(id) + `/versions/${versionId}/changes`, sendJSON('POST', { changes, message }))
 export const listFiles = (id: string, versionId: string) => request<string[]>(project(id) + `/versions/${versionId}/files`)
-export const getTunnel = () => request<{ publicUrl: string }>('/v1/tunnel').catch(error => { if (error instanceof ApiError && error.status === 404) return null; throw error })
+// TunnelState is the instance's public link: its address while it runs, otherwise what the core says
+// about it. The core answers 503 while the link is starting and 502, with the reason, when it is not running.
+export interface TunnelState { state: 'running' | 'starting' | 'stopped'; publicUrl?: string; note?: string }
+const getTunnel = (): Promise<TunnelState | null> => request<{ publicUrl: string }>('/v1/tunnel').then(link => ({ state: 'running' as const, publicUrl: link.publicUrl }), error => {
+  if (error instanceof ApiError && error.status === 404) return null
+  if (error instanceof ApiError && error.status === 503) return { state: 'starting' as const, note: error.message }
+  if (error instanceof ApiError && error.status === 502) return { state: 'stopped' as const, note: error.message }
+  throw error
+})
+// tunnelPoll is how often, in ms, a page asks again for the address of a public link that is still starting.
+const tunnelPoll = 2000
+export const tunnelQuery = {
+  queryKey: ['tunnel'],
+  queryFn: getTunnel,
+  refetchInterval: (query: { state: { data?: TunnelState | null } }) => query.state.data?.state === 'starting' ? tunnelPoll : false,
+}
+export const reconnectTunnel = () => request<null>('/v1/setup/tunnel', { method: 'POST' })
 // rawFileUrl serves a file as it is, for the images, sounds and videos the file pane shows and plays.
 export const rawFileUrl = (id: string, versionId: string, path: string) => project(id) + `/versions/${versionId}/raw/${path.split('/').map(encodeURIComponent).join('/')}`
 export const fileContent = (id: string, versionId: string, path: string) =>

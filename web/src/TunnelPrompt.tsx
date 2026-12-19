@@ -3,7 +3,7 @@ import type { FormEvent } from 'react'
 import '@material/web/ripple/ripple.js'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Globe } from 'lucide-react'
-import { getSetup, getTunnel, meKey, saveSetup, setupKey } from './api'
+import { getSetup, meKey, reconnectTunnel, saveSetup, setupKey, tunnelQuery } from './api'
 import type { Author, SetupSettings } from './api'
 import { Choice } from './controls'
 
@@ -12,6 +12,8 @@ type Way = 'quick' | 'ngrok' | 'own'
 // TunnelPrompt shows when links point at this machine's loopback address, which nobody else can
 // open, and offers to switch to a public link: a temporary Cloudflare address, ngrok, or an address
 // the author forwards with a tool of their own, such as SakuraFRP or frp. A tunnel starts at once.
+// When the instance has a public link that is starting or not running, it says so instead, and offers
+// to start again one that is not running.
 export function TunnelPrompt({ title = '这个链接只有这台电脑能打开', purpose = '要发给别人' }: { title?: string; purpose?: string }) {
   const client = useQueryClient()
   // Only an instance admin can turn on the public link.
@@ -24,8 +26,10 @@ export function TunnelPrompt({ title = '这个链接只有这台电脑能打开'
   const save = useMutation({
     mutationFn: (settings: SetupSettings) => saveSetup(settings),
     onSuccess: next => client.setQueryData(setupKey, next),
-    onSettled: () => client.invalidateQueries({ queryKey: ['tunnel'] }),
+    onSettled: () => client.invalidateQueries({ queryKey: tunnelQuery.queryKey }),
   })
+  const status = useQuery(tunnelQuery)
+  const reconnect = useMutation({ mutationFn: reconnectTunnel, onSettled: () => client.invalidateQueries({ queryKey: tunnelQuery.queryKey }) })
   const submit = (event: FormEvent) => {
     event.preventDefault()
     const settings = setup.data!.settings
@@ -36,7 +40,12 @@ export function TunnelPrompt({ title = '这个链接只有这台电脑能打开'
 
   return <section className="tunnel-prompt">
     <p><Globe size={14} /><b>{title}</b></p>
-    {!admin ? <p className="faint">{purpose}，请管理员开启公开链接。</p> : <form onSubmit={submit}>
+    {!admin ? <p className="faint">{purpose}，请管理员开启公开链接。</p> : status.data?.note ? <>
+      <p className="faint">{status.data.note}</p>
+      {status.data.state === 'stopped' && <button type="button" className="tool-button" disabled={reconnect.isPending} onClick={() => reconnect.mutate()}>
+        <md-ripple aria-hidden="true" /><Globe size={14} />{reconnect.isPending ? '正在连接…' : '重新连接'}
+      </button>}
+    </> : <form onSubmit={submit}>
       <p className="faint">{purpose}，换成公开链接：</p>
       <Choice label="公开方式" value={way} onChange={next => { setWay(next); save.reset() }} options={[
         { value: 'quick', label: '临时链接', tip: 'Cloudflare 匿名临时地址，不用注册' },
@@ -63,7 +72,7 @@ export function TunnelPrompt({ title = '这个链接只有这台电脑能打开'
 
 // useStudioAddress is where other machines reach this studio: its public link, the share address, or this page.
 export function useStudioAddress() {
-  const tunnel = useQuery({ queryKey: ['tunnel'], queryFn: getTunnel })
+  const tunnel = useQuery(tunnelQuery)
   const setup = useQuery({ queryKey: setupKey, queryFn: getSetup })
   return tunnel.data?.publicUrl ?? (setup.data?.settings.shareUrl || location.origin)
 }

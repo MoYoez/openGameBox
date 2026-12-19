@@ -104,7 +104,7 @@ func Run(ctx context.Context, opts Options) error {
 			return
 		}
 		if reason := public.broken.Load(); reason != nil {
-			api.Abort(c, api.Problem{Status: 502, Message: "公开链接断开了：" + *reason + "。在管理后台重新保存公开链接即可重试。"})
+			api.Abort(c, api.Problem{Status: 502, Message: "公开链接没有运行：" + *reason})
 			return
 		}
 		address := public.public.Load()

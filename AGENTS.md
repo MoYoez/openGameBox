@@ -26,3 +26,10 @@ Go 相关任务先读取 `samber/cc-skills-golang@golang-how-to`，再按当前�
 - 图标用 Lucide，图标按钮的名称写在 `data-tip`，由 `Tooltip.tsx` 统一显示，不用 `title`。
 - 提示文字不用「·」做分隔。
 - 前端改动影响后端接口时，同步写入 `docs/backend-handoff.md` 并在「变更记录」加一行。
+
+## 验证
+
+- 前端：在 `web/` 下运行 `npx tsc --noEmit && npx vite build`。
+- 后端：在仓库根目录运行 `go vet ./... && go build ./...`。
+- `web/dist` 嵌在主核心的二进制里，前端改动要先构建前端、再构建主核心，页面上才看得到。
+- 本地预览：`go build -o studio.exe ./cmd/studio`，在放有 `config/studio.yaml` 的目录里运行，环境变量 `OPENGAMEBOX_DATABASE_URL=file:<目录>/data.db`。用单独的目录和端口，不要碰正在用的实例。

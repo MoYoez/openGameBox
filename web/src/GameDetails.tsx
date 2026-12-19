@@ -5,7 +5,7 @@ import { useBlocker, useParams } from '@tanstack/react-router'
 import '@material/web/button/filled-button.js'
 import '@material/web/ripple/ripple.js'
 import {
-  answerPermission, postInspection, eventsUrl, getTunnel, killTerminal, resizeTerminal, listTerminals, startTerminal, terminalOutput, terminalsKey, getVersions, harnessesKey, listHarnesses, listMessages, listTasks, meKey,
+  answerPermission, postInspection, eventsUrl, tunnelQuery, killTerminal, resizeTerminal, listTerminals, startTerminal, terminalOutput, terminalsKey, getVersions, harnessesKey, listHarnesses, listMessages, listTasks, meKey,
   branchConversation, buildUrl, changeFiles, exportUrl, mergeVersion, messagesKey, stopTask, savePlanDocument, accessKey, getAccess, gameConfigKey, getGameConfig, shareToken, compactConversation, conversationsKey, pinConversation, deleteConversation, createConversation, listConversations, playUrl, postMessage, postTask, tasksKey, versionsKey,
 } from './api'
 import type {
@@ -18,7 +18,7 @@ import type { PickResult, Picked } from './pick'
 import { Check, ChevronRight, Download, FileCode, FolderOutput, Pencil, X, LoaderCircle, RotateCcwSquare, ShieldCheck, Cherry, Crosshair, FoldVertical, GitCommitHorizontal, Wrench, Gamepad2, GitBranch, GitMerge, GitPullRequestArrow, LayoutDashboard, ListTodo, Maximize, RotateCw, ScrollText, SquareTerminal, Undo2, Bot, Copy, FileDiff, ExternalLink, Share2, Rocket, Settings2 } from 'lucide-react'
 import { AttachmentChip } from './Attachment'
 import { ChangesDialog } from './Changes'
-import { Composer } from './Composer'
+import { Composer, draftKey } from './Composer'
 import { defaultThinkingWords } from './GameIdea'
 import { getSetup, listSkills, permissionLabel, permissionModes, setupKey, skillsKey } from './api'
 import type { FileOperation, PermissionMode, SetupState } from './api'
@@ -231,8 +231,6 @@ const toolVerb: Record<string, string> = { read: '阅读', edit: '修改', delet
 // Tool kinds that change the project. An Agent-mode turn may only talk, so it counts as making the game once it changes a file.
 // A game on a server runs its terminals there, where the Harness offers the sandbox shells.
 const serverShells = [{ id: 'bash', name: 'Bash' }, { id: 'sh', name: 'sh' }]
-// tunnelPoll is how often the page asks for the address of a tunnel that is still starting, in ms.
-const tunnelPoll = 2000
 const changeKinds = new Set(['edit', 'delete', 'move'])
 const making = (task: Task) => task.kind !== 'build' || task.toolCalls.some(call => changeKinds.has(call.kind ?? ''))
 
@@ -500,12 +498,11 @@ function ProjectStudio({ game }: { game: Project }) {
   const tasks = useQuery({ queryKey: tasksKey(id), queryFn: () => listTasks(id) })
   const harnesses = useQuery({ queryKey: [...harnessesKey, id], queryFn: () => listHarnesses(id) })
   const [mode, setMode] = useState<ChatMode>(() => (localStorage.getItem(modeKey) as ChatMode | null) ?? 'agent')
-  // A tunnel that is still starting answers with an error; ask again until its address is known.
-  const tunnel = useQuery({ queryKey: ['tunnel'], queryFn: getTunnel, refetchInterval: query => query.state.error ? tunnelPoll : false })
+  const tunnel = useQuery(tunnelQuery)
   const setupState = useQuery({ queryKey: setupKey, queryFn: getSetup })
   // A public tunnel lets anyone open a shared version; without one the link works for people on the same network.
   const shareBase = tunnel.data?.publicUrl ?? (setupState.data?.settings.shareUrl || location.origin)
-  const shareWarning = tunnel.data ? undefined : shareHint(shareBase)
+  const shareWarning = tunnel.data?.publicUrl ? undefined : shareHint(shareBase)
   const customSkills = useQuery({ queryKey: skillsKey(id), queryFn: () => listSkills(id) })
   const skillDialog = useRef<HTMLDialogElement>(null)
   const terminals = useQuery({ queryKey: terminalsKey(id), queryFn: () => listTerminals(id) })
@@ -927,6 +924,17 @@ function ProjectStudio({ game }: { game: Project }) {
   const waiting = queued.filter(item => item.conversation === conversation)
   const previous = tasks.data?.find(task => task.id === waiting[0]?.after)
   const editingId = waiting.some(item => item.id === editingQueued) ? editingQueued : undefined
+  // Leaving a conversation drops the edit of its waiting message, which keeps what it had: the input is
+  // rebuilt on return from the stored text alone, without the message's attachments.
+  const lastConversation = useRef(conversation)
+  useEffect(() => {
+    if (editingQueued !== undefined) {
+      localStorage.removeItem(draftKey(id, lastConversation.current!))
+      setEditingQueued(undefined)
+      setPicked([])
+    }
+    lastConversation.current = conversation
+  }, [conversation])
   function enqueue(text: string, attachments: Attachment[], targets: Picked[]) {
     setQueued(list => [...list, { id: Date.now(), conversation: conversation!, text, attachments, picked: targets, mode, after: running.at(-1)?.id }])
   }
@@ -1197,6 +1205,9 @@ function ProjectStudio({ game }: { game: Project }) {
             const built = taskFor(entry)
             const replyTask = replyTaskFor(entry)
             const calls = tasks.data.filter(item => item.messageId === entry.id).flatMap(item => item.toolCalls)
+            // A reply still being written has no actions yet; copying takes the text as its bubbles show it.
+            const writing = tasks.data.some(item => item.messageId === entry.id && (item.state === 'queued' || item.state === 'running'))
+            const copyText = entry.author.kind === 'agent' ? bubbles(entry).join('\n\n') : entry.text
             // A summarized message still being worked on, or waiting for the author, is not dimmed with the rest.
             const ongoing = built?.state === 'running' || built?.state === 'queued' || (reviewable(entry) && !built)
             return <li key={entry.id} className={'entry ' + (entry.author.kind === 'agent' ? 'agent' : 'you') + (covered && !ongoing ? ' covered' : '')}>
@@ -1205,11 +1216,11 @@ function ProjectStudio({ game }: { game: Project }) {
                 {(entry.mode === 'discuss' || entry.mode === 'execute') && <span className="mode-tag">{entry.mode === 'discuss' ? '讨论' : '执行'}</span>}
                 <Time at={entry.createdAt} />
               </div>
-              {entry.id !== pendingMessageId && <div className="entry-actions">
-                <button type="button" className="icon-action small" aria-label="复制" data-tip={copiedMessage === entry.id ? '已复制' : '复制这条消息'}
-                  onClick={() => navigator.clipboard.writeText(entry.parts?.length ? entry.parts.join('\n\n') : entry.text).then(() => { setCopiedMessage(entry.id); setTimeout(() => setCopiedMessage(undefined), 1500) })}>
+              {entry.id !== pendingMessageId && !writing && <div className="entry-actions">
+                {copyText && <button type="button" className="icon-action small" aria-label="复制" data-tip={copiedMessage === entry.id ? '已复制' : '复制这条消息'}
+                  onClick={() => navigator.clipboard.writeText(copyText).then(() => { setCopiedMessage(entry.id); setTimeout(() => setCopiedMessage(undefined), 1500) })}>
                   <md-ripple aria-hidden="true" />{copiedMessage === entry.id ? <Check size={13} /> : <Copy size={13} />}
-                </button>
+                </button>}
                 {!viewer && <>
                   <button type="button" className="icon-action small" aria-label="从这里分支" data-tip="从这里分支：新对话带着到这条为止的消息，原对话不变"
                     disabled={branch.isPending} onClick={() => branch.mutate(entry.id)}><md-ripple aria-hidden="true" /><GitBranch size={13} /></button>

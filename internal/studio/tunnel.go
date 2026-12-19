@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -165,10 +166,11 @@ func discoverNgrok(ctx context.Context, publicURL *atomic.Pointer[url.URL]) erro
 }
 
 // tunnel runs the instance's public link. Saving another tunnel setting replaces the running one
-// at once. A tunnel that ends on its own keeps the studio running and reports why until the next apply.
+// at once. A tunnel that does not start or ends on its own keeps the studio running and reports why
+// until the next apply.
 type tunnel struct {
 	public atomic.Pointer[url.URL]
-	// broken is why the running tunnel ended on its own.
+	// broken is why the configured tunnel is not running.
 	broken atomic.Pointer[string]
 	// ctx and port are the listener's, set before the first apply.
 	ctx  context.Context
@@ -190,7 +192,8 @@ func (t *tunnel) configured() bool {
 	return t.cfg != nil
 }
 
-// apply stops the running tunnel and starts cfg, or none when cfg is nil.
+// apply stops the running tunnel and starts cfg, or none when cfg is nil. A tunnel that does not
+// start stays configured and broken.
 func (t *tunnel) apply(cfg *settings.TunnelConfig) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -216,7 +219,7 @@ func (t *tunnel) apply(cfg *settings.TunnelConfig) error {
 	done, err := startTunnel(ctx, cfg, t.port, &t.public)
 	if err != nil {
 		stop()
-		t.cfg = nil
+		t.fail(err)
 		return err
 	}
 	finished := make(chan struct{})
@@ -235,9 +238,10 @@ func (t *tunnel) apply(cfg *settings.TunnelConfig) error {
 			return
 		}
 		if err == nil {
-			err = errors.New("tunnel exited")
+			t.fail(errors.New("隧道程序退出了"))
+			return
 		}
-		t.fail(fmt.Errorf("tunnel exited: %w", err))
+		t.fail(fmt.Errorf("隧道程序退出了：%w", err))
 	}()
 	return nil
 }
@@ -268,8 +272,9 @@ func serve(ctx context.Context, cfg settings.Config, handler http.Handler, t *tu
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	t.ctx, t.port = ctx, listener.Addr().(*net.TCPAddr).Port
+	// A public link that does not start leaves the studio running; the admin page says why.
 	if err = t.apply(cfg.Tunnel); err != nil {
-		return err
+		log.Printf("public link: %v", err)
 	}
 	server := &http.Server{Handler: handler}
 	httpDone := make(chan error, 1)

@@ -78,6 +78,7 @@ func registerSetup(v1 *gin.RouterGroup, identity *auth.Service, plugins *plugin.
 		c.Next()
 	})
 	admin.PUT("", s.save)
+	admin.POST("/tunnel", s.reconnect)
 	admin.POST("/complete", s.complete)
 	admin.POST("/deploy-key", s.deployKey)
 	// Authors setting up a game's server read the public key the deploy key logs in with.
@@ -176,6 +177,21 @@ func (s *setup) createAdmin(c *gin.Context) {
 	auth.SetSession(c, token)
 	api.Success(c, http.StatusCreated, auth.ProfileOf(author, []auth.IdentityRef{{Provider: "local", Subject: email}}))
 }
+
+// reconnect starts the configured public link again after it stopped running.
+func (s *setup) reconnect(c *gin.Context) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cfg.Tunnel == nil {
+		api.Abort(c, tunnelMissing)
+		return
+	}
+	if err := s.tunnel.apply(s.cfg.Tunnel); err != nil {
+		api.Abort(c, api.Problem{Status: http.StatusBadGateway, Message: "公开链接没能启动：" + err.Error()})
+		return
+	}
+	api.Success(c, http.StatusAccepted, nil)
+}
 func (s *setup) save(c *gin.Context) {
 	var input settings.Choices
 	if !api.ReadJSON(c, &input) {
@@ -205,7 +221,7 @@ func (s *setup) save(c *gin.Context) {
 		if err = runnerkey.Prune(tx, ids); err != nil {
 			return err
 		}
-		if reflect.DeepEqual(previous, cfg.Tunnel) && s.tunnel.broken.Load() == nil {
+		if reflect.DeepEqual(previous, cfg.Tunnel) {
 			return nil
 		}
 		if err = s.tunnel.apply(cfg.Tunnel); err != nil {

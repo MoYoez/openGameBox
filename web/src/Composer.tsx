@@ -171,14 +171,17 @@ export interface ComposerDraft {
   append?: boolean
 }
 
+// draftKey names where a conversation's unsent text is kept between visits.
+export const draftKey = (projectId: string, conversation: number) => `opengamebox.draft.${projectId}.${conversation}`
+
 export function Composer(props: ComposerProps) {
   const { header, usage, inject, onInjected, commands, customSkills, onManageSkills, projectId, versionId, mode, onMode, picked, opening, onOpened, onComment, onRemovePicked, onStartPick, skills, imports, agentPicker, ready, pending, error, onSend, busy, editing, onStop, draft, onDraftApplied, conversation } = props
   const sources = imports.map(source => importSources[source])
-  const draftKey = `opengamebox.draft.${projectId}.${conversation}`
-  const [text, setText] = useState(() => localStorage.getItem(draftKey) ?? '')
+  const stored = draftKey(projectId, conversation)
+  const [text, setText] = useState(() => localStorage.getItem(stored) ?? '')
   useEffect(() => {
-    if (text) localStorage.setItem(draftKey, text)
-    else localStorage.removeItem(draftKey)
+    if (text) localStorage.setItem(stored, text)
+    else localStorage.removeItem(stored)
   }, [text])
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const input = useRef<HTMLTextAreaElement>(null)

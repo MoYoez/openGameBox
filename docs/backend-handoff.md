@@ -810,10 +810,11 @@ tunnel:
 - `token` 只存在实例设置里，`GET /v1/setup` 返回时置为 `""`，并带上 `"tokenSet": true`，前端据此显示「已保存」，作者不改时不要求重新填写。
 - 不配置 `tunnel` 时不启动。
 
-- `GET /v1/tunnel` 返回 `{"publicUrl"}`；未配置时返回 404；`quick` 还没拿到地址时返回 503 `公开链接正在建立。`；隧道运行中自行退出后返回 502 `公开链接断开了：<原因>。在管理后台重新保存公开链接即可重试。`，直到下一次 `PUT /v1/setup` 重新启动隧道。
+- `GET /v1/tunnel` 返回 `{"publicUrl"}`；未配置时返回 404；`quick` 还没拿到地址时返回 503 `公开链接正在建立。`；隧道没有运行时（程序启动不了，或运行中自行退出）返回 502 `公开链接没有运行：<原因>`，直到重新连接或换一种隧道设置。
+- `POST /v1/setup/tunnel`（管理员会话）按当前设置重新启动公开链接，返回 202；未配置时返回 404；启动不了返回 502 `公开链接没能启动：<原因>`。
 - 前端在试玩工具栏显示「复制公开链接」，复制 `{publicUrl}/play/{projectId}/{versionId}/`。未配置时不显示。
 - 隧道随 `PUT /v1/setup` 立即切换，不用重启主核心，失败时返回 502 且设置不保存，见 14.5。
-- 分享和发布对话框里的链接（取 `shareUrl`、`publicUrl` 或当前地址）主机为 `localhost`、`127.0.0.1` 或 `[::1]` 时，对话框提示「这个链接只有这台电脑能打开」。实例管理员可以当场选「临时链接」（存 `tunnel: {provider: quick}`）、「ngrok」（存 `{provider: ngrok, token, domain}`）或「自有穿透」（SakuraFRP、frp 等，把对外地址存进 `shareUrl`），都是读出当前 `settings` 改这一项后 `PUT /v1/setup`，成功后前端重新读 `GET /v1/tunnel`；`/v1/tunnel` 出错期间前端每 2 秒重读一次。其他作者只看到请管理员开启的说明。不新增接口。
+- 分享和发布对话框里的链接（取 `shareUrl`、`publicUrl` 或当前地址）主机为 `localhost`、`127.0.0.1` 或 `[::1]` 时，对话框提示「这个链接只有这台电脑能打开」。实例管理员可以当场选「临时链接」（存 `tunnel: {provider: quick}`）、「ngrok」（存 `{provider: ngrok, token, domain}`）或「自有穿透」（SakuraFRP、frp 等，把对外地址存进 `shareUrl`），都是读出当前 `settings` 改这一项后 `PUT /v1/setup`，成功后前端重新读 `GET /v1/tunnel`；`/v1/tunnel` 返回 503 期间前端每 2 秒重读一次；返回 502 时提示框改为显示原因和「重新连接」（`POST /v1/setup/tunnel`）。其他作者只看到请管理员开启的说明。不新增接口。
 - 隧道把整个主核心暴露出去；`/p/{令牌}/` 不需要登录，`/play` 和其余接口仍按项目成员或分享令牌判断（见 15.21）。
 
 ## 14. 启动与部署
@@ -926,7 +927,7 @@ opengamebox-runner run   # 读 register 写的 runner.yaml，见 14.10
 | --- | --- | --- |
 | `GET /v1/setup` | 无 | 返回 `{"completed","hasAdmin","settings"}`。`settings` 为 `{"plugins":{"auth-github":{"enabled","config":{…}}},"harnesses":[{"id","name","agents":[{"id","name","preset","command","sandbox","permission","modes":{"plan","execute"}}]}],"tunnel":…}`，取自当前实例设置。`tunnel` 为 `{"provider":"quick"}`、`{"provider":"cloudflared"|"ngrok","command","publicUrl"}` 或 `null`；全新实例默认 `{"provider":"quick"}`。 |
 | `POST /v1/setup/admin` | 无，仅 `hasAdmin=false` 时可用，否则 409 | 请求体 `{"name","username","password"}`。通过 `auth-local` 建本地账号，作者名用 `name`，标记为管理员，签发会话 Cookie，返回 201 和作者。 |
-| `PUT /v1/setup` | 管理员会话 | 请求体即 `settings`。写回实例设置的 YAML：`plugins` 里 `enabled=false` 的插件名加 `~` 前缀保留配置；`auth-local` 始终启用。Harness 登记立即生效（`GET /v1/harnesses` 马上反映），插件在主核心重启后生效；隧道设置有变化时立即停掉原隧道并启动新的，启动失败时设置不保存、原来的隧道继续运行，返回 502 `公开链接没能启动，设置没有保存：<原因>`，找不到程序时原因为 `这台机器上找不到 <程序>，先安装它并加入 PATH`。隧道运行中自行退出不再让主核心退出，主核心记下原因，`GET /v1/tunnel` 返回 502；隧道已断开时即使设置没变，`PUT /v1/setup` 也会重新启动它。返回 200 和最新状态。 |
+| `PUT /v1/setup` | 管理员会话 | 请求体即 `settings`。写回实例设置的 YAML：`plugins` 里 `enabled=false` 的插件名加 `~` 前缀保留配置；`auth-local` 始终启用。Harness 登记立即生效（`GET /v1/harnesses` 马上反映），插件在主核心重启后生效；隧道设置有变化时立即停掉原隧道并启动新的，启动失败时设置不保存、原来的隧道继续运行，返回 502 `公开链接没能启动，设置没有保存：<原因>`，找不到程序时原因为 `这台机器上找不到 <程序>，先安装它并加入 PATH`。隧道启动不了（包括主核心启动时）或运行中自行退出都不让主核心退出，主核心记下原因，`GET /v1/tunnel` 返回 502；隧道设置没变时 `PUT /v1/setup` 不会重启它，重新连接用 `POST /v1/setup/tunnel`。返回 200 和最新状态。 |
 | `POST /v1/setup/complete` | 管理员会话 | 设置 `completed=true`，返回 200 和最新状态。 |
 | `POST /v1/setup/harness-tokens` | 管理员会话 | 生成一次性注册令牌（14.10），返回 201 和 `{"token"}`。 |
 | `POST /v1/harness-registrations` | 注册令牌 | `opengamebox-runner register` 注册 runner（14.10），返回 201 和 `{"id","key"}`。 |
@@ -1120,7 +1121,7 @@ type Conversation struct {
 - `PATCH /v1/projects/{id}/conversations/{conversationId}`：改 `title`。
 - `GET /v1/projects/{id}/messages?conversation={conversationId}`：只返回该对话的消息。`POST /messages` 和 `target` 任务的请求体增加 `conversationId`。
 - 事件：`conversation.created`、`conversation.updated`，data 为完整对话。
-- **从消息分支**：`POST /v1/projects/{id}/conversations` 带 `{"branchFrom": 消息 ID}` 时，新对话复制那条消息所在对话里到它为止的全部消息（回复、摘要覆盖范围指向复制后的消息），标题为原标题加「（分支）」，返回 201 和对话。原对话不变，Agent 在新对话里按复制来的历史重建会话。消息不存在返回 404 `未找到这条消息。`。前端每条消息悬停时有「从这里分支」。
+- **从消息分支**：`POST /v1/projects/{id}/conversations` 带 `{"branchFrom": 消息 ID}` 时，新对话复制那条消息所在对话里到它为止的全部消息（回复、摘要覆盖范围指向复制后的消息），标题为原标题加「（分支）」，返回 201 和对话。原对话不变，Agent 在新对话里按复制来的历史重建会话。消息不存在返回 404 `未找到这条消息。`。前端每条消息下方常驻「从这里分支」，作者消息和 Agent 回复都有，Agent 回复写完后才显示。
 - **分享对话**：项目内链接是 `/projects/{id}?conversation={对话 ID}`，打开即切到这段对话。公开只读链接：`GET|POST /v1/projects/{id}/conversations/{conversationId}/shares` 列出、新建（`ConversationShare {token, conversationId, createdBy, createdAt}`），`DELETE …/shares/{token}` 作废；`GET /v1/conversation-shares/{token}` 不需要会话，返回 `{"game","title","messages"}`，作废后 404。前端页面 `/c/{token}` 只读显示消息，不登录也能打开；对话标题旁的分享按钮里同时给出两种链接。
 - **完成通知**：作者第一次发消息后，页面问一次要不要用系统通知；开启后，页面在后台时 build、target、plan、discuss 任务结束会弹通知。只在前端，不新增接口。
 - **回复分段**：Agent 一轮里会先说一段、调用工具、再说一段，每段是一条独立的话。agent 模式的回复收到 `agent_message_chunk` 时追加到 `parts` 的最后一段；收到 `tool_call` 且最后一段不为空时，`parts` 追加一个空段，之后的文字进入新段。`text` 同步追加，换段时先补一个空行，供历史、摘要和字数统计使用。前端每段一个气泡，结构化汇报只从最后一段去掉；`parts` 为空时按 `text` 显示一个气泡。Agent 自行提出方案（15.14）时 `text` 换成方案正文，`parts` 清空。按确认的方案制作（build、target）时，Agent 边做边说的话同样按段写进这条方案消息的 `parts`，`text` 保持审阅时的内容；前端在方案卡片上方逐段显示，制作期间方案步骤作为 Todo 显示在输入框上方。
@@ -1201,7 +1202,7 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 - `POST /v1/projects/{id}/tasks/{taskId}/stop`：只能停止 `queued` 或 `running` 的任务，否则返回 409。任务还没派给 Harness 时，主核心直接把它结束，返回 200。已派给 Harness 时，主核心发 `task.stop {"taskId"}` 帧，返回 202。
 - Harness 收到 `task.stop` 时，Agent 正在 `session/prompt` 中就发 ACP `session/cancel`，这一轮的待批权限请求以 `cancelled` 回复；其他阶段（检出、构建、git 操作）直接取消。之后照常发 `task.finished`，带 `"stopped": true`，没有提交。
 - 主核心把这样结束的任务记为 `state=stopped`、`errorMessage="已停止。"`，出方案的回复记为 `failed`，不写 `commit` 系统消息，推送 `task.updated`。
-- 待发队列只保存在浏览器里，可拖动排序，也可点一条放回输入框修改，附件一起放回。上一轮成功后，下一条沿用同一对话的 `resultVersionId`。没有新提交时沿用该轮的 `baseVersionId`。停止或失败后由作者手动发送。主核心接受请求后才移除对应条目，发送失败保留原文、附件和目标。
+- 待发队列只保存在浏览器里，可拖动排序，也可点一条在输入框里修改：条目留在原位，保存后更新这一条的文字、附件、批注和模式，修改期间不自动发出下一条，切换对话视为取消修改。上一轮成功后，下一条沿用同一对话的 `resultVersionId`。没有新提交时沿用该轮的 `baseVersionId`。停止或失败后由作者手动发送。主核心接受请求后才移除对应条目，发送失败保留原文、附件和目标。
 
 ### 15.10 游戏属性与金手指
 
@@ -1354,7 +1355,8 @@ Agent 用一组 MCP 工具在创作室里做作者能做的事，读写项目，
 
 | 日期 | 变更 | 涉及章节 |
 | --- | --- | --- |
-| 2026-12-20 | 隧道运行中自行退出不再让主核心退出：`GET /v1/tunnel` 返回 502 和原因，管理后台显示并可「重新连接」，设置未变时 `PUT /v1/setup` 也重启已断开的隧道 | 13、14.5 |
+| 2026-12-20 | 公开链接启动不了或运行中自行退出都不再让主核心退出：`GET /v1/tunnel` 返回 502 和原因；新增 `POST /v1/setup/tunnel` 重新连接，`PUT /v1/setup` 在隧道设置没变时不重启隧道；前端只在 503 时轮询 `/v1/tunnel` | 13、14.5 |
+| 2026-12-20 | 只改前端、不改接口：待发消息改为原位编辑后保存；每条消息下方常驻复制、分支和分享，Agent 回复写完后才显示 | 15.1、15.9 |
 | 2026-12-20 | 待发消息沿用上一轮的版本，`target` 允许单独指定 `baseVersionId`。保留文件草稿，重连时重新加入文档。允许导入不含试玩产物的源码包 | 4、5.3、15.9、15.16、15.24 |
 | 2026-12-15 | Agent 流式文字不再逐段写库和推送整条 `message.updated`，改为新增的 `message.appended` 增量事件，按 `seq` 和消息的 `streamed` 字段排序；`task.stream` 不再转发 `agent_message_chunk`。页面事件按连接排队发送，积压超过 256 帧的连接会被断开，页面重连后重新读取 | 4.8、7.1 |
 | 2026-12-07 | cloudflared（匿名临时链接和自己的隧道）固定用 `--protocol http2`，不再依赖出站 UDP；匿名临时链接等 cloudflared 报告 `Registered tunnel connection` 后才作为公开链接，之前 `GET /v1/tunnel` 仍是 404 | 14.5 |

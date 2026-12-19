@@ -145,7 +145,7 @@ opengamebox-runner service install   # Linux 上交给 systemd 常驻；也可�
 其余设置由向导写进数据库（`settings` 表的 `studio` 行），之后在管理后台修改。初始值来自 `config/` 下对应的 YAML：主机开发用 `studio.yaml`，容器用 `container.yaml`，发行包用 `release.yaml`，桌面端用 `desktop.yaml`。
 
 - **登录**：本地账号默认启用；GitHub OAuth 和通用 OIDC 是 WASM 插件，在 `auth-github.config`、`auth-oidc.config` 里填 `clientId`、`clientSecret`（OIDC 另填 `issuer` 和 `allowedHosts`）。插件键名前加 `~` 表示停用。
-- **公开链接**：Cloudflare 匿名临时链接（需要 `cloudflared`）、自己的 cloudflared 或 ngrok 隧道，或者不公开、只填一个 `shareUrl`。在管理后台随时切换，保存后立即生效。
+- **公开链接**：Cloudflare 匿名临时链接（需要 `cloudflared`）、自己的 cloudflared 或 ngrok 隧道，或者不公开、只填一个 `shareUrl`。在管理后台随时切换，保存后立即生效；隧道起不来或中途断开时创作室照常运行，在管理后台看原因并重新连接。
 - **Figma 导入**：在 Agent 的适配器里完成 Figma 授权，再给这个 Agent 设 `imports: [figma]`。
 
 ## 从源码构建
@@ -192,7 +192,6 @@ go tool mygo build -platform windows/amd64 -skip-installer .
 - GitHub OAuth 和通用 OIDC 还没用真实的 OAuth 应用验证过。
 - 创作室工具（包括 `report_work` 提交门禁）在远程服务器上的容器里、以及 Windows、macOS 上 runner 的容器里还不能用，这两种方式下制作无法提交；本机和远程直接运行都可以。
 - 让 Agent 自己从资源库挑素材时，它要从 runner 访问主核心地址；runner 在容器里、或游戏服务器开了「经 Harness 同步代码」时访问不到。作者指定的素材不受影响，由 runner 下载好再交给 Agent。
-- 主核心启动时公开链接起不来（例如 trycloudflare 限流）会直接退出，可以先在配置里关掉公开链接。
 - 主核心断开时 runner 会退出，部署时交给 systemd 等进程管理器拉起。
 - 桌面端已在不开公开链接、只保留 Agent 访问模型的网络下验收过；Agent 改用本机模型、完全断网的情况还没验过。
 

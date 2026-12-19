@@ -4,7 +4,7 @@ import { Link } from '@tanstack/react-router'
 import '@material/web/button/filled-button.js'
 import '@material/web/ripple/ripple.js'
 import { ArrowLeft, Bot, Building2, Globe, SlidersHorizontal, Users } from 'lucide-react'
-import { ApiError, getMe, getSetup, getTunnel, harnessesKey, listHarnesses, meKey, saveSetup, setupKey } from './api'
+import { getMe, getSetup, harnessesKey, listHarnesses, meKey, reconnectTunnel, saveSetup, setupKey, tunnelQuery } from './api'
 import type { SetupHarness, SetupSettings } from './api'
 import { TunnelFields } from './Setup'
 import { InstancePanel, MembersPanel } from './Profile'
@@ -12,8 +12,6 @@ import { OrgsPanel } from './Orgs'
 import { HarnessStep } from './SetupAgents'
 
 const harnessPoll = 5000
-// tunnelPoll is how often, in ms, the panel asks again while the public link is starting or broken.
-const tunnelPoll = 2000
 
 function AgentsPanel() {
   const client = useQueryClient()
@@ -40,30 +38,32 @@ function TunnelPanel() {
   const client = useQueryClient()
   const setup = useQuery({ queryKey: setupKey, queryFn: getSetup })
   const [draft, setDraft] = useState<SetupSettings['tunnel']>()
-  const status = useQuery({ queryKey: ['tunnel'], queryFn: getTunnel, refetchInterval: query => query.state.error ? tunnelPoll : false })
+  const status = useQuery(tunnelQuery)
   const save = useMutation({
-    mutationFn: () => saveSetup({ ...setup.data!.settings, tunnel }),
+    mutationFn: () => saveSetup({ ...setup.data!.settings, tunnel: draft! }),
     onSuccess: next => { client.setQueryData(setupKey, next); setDraft(undefined) },
-    onSettled: () => client.invalidateQueries({ queryKey: ['tunnel'] }),
+    onSettled: () => client.invalidateQueries({ queryKey: tunnelQuery.queryKey }),
   })
+  // The link that stopped running starts again as it is set; why it does not start shows as its status.
+  const reconnect = useMutation({ mutationFn: reconnectTunnel, onSettled: () => client.invalidateQueries({ queryKey: tunnelQuery.queryKey }) })
   if (!setup.data) return null
   const tunnel = draft === undefined ? setup.data.settings.tunnel : draft
-  // A broken link restarts when the same setting is saved again.
-  const broken = status.error instanceof ApiError && status.error.status === 502
+  const stopped = status.data?.state === 'stopped'
+  const retry = stopped && draft === undefined
   return <section className="admin-card" aria-labelledby="tunnel-title">
-    <form className="profile-sheet" onSubmit={event => { event.preventDefault(); save.mutate() }}>
+    <form className="profile-sheet" onSubmit={event => { event.preventDefault(); if (retry) reconnect.mutate(); else save.mutate() }}>
       <div className="menu-head">
         <h2 id="tunnel-title">公开链接</h2>
       </div>
       <div className="admin-fields">
         <p className="faint">别人打开试玩、分享链接和在其他机器上注册 runner 时用的公开地址。匿名临时链接不需要账号，重启后地址会变；需要固定地址时用自己的隧道。</p>
         <TunnelFields tunnel={tunnel} onChange={setDraft} />
-        {status.data && <p className="faint">当前公开链接：{status.data.publicUrl}</p>}
-        {status.error && <p className={broken ? 'error' : 'faint'}>{status.error.message}</p>}
+        {status.data?.publicUrl && <p className="faint">当前公开链接：{status.data.publicUrl}</p>}
+        {status.data?.note && <p className={stopped ? 'error' : 'faint'}>{status.data.note}</p>}
       </div>
       {save.isError && <p className="error">{save.error.message}</p>}
       <div className="login-actions">
-        <md-filled-button type="submit" disabled={(draft === undefined && !broken) || save.isPending}>{save.isPending ? '正在保存…' : broken && draft === undefined ? '重新连接' : '保存'}</md-filled-button>
+        <md-filled-button type="submit" disabled={(draft === undefined && !stopped) || save.isPending || reconnect.isPending}>{save.isPending ? '正在保存…' : reconnect.isPending ? '正在连接…' : retry ? '重新连接' : '保存'}</md-filled-button>
       </div>
     </form>
   </section>
