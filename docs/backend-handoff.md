@@ -810,7 +810,7 @@ tunnel:
 - `token` 只存在实例设置里，`GET /v1/setup` 返回时置为 `""`，并带上 `"tokenSet": true`，前端据此显示「已保存」，作者不改时不要求重新填写。
 - 不配置 `tunnel` 时不启动。
 
-- `GET /v1/tunnel` 返回 `{"publicUrl"}`；未配置时返回 404；`quick` 还没拿到地址时返回 503 `公开链接正在建立。`。
+- `GET /v1/tunnel` 返回 `{"publicUrl"}`；未配置时返回 404；`quick` 还没拿到地址时返回 503 `公开链接正在建立。`；隧道运行中自行退出后返回 502 `公开链接断开了：<原因>。在管理后台重新保存公开链接即可重试。`，直到下一次 `PUT /v1/setup` 重新启动隧道。
 - 前端在试玩工具栏显示「复制公开链接」，复制 `{publicUrl}/play/{projectId}/{versionId}/`。未配置时不显示。
 - 隧道随 `PUT /v1/setup` 立即切换，不用重启主核心，失败时返回 502 且设置不保存，见 14.5。
 - 分享和发布对话框里的链接（取 `shareUrl`、`publicUrl` 或当前地址）主机为 `localhost`、`127.0.0.1` 或 `[::1]` 时，对话框提示「这个链接只有这台电脑能打开」。实例管理员可以当场选「临时链接」（存 `tunnel: {provider: quick}`）、「ngrok」（存 `{provider: ngrok, token, domain}`）或「自有穿透」（SakuraFRP、frp 等，把对外地址存进 `shareUrl`），都是读出当前 `settings` 改这一项后 `PUT /v1/setup`，成功后前端重新读 `GET /v1/tunnel`；`/v1/tunnel` 出错期间前端每 2 秒重读一次。其他作者只看到请管理员开启的说明。不新增接口。
@@ -926,7 +926,7 @@ opengamebox-runner run   # 读 register 写的 runner.yaml，见 14.10
 | --- | --- | --- |
 | `GET /v1/setup` | 无 | 返回 `{"completed","hasAdmin","settings"}`。`settings` 为 `{"plugins":{"auth-github":{"enabled","config":{…}}},"harnesses":[{"id","name","agents":[{"id","name","preset","command","sandbox","permission","modes":{"plan","execute"}}]}],"tunnel":…}`，取自当前实例设置。`tunnel` 为 `{"provider":"quick"}`、`{"provider":"cloudflared"|"ngrok","command","publicUrl"}` 或 `null`；全新实例默认 `{"provider":"quick"}`。 |
 | `POST /v1/setup/admin` | 无，仅 `hasAdmin=false` 时可用，否则 409 | 请求体 `{"name","username","password"}`。通过 `auth-local` 建本地账号，作者名用 `name`，标记为管理员，签发会话 Cookie，返回 201 和作者。 |
-| `PUT /v1/setup` | 管理员会话 | 请求体即 `settings`。写回实例设置的 YAML：`plugins` 里 `enabled=false` 的插件名加 `~` 前缀保留配置；`auth-local` 始终启用。Harness 登记立即生效（`GET /v1/harnesses` 马上反映），插件在主核心重启后生效；隧道设置有变化时立即停掉原隧道并启动新的，启动失败时设置不保存、原来的隧道继续运行，返回 502 `公开链接没能启动，设置没有保存：<原因>`，找不到程序时原因为 `这台机器上找不到 <程序>，先安装它并加入 PATH`。隧道运行中自行退出仍会让主核心退出。返回 200 和最新状态。 |
+| `PUT /v1/setup` | 管理员会话 | 请求体即 `settings`。写回实例设置的 YAML：`plugins` 里 `enabled=false` 的插件名加 `~` 前缀保留配置；`auth-local` 始终启用。Harness 登记立即生效（`GET /v1/harnesses` 马上反映），插件在主核心重启后生效；隧道设置有变化时立即停掉原隧道并启动新的，启动失败时设置不保存、原来的隧道继续运行，返回 502 `公开链接没能启动，设置没有保存：<原因>`，找不到程序时原因为 `这台机器上找不到 <程序>，先安装它并加入 PATH`。隧道运行中自行退出不再让主核心退出，主核心记下原因，`GET /v1/tunnel` 返回 502；隧道已断开时即使设置没变，`PUT /v1/setup` 也会重新启动它。返回 200 和最新状态。 |
 | `POST /v1/setup/complete` | 管理员会话 | 设置 `completed=true`，返回 200 和最新状态。 |
 | `POST /v1/setup/harness-tokens` | 管理员会话 | 生成一次性注册令牌（14.10），返回 201 和 `{"token"}`。 |
 | `POST /v1/harness-registrations` | 注册令牌 | `opengamebox-runner register` 注册 runner（14.10），返回 201 和 `{"id","key"}`。 |
@@ -1354,6 +1354,7 @@ Agent 用一组 MCP 工具在创作室里做作者能做的事，读写项目，
 
 | 日期 | 变更 | 涉及章节 |
 | --- | --- | --- |
+| 2026-12-20 | 隧道运行中自行退出不再让主核心退出：`GET /v1/tunnel` 返回 502 和原因，管理后台显示并可「重新连接」，设置未变时 `PUT /v1/setup` 也重启已断开的隧道 | 13、14.5 |
 | 2026-12-20 | 待发消息沿用上一轮的版本，`target` 允许单独指定 `baseVersionId`。保留文件草稿，重连时重新加入文档。允许导入不含试玩产物的源码包 | 4、5.3、15.9、15.16、15.24 |
 | 2026-12-15 | Agent 流式文字不再逐段写库和推送整条 `message.updated`，改为新增的 `message.appended` 增量事件，按 `seq` 和消息的 `streamed` 字段排序；`task.stream` 不再转发 `agent_message_chunk`。页面事件按连接排队发送，积压超过 256 帧的连接会被断开，页面重连后重新读取 | 4.8、7.1 |
 | 2026-12-07 | cloudflared（匿名临时链接和自己的隧道）固定用 `--protocol http2`，不再依赖出站 UDP；匿名临时链接等 cloudflared 报告 `Registered tunnel connection` 后才作为公开链接，之前 `GET /v1/tunnel` 仍是 404 | 14.5 |

@@ -205,7 +205,7 @@ func (s *setup) save(c *gin.Context) {
 		if err = runnerkey.Prune(tx, ids); err != nil {
 			return err
 		}
-		if reflect.DeepEqual(previous, cfg.Tunnel) {
+		if reflect.DeepEqual(previous, cfg.Tunnel) && s.tunnel.broken.Load() == nil {
 			return nil
 		}
 		if err = s.tunnel.apply(cfg.Tunnel); err != nil {

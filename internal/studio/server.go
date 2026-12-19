@@ -103,6 +103,10 @@ func Run(ctx context.Context, opts Options) error {
 			api.Abort(c, tunnelMissing)
 			return
 		}
+		if reason := public.broken.Load(); reason != nil {
+			api.Abort(c, api.Problem{Status: 502, Message: "公开链接断开了：" + *reason + "。在管理后台重新保存公开链接即可重试。"})
+			return
+		}
 		address := public.public.Load()
 		if address == nil {
 			api.Abort(c, tunnelStarting)

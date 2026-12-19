@@ -165,14 +165,14 @@ func discoverNgrok(ctx context.Context, publicURL *atomic.Pointer[url.URL]) erro
 }
 
 // tunnel runs the instance's public link. Saving another tunnel setting replaces the running one
-// at once. A tunnel that ends on its own ends the studio, as at startup.
+// at once. A tunnel that ends on its own keeps the studio running and reports why until the next apply.
 type tunnel struct {
 	public atomic.Pointer[url.URL]
+	// broken is why the running tunnel ended on its own.
+	broken atomic.Pointer[string]
 	// ctx and port are the listener's, set before the first apply.
 	ctx  context.Context
 	port int
-	// failed carries the end of a tunnel nobody stopped.
-	failed chan error
 
 	mu  sync.Mutex
 	cfg *settings.TunnelConfig
@@ -181,7 +181,7 @@ type tunnel struct {
 	finished chan struct{}
 }
 
-func newTunnel() *tunnel { return &tunnel{failed: make(chan error, 1)} }
+func newTunnel() *tunnel { return &tunnel{} }
 
 // configured reports whether the instance has a public link.
 func (t *tunnel) configured() bool {
@@ -197,6 +197,7 @@ func (t *tunnel) apply(cfg *settings.TunnelConfig) error {
 	t.end()
 	t.cfg = cfg
 	t.public.Store(nil)
+	t.broken.Store(nil)
 	if cfg == nil {
 		return nil
 	}
@@ -252,10 +253,9 @@ func (t *tunnel) end() {
 }
 
 func (t *tunnel) fail(err error) {
-	select {
-	case t.failed <- err:
-	default:
-	}
+	reason := err.Error()
+	t.public.Store(nil)
+	t.broken.Store(&reason)
 }
 
 // The HTTP listener and the tunnel have the same lifetime.
@@ -277,7 +277,6 @@ func serve(ctx context.Context, cfg settings.Config, handler http.Handler, t *tu
 	listening(listener.Addr().String())
 	select {
 	case <-ctx.Done():
-	case err = <-t.failed:
 	case err = <-httpDone:
 	case err = <-runner:
 	}

@@ -84,7 +84,7 @@ kbd { padding: 1px 7px; border-radius: var(--shape-full); background: var(--cont
 .account-head { display: flex; align-items: center; gap: 12px; }
 img.avatar { object-fit: cover; }
 .account-menu .logout + .logout { margin-top: 6px; }
-.profile-dialog { width: min(440px, calc(100% - 24px)); max-height: 86vh; margin: auto; padding: 0; border: 0; border-radius: var(--shape-xl); background: var(--surface); color: var(--ink); box-shadow: 0 12px 40px #0000002e; }
+.profile-dialog { width: min(440px, calc(100% - 24px)); max-height: 86vh; margin: auto; padding: 0; border: 0; scrollbar-width: none; border-radius: var(--shape-xl); background: var(--surface); color: var(--ink); box-shadow: 0 12px 40px #0000002e; }
 .profile-dialog::backdrop { background: #0000002e; }
 .profile-sheet { display: grid; gap: 4px; padding: 8px 20px 20px; }
 .profile-section { display: grid; gap: 10px; padding: 14px 0; }
@@ -942,15 +942,15 @@ details[open] > summary .tree-caret { transform: rotate(90deg); }
 .template-card .template-license { position: absolute; top: 12px; right: 12px; padding: 1px 7px; border-radius: var(--shape-full); background: #00000080; color: #fff; font-size: 10.5px; line-height: 1.6; white-space: nowrap; backdrop-filter: blur(4px); }
 .greeting { margin: 0 0 22px; font-size: clamp(26px, 3.6vw, 34px); font-weight: 500; letter-spacing: .01em; text-align: center; }
 @media (prefers-reduced-motion: no-preference) { .greeting { animation: word-in 600ms var(--md-sys-motion-easing-emphasized-decelerate); } }
-.admin-view { flex: 1; min-height: 0; display: grid; grid-template-columns: 232px minmax(0, 1fr); margin: 0 8px 8px; border-radius: var(--shape-xl); background: var(--surface); box-shadow: 0 1px 3px #0000000f; overflow: hidden; }
-.admin-nav { display: flex; flex-direction: column; gap: 2px; padding: 16px 12px; overflow: auto; }
+.admin-view { --sans: "Noto Sans", "Noto Sans SC", sans-serif; --md-sys-typescale-label-large-font: var(--sans); font-family: var(--sans); flex: 1; min-height: 0; display: grid; grid-template-columns: 232px minmax(0, 1fr); margin: 0 8px 8px; border-radius: var(--shape-xl); background: var(--surface); box-shadow: 0 1px 3px #0000000f; overflow: hidden; }
+.admin-nav { display: flex; flex-direction: column; gap: 2px; padding: 16px 12px; overflow: auto; scrollbar-width: none; }
 .admin-nav h1 { margin: 12px 14px; font-size: 20px; font-weight: 500; }
 .admin-back { display: inline-flex; align-items: center; gap: 4px; width: fit-content; padding: 0 14px; color: var(--muted); font-size: 13px; }
 .admin-link { position: relative; display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 14px; border: 0; border-radius: var(--shape-full); background: none; color: var(--ink); font: 14px var(--sans); text-align: left; cursor: pointer; }
 .admin-link svg { color: var(--muted); }
 .admin-link[aria-current] { background: var(--accent-container); color: var(--on-accent-container); font-weight: 500; }
 .admin-link[aria-current] svg { color: inherit; }
-.admin-pane { min-width: 0; overflow: auto; }
+.admin-pane { min-width: 0; overflow: auto; scrollbar-width: none; }
 .admin-card { display: grid; gap: 4px; max-width: 760px; padding: 36px 40px 40px 16px; }
 .admin-card .profile-sheet { padding: 0; }
 .admin-card .menu-head { padding-left: 0; }
@@ -1275,15 +1275,16 @@ a.icon-action { color: var(--muted); text-decoration: none; }
 .member-initial { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--accent-container); color: var(--on-accent-container); font: 500 12px var(--sans); }
 .member-name { margin-right: auto; }
 .share-dialog .menu-head { padding: 18px 14px 6px 22px; }
-.instance-section { display: grid; gap: 8px; padding: 14px 16px; border-radius: var(--shape-l); background: var(--container); }
-.instance-section h3 { font-size: 13.5px; font-weight: 500; }
-.instance-section .faint { font-size: 12px; line-height: 1.6; }
-.instance-section .words-input { background: var(--surface); }
-.instance-section .share-field { display: flex; align-items: center; gap: 4px; padding: 4px; border-radius: var(--shape-m); background: var(--surface); }
-.instance-section .share-field:focus-within { box-shadow: 0 0 0 2px var(--accent); }
-.instance-section .share-field input { flex: 1; min-width: 0; height: 32px; padding: 0 8px; border: 0; outline: 0; background: transparent; color: var(--ink); font: 13px var(--mono); }
-.instance-section .share-field .tool-button { flex: none; height: 32px; background: var(--container); }
-.instance-section .share-hint { padding: 8px 10px; border-radius: var(--shape-m); background: #fef3c7; color: #92400e; font-size: 12px; line-height: 1.6; }
+.instance-section { display: grid; gap: 8px; padding-bottom: 20px; }
+.instance-section h3 { font-size: 14px; font-weight: 500; }
+.instance-section .faint { font-size: 12.5px; line-height: 1.6; }
+.instance-section .words-input { field-sizing: content; min-height: 120px; max-height: 440px; padding: 12px 14px; font: 13.5px/1.8 var(--sans); resize: none; scrollbar-width: none; }
+.instance-section .share-field { display: flex; align-items: center; gap: 4px; padding: 4px; border-radius: var(--shape-m); background: var(--container); }
+.instance-section .share-field:focus-within { background: var(--surface); box-shadow: 0 0 0 2px var(--accent); }
+.instance-section .share-field input { flex: 1; min-width: 0; height: 32px; padding: 0 10px; border: 0; outline: 0; background: transparent; color: var(--ink); font: 13.5px var(--sans); }
+.instance-section .share-field .tool-button { flex: none; height: 32px; background: var(--surface); }
+.instance-section .share-hint { color: #b45309; font-size: 12.5px; line-height: 1.6; }
+.instance-section .setting-item { padding: 0; }
 .game-group + .game-group { margin-top: 14px; }
 .game-group-title { display: flex; align-items: center; gap: 6px; margin: 0 0 4px 8px; color: var(--muted); font-size: 12.5px; font-weight: 500; }
 .org-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
