@@ -1205,7 +1205,7 @@ function ProjectStudio({ game }: { game: Project }) {
                 {(entry.mode === 'discuss' || entry.mode === 'execute') && <span className="mode-tag">{entry.mode === 'discuss' ? '讨论' : '执行'}</span>}
                 <Time at={entry.createdAt} />
               </div>
-              {entry.id !== pendingMessageId && entry.author.kind === 'coauthor' && <div className="entry-actions">
+              {entry.id !== pendingMessageId && <div className="entry-actions">
                 <button type="button" className="icon-action small" aria-label="复制" data-tip={copiedMessage === entry.id ? '已复制' : '复制这条消息'}
                   onClick={() => navigator.clipboard.writeText(entry.parts?.length ? entry.parts.join('\n\n') : entry.text).then(() => { setCopiedMessage(entry.id); setTimeout(() => setCopiedMessage(undefined), 1500) })}>
                   <md-ripple aria-hidden="true" />{copiedMessage === entry.id ? <Check size={13} /> : <Copy size={13} />}

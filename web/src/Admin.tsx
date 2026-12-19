@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import '@material/web/button/filled-button.js'
-import { ArrowLeft } from 'lucide-react'
+import '@material/web/ripple/ripple.js'
+import { ArrowLeft, Bot, Building2, Globe, SlidersHorizontal, Users } from 'lucide-react'
 import { getMe, getSetup, harnessesKey, listHarnesses, meKey, saveSetup, setupKey } from './api'
 import type { SetupHarness, SetupSettings } from './api'
 import { TunnelFields } from './Setup'
@@ -61,16 +62,28 @@ function TunnelPanel() {
   </section>
 }
 
+const sections = [
+  { id: 'agents', label: 'Agent', icon: Bot, panel: AgentsPanel },
+  { id: 'tunnel', label: '公开链接', icon: Globe, panel: TunnelPanel },
+  { id: 'members', label: '成员', icon: Users, panel: MembersPanel },
+  { id: 'orgs', label: '组织', icon: Building2, panel: OrgsPanel },
+  { id: 'instance', label: '实例设置', icon: SlidersHorizontal, panel: InstancePanel },
+]
+
+// AdminPage is one surface: the section list on the left and the chosen section beside it.
 export function AdminPage() {
   const me = useQuery({ queryKey: meKey, queryFn: getMe })
+  const [section, setSection] = useState(sections[0].id)
   if (!me.data?.admin) return <p className="page-note">只有管理员可以打开管理后台。</p>
+  const Panel = sections.find(item => item.id === section)!.panel
   return <section className="admin-view" aria-labelledby="admin-heading">
-    <Link to="/" className="file-link admin-back"><ArrowLeft size={14} />返回创作室</Link>
-    <h1 id="admin-heading">管理后台</h1>
-    <AgentsPanel />
-    <TunnelPanel />
-    <MembersPanel />
-    <OrgsPanel />
-    <InstancePanel />
+    <nav className="admin-nav" aria-label="管理后台">
+      <Link to="/" className="file-link admin-back"><ArrowLeft size={14} />返回创作室</Link>
+      <h1 id="admin-heading">管理后台</h1>
+      {sections.map(item => <button key={item.id} type="button" className="admin-link" aria-current={item.id === section || undefined} onClick={() => setSection(item.id)}>
+        <md-ripple aria-hidden="true" /><item.icon size={16} />{item.label}
+      </button>)}
+    </nav>
+    <div className="admin-pane"><Panel /></div>
   </section>
 }
