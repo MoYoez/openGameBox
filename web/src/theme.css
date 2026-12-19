@@ -1076,7 +1076,7 @@ button.context-meter:hover { background: var(--container); }
 .queue-head .faint { margin-right: auto; font-size: 11.5px; }
 .queue-toggle { position: relative; display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 10px; border: 0; border-radius: var(--shape-full); background: var(--surface); color: var(--ink); font: 500 11.5px var(--sans); cursor: pointer; }
 .queue[data-paused] .queue-toggle { background: var(--accent); color: #fff; --md-ripple-hover-color: #fff; }
-.queue-list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 12.5px; }
+.queue-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 12.5px; }
 .queue-list li { display: flex; align-items: center; gap: 6px; min-height: 34px; padding: 0 4px 0 4px; border-radius: var(--shape-m); background: var(--surface); box-shadow: 0 1px 2px #0000000f; transition: box-shadow 150ms, opacity 150ms, transform 150ms; }
 .queue-list li[data-next] { box-shadow: inset 3px 0 0 var(--accent), 0 1px 2px #0000000f; }
 .queue-list li:not([data-next]) { margin-inline: 6px; opacity: .85; }
