@@ -19,7 +19,7 @@
   --shape-l: 16px;
   --shape-xl: 20px;
   --shape-full: 999px;
-  --sans: "Ubuntu", "Noto Sans SC", sans-serif;
+  --sans: "Noto Sans", "Noto Sans SC", sans-serif;
   --mono: "JetBrains Mono", "Cascadia Mono", Consolas, "SFMono-Regular", monospace;
   /* Terminal faces first, then CJK monospace so Chinese stays on the character grid. */
   --term: "Cascadia Mono", "SF Mono", Menlo, "JetBrains Mono", "DejaVu Sans Mono", Consolas, "Symbols Nerd Font Mono", "Sarasa Term SC", "Noto Sans Mono CJK SC", monospace;
@@ -942,7 +942,7 @@ details[open] > summary .tree-caret { transform: rotate(90deg); }
 .template-card .template-license { position: absolute; top: 12px; right: 12px; padding: 1px 7px; border-radius: var(--shape-full); background: #00000080; color: #fff; font-size: 10.5px; line-height: 1.6; white-space: nowrap; backdrop-filter: blur(4px); }
 .greeting { margin: 0 0 22px; font-size: clamp(26px, 3.6vw, 34px); font-weight: 500; letter-spacing: .01em; text-align: center; }
 @media (prefers-reduced-motion: no-preference) { .greeting { animation: word-in 600ms var(--md-sys-motion-easing-emphasized-decelerate); } }
-.admin-view { --sans: "Noto Sans", "Noto Sans SC", sans-serif; --md-sys-typescale-label-large-font: var(--sans); font-family: var(--sans); flex: 1; min-height: 0; display: grid; grid-template-columns: 232px minmax(0, 1fr); margin: 0 8px 8px; border-radius: var(--shape-xl); background: var(--surface); box-shadow: 0 1px 3px #0000000f; overflow: hidden; }
+.admin-view { flex: 1; min-height: 0; display: grid; grid-template-columns: 232px minmax(0, 1fr); margin: 0 8px 8px; border-radius: var(--shape-xl); background: var(--surface); box-shadow: 0 1px 3px #0000000f; overflow: hidden; }
 .admin-nav { display: flex; flex-direction: column; gap: 2px; padding: 16px 12px; overflow: auto; scrollbar-width: none; }
 .admin-nav h1 { margin: 12px 14px; font-size: 20px; font-weight: 500; }
 .admin-back { display: inline-flex; align-items: center; gap: 4px; width: fit-content; padding: 0 14px; color: var(--muted); font-size: 13px; }
