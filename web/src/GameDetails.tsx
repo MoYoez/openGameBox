@@ -520,6 +520,7 @@ function ProjectStudio({ game }: { game: Project }) {
   const [picked, setPicked] = useState<Picked[]>([])
   const [queued, setQueued] = useState<Queued[]>([])
   const [paused, setPaused] = useState(false)
+  const [editingQueued, setEditingQueued] = useState<number>()
   const [draft, setDraft] = useState<ComposerDraft>()
   const headRef = useRef('')
   const [opening, setOpening] = useState<number>()
@@ -925,6 +926,7 @@ function ProjectStudio({ game }: { game: Project }) {
   const busy = running.length > 0
   const waiting = queued.filter(item => item.conversation === conversation)
   const previous = tasks.data?.find(task => task.id === waiting[0]?.after)
+  const editingId = waiting.some(item => item.id === editingQueued) ? editingQueued : undefined
   function enqueue(text: string, attachments: Attachment[], targets: Picked[]) {
     setQueued(list => [...list, { id: Date.now(), conversation: conversation!, text, attachments, picked: targets, mode, after: running.at(-1)?.id }])
   }
@@ -946,11 +948,26 @@ function ProjectStudio({ game }: { game: Project }) {
       return next
     })
   }
+  // editQueued puts a waiting message into the input; sending it there saves it back in its place.
   function editQueued(item: Queued) {
-    setQueued(list => list.filter(entry => entry.id !== item.id))
+    setEditingQueued(item.id)
     setPicked(item.picked)
     chooseMode(item.mode)
     setDraft({ id: Date.now(), text: item.text, attachments: item.attachments })
+  }
+  function saveQueued(text: string, attachments: Attachment[]) {
+    setQueued(list => list.map(entry => entry.id === editingId ? { ...entry, text, attachments, picked, mode } : entry))
+    setEditingQueued(undefined)
+    setPicked([])
+  }
+  function cancelEdit() {
+    setEditingQueued(undefined)
+    setPicked([])
+    setDraft({ id: Date.now(), text: '', attachments: [] })
+  }
+  function removeQueued(itemId: number) {
+    if (itemId === editingId) cancelEdit()
+    setQueued(list => list.filter(entry => entry.id !== itemId))
   }
   function sendQueued() {
     const item = waiting[0]
@@ -960,10 +977,10 @@ function ProjectStudio({ game }: { game: Project }) {
   // A task ends before its version reaches the graph. Use its result directly, once per turn.
   const sentAfter = useRef(new Set<number>())
   useEffect(() => {
-    if (busy || paused || send.isPending || previous?.state !== 'succeeded' || sentAfter.current.has(previous.id)) return
+    if (busy || paused || send.isPending || editingId !== undefined || previous?.state !== 'succeeded' || sentAfter.current.has(previous.id)) return
     sentAfter.current.add(previous.id)
     sendQueued()
-  }, [busy, paused, send.isPending, previous?.id, previous?.state])
+  }, [busy, paused, send.isPending, editingId, previous?.id, previous?.state])
   // branch starts a conversation that copies this one up to a message and goes another way from there.
   const [copiedMessage, setCopiedMessage] = useState<number>()
   const branch = useMutation({ mutationFn: (message: number) => branchConversation(id, message), onSuccess: conv => { putConversation(conv); setConversation(conv.id) } })
@@ -1279,7 +1296,7 @@ function ProjectStudio({ game }: { game: Project }) {
           { name: 'share', description: '发布给别人玩，可以选择带不带金手指', run: () => publishDialog.current!.showModal() },
         ]}
           header={<>{waiting.length > 0 && <QueueList items={waiting} paused={paused} busy={busy} pending={send.isPending} onPause={() => setPaused(!paused)} onSendNext={sendQueued}
-            onEdit={editQueued} onRemove={itemId => setQueued(list => list.filter(entry => entry.id !== itemId))} onMove={moveQueued} />}
+            editing={editingId} onEdit={editQueued} onCancelEdit={cancelEdit} onRemove={removeQueued} onMove={moveQueued} />}
           {branchChanges.length > 0 && hiddenChanges !== headId && <div className="change-bar">
           <Pencil size={14} /><span className="change-count">{branchChanges.length} 个文件已修改 <span className="diff"><ins>+{branchChanges.reduce((sum, change) => sum + change.added, 0)}</ins> <del>−{branchChanges.reduce((sum, change) => sum + change.removed, 0)}</del></span></span>
           <button type="button" className="file-link" onClick={() => { setChangesOpen(true); changesDialog.current!.showModal() }}>查看改动</button>
@@ -1292,8 +1309,9 @@ function ProjectStudio({ game }: { game: Project }) {
           onStartPick={() => { focus('play'); setPicking(true) }}
           skills={active?.agent.skills ?? []} imports={active?.agent.imports ?? []} ready={!!agent} pending={send.isPending}
           error={send.isError ? send.error.message : undefined}
-          busy={busy} onStop={stopTurn} draft={draft} onDraftApplied={() => setDraft(undefined)}
+          busy={busy} editing={editingId !== undefined} onStop={stopTurn} draft={draft} onDraftApplied={() => setDraft(undefined)}
           onSend={async (message, attachments) => {
+            if (editingId !== undefined) return saveQueued(message, attachments)
             following.current = true
             if (!busy) return send.mutateAsync({ text: message, attachments, base: headId, picked })
             enqueue(message, attachments, picked)

@@ -1082,6 +1082,8 @@ button.context-meter:hover { background: var(--container); }
 .queue-list li:not([data-next]) { margin-inline: 6px; opacity: .85; }
 .queue-list li[data-dragging] { opacity: .4; }
 .queue-list li[data-over] { box-shadow: 0 0 0 2px var(--accent); }
+.queue-list li[data-editing] { box-shadow: 0 0 0 2px var(--accent); opacity: 1; }
+.queue-list li[data-editing] .queue-text { color: var(--accent); }
 .queue-grip { flex: none; color: var(--faint); cursor: grab; }
 .queue-index { flex: none; display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--container); color: var(--muted); font: 500 10.5px var(--mono); }
 .queue-list li[data-next] .queue-index { background: var(--accent-container); color: var(--on-accent-container); }

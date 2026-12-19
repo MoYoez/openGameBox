@@ -8,7 +8,7 @@ import { assetFile, assetsKey, attachmentDrag, dragAttachment, listAssets, listF
 import type { AssetScope, Attachment, ChatMode, CustomSkill, ImportSourceId, Skill } from './api'
 import { Choice } from './controls'
 import { scopeLabel } from './Skills'
-import { Bot, ListChecks, Music, Plus, SendHorizontal, Square } from 'lucide-react'
+import { Bot, Check, ListChecks, Music, Plus, SendHorizontal, Square } from 'lucide-react'
 
 export const assetScopeLabel: Record<AssetScope, string> = { personal: '个人', project: '项目', org: '组织' }
 import { TargetSummary, targetDetail } from './pick'
@@ -154,6 +154,8 @@ interface ComposerProps {
   onSend: (text: string, attachments: Attachment[]) => Promise<unknown>
   // busy: the Agent is working in this conversation, so sending queues and the stop button shows.
   busy: boolean
+  // editing: the input holds a waiting message, so sending saves it back into the queue.
+  editing: boolean
   onStop: () => void
   // conversation keys the unsent text, so each conversation keeps its own draft.
   conversation: number
@@ -170,7 +172,7 @@ export interface ComposerDraft {
 }
 
 export function Composer(props: ComposerProps) {
-  const { header, usage, inject, onInjected, commands, customSkills, onManageSkills, projectId, versionId, mode, onMode, picked, opening, onOpened, onComment, onRemovePicked, onStartPick, skills, imports, agentPicker, ready, pending, error, onSend, busy, onStop, draft, onDraftApplied, conversation } = props
+  const { header, usage, inject, onInjected, commands, customSkills, onManageSkills, projectId, versionId, mode, onMode, picked, opening, onOpened, onComment, onRemovePicked, onStartPick, skills, imports, agentPicker, ready, pending, error, onSend, busy, editing, onStop, draft, onDraftApplied, conversation } = props
   const sources = imports.map(source => importSources[source])
   const draftKey = `opengamebox.draft.${projectId}.${conversation}`
   const [text, setText] = useState(() => localStorage.getItem(draftKey) ?? '')
@@ -372,8 +374,8 @@ export function Composer(props: ComposerProps) {
         <md-ripple aria-hidden="true" /><Square size={13} fill="currentColor" />
       </button>}
       <button type="submit" className="icon-action primary send-button" disabled={(!text.trim() && !noted) || !ready || pending}
-        aria-label={busy ? '加入待发' : '发送'} data-tip={pending ? '发送中…' : (busy ? '加入待发' : '发送') + (sendKey() === 'enter' ? '（Enter）' : '（Ctrl + Enter）')}>
-        <md-ripple aria-hidden="true" /><SendHorizontal size={18} />
+        aria-label={editing ? '保存修改' : busy ? '加入待发' : '发送'} data-tip={pending ? '发送中…' : (editing ? '保存修改，放回待发原位' : busy ? '加入待发' : '发送') + (sendKey() === 'enter' ? '（Enter）' : '（Ctrl + Enter）')}>
+        <md-ripple aria-hidden="true" />{editing ? <Check size={18} /> : <SendHorizontal size={18} />}
       </button>
     </div>
     <input ref={upload} type="file" accept="image/*" multiple hidden onChange={event => { addImages([...event.target.files!]); event.target.value = '' }} />

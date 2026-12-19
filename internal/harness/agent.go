@@ -307,6 +307,10 @@ func (t *execution) close(ctx context.Context) error {
 	return err
 }
 
+// activeWriter is the reason Codex gives when another Codex client holds the session being loaded.
+const activeWriter = "thread_active_writer"
+const heldSessionMessage = "这段对话的 Codex 会话正被其他 Codex 客户端占用（Codex 桌面版、CLI 或 IDE 插件）。在那边关掉这个会话或完全退出该客户端（Windows 上也要从托盘退出），然后重新发送这条消息重试。"
+
 func (t *execution) startAgent(ctx context.Context) error {
 	if t.probe == nil && t.task.Session != "" && t.studio == nil {
 		if err := t.openStudio(); err != nil {
@@ -350,6 +354,10 @@ func (t *execution) startAgent(ctx context.Context) error {
 		t.replay.Store(false)
 		options = loaded.ConfigOptions
 		if e != nil {
+			var held *acp.RequestError
+			if errors.As(e, &held) && strings.Contains(string(held.Data), activeWriter) {
+				return errors.New(heldSessionMessage)
+			}
 			return fmt.Errorf("ACP session/load: %w", e)
 		}
 		if t.task.Kind != "compact" {
