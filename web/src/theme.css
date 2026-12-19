@@ -731,7 +731,7 @@ details[open] > summary .tree-caret { transform: rotate(90deg); }
 .gvisor-install { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-size: 12.5px; }
 .gvisor-install .tool-button { gap: 4px; padding: 0 12px 0 10px; background: var(--accent-container); color: var(--on-accent-container); --md-ripple-hover-color: var(--accent); --md-ripple-pressed-color: var(--accent); }
 .register-command { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 8px; font-size: 12.5px; }
-.register-command .copy-line { justify-self: stretch; }
+.register-command .copy-line, .register-command > .tunnel-prompt { justify-self: stretch; }
 .register-hint { margin: 0 4px; font-size: 12.5px; }
 .found-agents { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 2px 4px; color: var(--muted); font-size: 12.5px; }
 .found-agents span { margin-right: 4px; }
@@ -943,7 +943,7 @@ details[open] > summary .tree-caret { transform: rotate(90deg); }
 .greeting { margin: 0 0 22px; font-size: clamp(26px, 3.6vw, 34px); font-weight: 500; letter-spacing: .01em; text-align: center; }
 @media (prefers-reduced-motion: no-preference) { .greeting { animation: word-in 600ms var(--md-sys-motion-easing-emphasized-decelerate); } }
 .admin-view { flex: 1; min-height: 0; display: grid; grid-template-columns: 232px minmax(0, 1fr); margin: 0 8px 8px; border-radius: var(--shape-xl); background: var(--surface); box-shadow: 0 1px 3px #0000000f; overflow: hidden; }
-.admin-nav { display: flex; flex-direction: column; gap: 2px; padding: 16px 12px; border-right: 1px solid var(--line); overflow: auto; }
+.admin-nav { display: flex; flex-direction: column; gap: 2px; padding: 16px 12px; overflow: auto; }
 .admin-nav h1 { margin: 12px 14px; font-size: 20px; font-weight: 500; }
 .admin-back { display: inline-flex; align-items: center; gap: 4px; width: fit-content; padding: 0 14px; color: var(--muted); font-size: 13px; }
 .admin-link { position: relative; display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 14px; border: 0; border-radius: var(--shape-full); background: none; color: var(--ink); font: 14px var(--sans); text-align: left; cursor: pointer; }
@@ -951,13 +951,14 @@ details[open] > summary .tree-caret { transform: rotate(90deg); }
 .admin-link[aria-current] { background: var(--accent-container); color: var(--on-accent-container); font-weight: 500; }
 .admin-link[aria-current] svg { color: inherit; }
 .admin-pane { min-width: 0; overflow: auto; }
-.admin-card { display: grid; gap: 4px; width: min(760px, 100%); margin: 0 auto; padding: 12px 32px 40px; }
+.admin-card { display: grid; gap: 4px; max-width: 760px; padding: 36px 40px 40px 16px; }
 .admin-card .profile-sheet { padding: 0; }
 .admin-card .menu-head { padding-left: 0; }
+.admin-card .profile-section + .profile-section { box-shadow: none; }
 .admin-card > h2 { display: flex; align-items: center; height: 56px; font-size: 16px; font-weight: 500; }
 @media (max-width: 600px) {
   .admin-view { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-  .admin-nav { flex-direction: row; align-items: center; padding: 8px; border-right: 0; border-bottom: 1px solid var(--line); overflow-x: auto; }
+  .admin-nav { flex-direction: row; align-items: center; padding: 8px; overflow-x: auto; }
   .admin-nav h1, .admin-back { display: none; }
   .admin-link { flex: none; }
   .admin-card { padding-inline: 16px; }
