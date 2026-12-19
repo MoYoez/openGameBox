@@ -153,7 +153,8 @@ img.avatar { object-fit: cover; }
 .login-links { display: grid; gap: 8px; }
 .login-link { position: relative; display: flex; align-items: center; justify-content: center; height: 44px; border-radius: var(--shape-full); background: var(--container); font-size: 14px; font-weight: 500; }
 
-main { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
+main { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; overflow: auto; scrollbar-width: none; }
+main::-webkit-scrollbar { display: none; }
 .page-note { margin: 40px auto; color: var(--muted); }
 
 .idea-view { width: min(720px, calc(100% - 32px)); margin: clamp(48px, 14vh, 140px) auto 32px; }

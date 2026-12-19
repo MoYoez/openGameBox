@@ -20,7 +20,7 @@ var attachConsole = windows.NewLazySystemDLL("kernel32.dll").NewProc("AttachCons
 // exists; the app attaches to it, and closing cmd's input ends cmd.
 func hideConsoles() error {
 	helper := exec.Command(os.Getenv("ComSpec"), "/d", "/q", "/k")
-	helper.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+	helper.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_CONSOLE, HideWindow: true}
 	input, err := helper.StdinPipe()
 	if err != nil {
 		return err
