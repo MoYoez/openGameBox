@@ -320,7 +320,8 @@ export function Composer(props: ComposerProps) {
       runSlash(command)
       return
     }
-    if ((!message && !noted) || !ready || pending) return
+    // Saving a waiting message back into the queue needs no Agent.
+    if ((!message && !noted) || (!ready && !editing) || pending) return
     // The box empties at once and gets the words back if sending fails; the error shows below it.
     setText('')
     setAttachments([])
@@ -376,7 +377,7 @@ export function Composer(props: ComposerProps) {
       {busy && <button type="button" className="icon-action stop-button" aria-label="停止" data-tip="停止这一轮，待发消息先暂停" onClick={onStop}>
         <md-ripple aria-hidden="true" /><Square size={13} fill="currentColor" />
       </button>}
-      <button type="submit" className="icon-action primary send-button" disabled={(!text.trim() && !noted) || !ready || pending}
+      <button type="submit" className="icon-action primary send-button" disabled={(!text.trim() && !noted) || (!ready && !editing) || pending}
         aria-label={editing ? '保存修改' : busy ? '加入待发' : '发送'} data-tip={pending ? '发送中…' : (editing ? '保存修改，放回待发原位' : busy ? '加入待发' : '发送') + (sendKey() === 'enter' ? '（Enter）' : '（Ctrl + Enter）')}>
         <md-ripple aria-hidden="true" />{editing ? <Check size={18} /> : <SendHorizontal size={18} />}
       </button>
