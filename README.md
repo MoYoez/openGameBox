@@ -1,50 +1,111 @@
-# openGameBox Studio
+<div align="right">
+  <span>[<a href="./README.md">简体中文</a>]</span>
+</div>
 
-> 项目属于早期阶段，正在开发进程中。
+<p align="center">
+  <img src="cmd/desktop/resources/icon.png" alt="openGameBox" width="100">
+  <h2 align="center">openGameBox Studio 🎮</h2>
+  <p align="center">
+    <img alt="latest release" src="https://img.shields.io/github/v/release/MoYoez/openGameBox?display_name=tag">
+    <img alt="license" src="https://img.shields.io/github/license/MoYoez/openGameBox">
+    <img alt="release workflow" src="https://img.shields.io/github/actions/workflow/status/MoYoez/openGameBox/release.yml?label=release">
+  </p>
+</p>
 
-可自托管的游戏创作室：说一句想做什么，Agent 先出方案，你确认后它去改工程、构建，你在浏览器里试玩这一版，满意了再合并、发给玩家。每个版本都是一个 Git 提交，Agent 跑在你自己的机器或服务器上。
+<p align="center">
+  <img src="docs/media/idea-to-play.gif" alt="从一句构想到能玩的一版" width="720">
+</p>
 
-![从一句构想到能玩的一版](docs/media/idea-to-play.gif)
+> 🌱 项目属于早期阶段，正在开发进程中。
 
-## 能做什么
+✨ 可自托管的 AI 游戏创作室
 
-**一句话到能玩。** 从 Three.js 3D、2D 平台跳跃、WebGAL 互动叙事和空白四个模板起步，在输入框里说想法。Agent 可以先出分步方案等你确认（方案模式），也可以直接动手（Agent 模式）。制作时它边做边说，方案步骤作为 Todo 挂在输入框上方；做完的改动落在一条功能分支上，构建好就能玩。
+🎗️ 把一句想法变成一版能玩的游戏。Agent 在你自己的电脑或服务器上运行，先出方案，再改工程、构建和试玩，满意后可以合并、发布或继续编辑。
 
-**试玩里调参和指哪改哪。** 游戏在 `opengamebox.yaml` 里声明可调数值和金手指，试玩时直接拖滑块、开金手指。「指哪改哪」在画面上框出区域或点选元素，连同截图一起交给 Agent。Agent 也能用 `inspect_game` 看到你正在玩的那一局：截图、控制台日志和游戏公开的状态。
+> 🚀 [下载最新 Release](https://github.com/MoYoez/openGameBox/releases/latest)　|　📋 [查看开发计划](PLAN.md)
 
-![试玩里调参和指哪改哪](docs/media/play-tuning.gif)
+## 可以用来做什么？
 
-**版本、合并和发布。** 版本列表就是 Git 图，可以对比任意两版、cherry-pick、revert、rebase。确认好的版本快进合并到 main，发布给玩家的链接绑定具体版本，之后再改也不影响已发出去的。能玩的版本可以下载成品 zip，解压后用任意静态服务器就能玩。任意一版的工程可以导出成 zip，在另一个创作室导入后接着做。像 Three.js 这样只导出源码的工程，导入后在试玩区点「重新构建」就能生成试玩产物。
+### 🧠 从一句话到可玩版本
 
-![版本、合并和发布](docs/media/versions-publish.gif)
+输入玩法构想，选择方案模式或 Agent 模式。Agent 会在工作区里修改工程并执行构建，完成后直接在浏览器里试玩这一版。
 
-**文件、终端和对话。** 文件树支持新建、上传、重命名、复制、剪切、删除和可执行权限，每次操作是一次提交；图片、音频、视频直接预览。终端在当前版本的工作目录里开 Shell，选中的输出可以带进对话。对话可以从任意一条消息分支，也能生成公开只读链接分享出去；上下文满了会自动压缩后继续。
+### 🎨 试玩中调整和指哪改哪
 
-![文件、终端和对话分支](docs/media/files-terminal-branch.gif)
+在 `opengamebox.yaml` 里声明游戏属性和金手指，试玩时可以直接调参数。也可以在画面里点选元素或圈出区域，把截图和说明交给 Agent。
 
-**Agent 能操作创作室。** Harness 经 stdio MCP 给 Agent 一组创作室工具：读版本、文件、对话、素材和 Skill，改游戏名、对话标题，合并、发布、切换你正在看的版本。写操作按这一轮的权限模式决定要不要问你，合并和切换视图每次都问。
+<p align="center">
+  <img src="docs/media/play-tuning.gif" alt="试玩里调参和指哪改哪" width="720">
+</p>
 
-**多人一起做。** 成员分只读、编辑、管理员，可以按组织共享；协作链接、只读链接和公开对话链接都能随时作废。多人同时打开时能看到彼此的光标和正在看的视图，可以跟随别人。
+### 🌿 版本、合并和发布
 
-## 快速开始
+版本列表就是 Git 图。你可以比较提交、继续制作、rebase、cherry-pick、revert，再把确认好的版本快进合并到 `main`。发布链接绑定具体版本，工程和成品也可以分别导出。
 
-三种方式任选其一，首次打开都会进入向导：创建管理员、选登录方式、登记 Agent、选公开链接。
+<p align="center">
+  <img src="docs/media/versions-publish.gif" alt="版本、合并和发布" width="720">
+</p>
 
-| 方式 | 适合 | 怎么用 |
+### 🛠 文件、终端和对话放在一起
+
+文件树、终端、Agent 对话和试玩区共用一个工作区。文件操作会留下提交，终端输出可以直接带进对话，对话也可以从任意消息分支。
+
+<p align="center">
+  <img src="docs/media/files-terminal-branch.gif" alt="文件、终端和对话分支" width="720">
+</p>
+
+## 四个起点
+
+仓库内置四个模板，适合快速走通从构想到试玩的完整流程，也可以直接作为新项目的工程骨架。
+
+| 方向 | 模板 | 适合做什么 |
 | --- | --- | --- |
-| 桌面端 | 一个人在自己电脑上做 | 在 [Release](../../releases) 下载对应平台的安装包（Windows `.exe`、macOS `.dmg`、Linux `.deb` / `.rpm` / `.tar.gz`），启动后选「这台电脑」 |
-| Windows 压缩包 | 不想装桌面端，或要在局域网里给别人用 | 解压 `opengamebox-<版本>-windows-amd64[-mingit].zip`，运行 `start-studio.cmd`，打开 `http://127.0.0.1:8080` |
-| 容器 | 部署在服务器上 | 在项目根目录 `docker compose up --build -d`，打开 `http://127.0.0.1:8080` |
+| 3D | [Three.js 3D](template/threejs/) | 场景、相机、光照、探索和动作玩法 |
+| 2D | [2D 游戏](template/2d/) | 平台跳跃、键盘操作、碰撞和计分 |
+| 互动叙事 | [WebGAL](template/galgame/) | 对话、立绘、音频和分支选项 |
+| 空白工程 | [Blank](template/blank/) | 从一个全屏 canvas 开始搭建自己的玩法 |
 
-本机要有 Git、Node.js，以及至少一个 Agent：
+## 部署
+
+### 1. 桌面端
+
+桌面端适合在自己的电脑上完成从创作到试玩的完整流程。
+
+1. 打开[最新 Release](https://github.com/MoYoez/openGameBox/releases/latest)，下载对应平台的安装包。
+2. 安装并启动 openGameBox。
+3. 首次向导里选择「这台电脑」。
+4. 选择已登录的 Agent，完成管理员和公开链接设置。
+5. 新建游戏，选一个模板，输入第一句玩法构想。
+
+桌面端需要 Git、Node.js 24 和至少一个已登录的 Agent。Windows 电脑没有 Git 时，可以下载带 MinGit 的压缩包版本。
+
+### 2. Windows 压缩包
+
+适合不想安装桌面端，或要在局域网里运行浏览器版的情况。
+
+1. 下载 `opengamebox-<版本>-windows-amd64.zip` 或 `opengamebox-<版本>-windows-amd64-mingit.zip`。
+2. 解压后运行 `start-studio.cmd`。
+3. 打开 `http://127.0.0.1:8080`，按向导完成设置。
+
+### 3. Docker
+
+适合把主核心部署在服务器上。
+
+```sh
+docker compose up --build -d
+```
+
+然后打开 `http://127.0.0.1:8080`。容器负责主核心和 Git 仓库，制作游戏还需要另接一台安装 Git、Node.js 和 Agent 的 runner。
+
+### Agent 准备
 
 | Agent | 准备 |
 | --- | --- |
-| Codex | 先登录 Codex（有 `~/.codex`），ACP 适配器 `@agentclientprotocol/codex-acp` 在探测时由 `npx -y` 自动下载 |
-| Claude Code | 先登录 Claude Code（有 `~/.claude`），适配器 `@agentclientprotocol/claude-agent-acp` 同样自动下载 |
-| DeepSeek Harness | 装好 `dsh` 并登录，在向导里加一个自定义 Agent，启动命令 `dsh --profile acp`，方案格式选「JSON 步骤」 |
+| Codex | 先登录 Codex，保证 `~/.codex` 存在。ACP 适配器会在探测时由 `npx -y` 自动下载 |
+| Claude Code | 先登录 Claude Code，保证 `~/.claude` 存在。ACP 适配器会在探测时由 `npx -y` 自动下载 |
+| DeepSeek Harness | 安装并登录 `dsh`，在向导里添加自定义 Agent，启动命令使用 `dsh --profile acp`，方案格式选「JSON 步骤」 |
 
-向导「这台机器上已安装」会列出检测到的 Agent，点一下即可添加。
+向导里的「这台机器上已安装」会列出检测到的 Agent，点一下即可添加。
 
 ## 角色
 
