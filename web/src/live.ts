@@ -36,6 +36,8 @@ export interface SharedDoc {
 
 const reconnectDelay = 3000
 const pointerInterval = 50
+// A recreated room must give the same committed text the same Yjs item IDs.
+const seedClientId = 0
 
 // LiveSession is one browser's place in a project's live room.
 export class LiveSession {
@@ -47,6 +49,7 @@ export class LiveSession {
   private listeners = new Set<() => void>()
   private docs = new Map<string, (frame: Frame) => void>()
   private timer = 0
+  private reconnect = 0
   private queued = false
   private closed = false
 
@@ -56,19 +59,23 @@ export class LiveSession {
 
   private connect() {
     this.ws = new WebSocket(this.url)
-    this.ws.onopen = () => this.flush()
+    this.ws.onopen = () => {
+      this.flush()
+      for (const key of this.docs.keys()) this.send({ type: 'doc.join', doc: key })
+    }
     this.ws.onmessage = event => this.receive(JSON.parse(event.data) as Frame)
     this.ws.onclose = () => {
       this.peers = []
       this.presence.clear()
       this.emit()
-      if (!this.closed) setTimeout(() => this.connect(), reconnectDelay)
+      if (!this.closed) this.reconnect = setTimeout(() => this.connect(), reconnectDelay)
     }
   }
 
   close() {
     this.closed = true
     clearTimeout(this.timer)
+    clearTimeout(this.reconnect)
     this.ws.close()
   }
 
@@ -121,9 +128,10 @@ export class LiveSession {
   }
 
   // openDoc joins the shared document for key. The core names one joiner to fill it with the file's text.
-  openDoc(key: string, load: () => Promise<string>, onSaved: (data: unknown) => void): SharedDoc {
+  openDoc(key: string, content: string, readOnly: boolean, onSaved: (data: unknown) => void): SharedDoc {
     const doc = new Y.Doc()
     const text = doc.getText('content')
+    let joined = false
     const awareness = new Awareness(doc)
     const me = this.peer(this.self)
     awareness.setLocalStateField('user', { name: me?.name ?? '我', color: me?.color ?? '#0284c7', colorLight: (me?.color ?? '#0284c7') + '33' })
@@ -138,7 +146,18 @@ export class LiveSession {
       switch (frame.type) {
         case 'doc.state':
           for (const update of frame.updates ?? []) Y.applyUpdate(doc, fromBase64(update), remote)
-          if (frame.seed) load().then(content => doc.transact(() => text.insert(0, content)))
+          if (frame.seed && !joined) {
+            const seed = new Y.Doc()
+            seed.clientID = seedClientId
+            seed.getText('content').insert(0, content)
+            Y.applyUpdate(doc, Y.encodeStateAsUpdate(seed), remote)
+            seed.destroy()
+          }
+          // Rejoining merges edits made on both sides of the disconnect, including deletions.
+          if (frame.seed || (joined && !readOnly)) {
+            this.send({ type: 'doc.update', doc: key, update: toBase64(Y.encodeStateAsUpdate(doc)) })
+          }
+          joined = true
           awareness.setLocalState(awareness.getLocalState())
           return
         case 'doc.update':

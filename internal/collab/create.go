@@ -389,6 +389,13 @@ func (s *Service) newTask(c *gin.Context) {
 			if e != nil {
 				return e
 			}
+			// A queued edit starts from the previous result. Its targets still describe the captured version.
+			if in.BaseVersionID != "" {
+				sha, e = s.repos.CommitID(ctx, id, in.BaseVersionID)
+				if e != nil {
+					return e
+				}
+			}
 			t.BaseVersionID = sha
 		case "git":
 			if e := s.gitTask(ctx, &t, in); e != nil {

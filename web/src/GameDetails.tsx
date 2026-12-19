@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useParams } from '@tanstack/react-router'
+import { useBlocker, useParams } from '@tanstack/react-router'
 import '@material/web/button/filled-button.js'
 import '@material/web/ripple/ripple.js'
 import {
@@ -409,6 +409,12 @@ function SystemRow({ at, event, count }: { at: string; event: SystemEvent; count
   return <li className="entry system"><span className="system-line"><GitCommitHorizontal size={13} />{eventText(event)}<Time at={at} /></span></li>
 }
 
+interface OpenFile {
+  versionId: string
+  path: string
+  dirty?: boolean
+}
+
 function ProjectStudio({ game }: { game: Project }) {
   const id = String(game.id)
   const client = useQueryClient()
@@ -419,28 +425,34 @@ function ProjectStudio({ game }: { game: Project }) {
   // A link with ?conversation= opens that conversation.
   const [chosenConversation, setConversation] = useState<number | undefined>(() => Number(new URLSearchParams(location.search).get('conversation')) || undefined)
   // The files open in the file pane, one tab each, and the one shown.
-  const [openFiles, setOpenFiles] = useState<{ versionId: string; path: string }[]>([])
+  const [openFiles, setOpenFiles] = useState<OpenFile[]>([])
   const [activeFile, setActiveFile] = useState<string>()
   const openFile = openFiles.find(item => item.path === activeFile)
-  const showFile = (file: { versionId: string; path: string }) => {
-    setOpenFiles(list => list.some(item => item.path === file.path) ? list.map(item => item.path === file.path ? file : item) : [...list, file])
+  const canCloseFile = (file: OpenFile) => !file.dirty || viewer || window.confirm(`「${file.path}」有未保存的改动，确定关闭这个草稿吗？`)
+  const showFile = (file: OpenFile) => {
+    const opened = openFiles.find(item => item.path === file.path)
+    if (!opened) setOpenFiles(list => [...list, file])
+    else if (opened.versionId !== file.versionId) {
+      if (!canCloseFile(opened)) return
+      setOpenFiles(list => list.map(item => item.path === file.path ? file : item))
+    }
     setActiveFile(file.path)
   }
   // A file tab has the file's own actions: double-click renames it, a right click opens the rest.
   const [tabMenu, setTabMenu] = useState<{ x: number; y: number; path: string }>()
   const [renamingTab, setRenamingTab] = useState<{ path: string; name: string }>()
   const tabChange = useMutation({
-    mutationFn: (input: { file: { versionId: string; path: string }; operation: FileOperation; message: string }) =>
+    mutationFn: (input: { file: OpenFile; operation: FileOperation; message: string }) =>
       changeFiles(id, input.file.versionId, [input.operation], input.message),
     onSuccess: (result, { file, operation }) => {
       setRenamingTab(undefined)
       setHead(result.versionId)
       record(`文件改动 → ${short(result.versionId)}`)
+      if (operation.op === 'copy') return showFile({ versionId: result.versionId, path: operation.to })
       setOpenFiles(list => operation.op === 'delete' ? list.filter(item => item.path !== file.path)
         : list.map(item => item.path === file.path ? { versionId: result.versionId, path: operation.op === 'move' ? operation.to : item.path } : item))
       if (operation.op === 'delete' && activeFile === file.path) setActiveFile(openFiles.find(item => item.path !== file.path)?.path)
       if (operation.op === 'move' && activeFile === file.path) setActiveFile(operation.to)
-      if (operation.op === 'copy') showFile({ versionId: result.versionId, path: operation.to })
     },
   })
   function renameTab() {
@@ -448,6 +460,7 @@ function ProjectStudio({ game }: { game: Project }) {
     const folder = file.path.includes('/') ? file.path.slice(0, file.path.lastIndexOf('/') + 1) : ''
     const to = folder + renamingTab!.name.trim()
     if (!renamingTab!.name.trim() || to === file.path) return setRenamingTab(undefined)
+    if (!canCloseFile(file)) return setRenamingTab(undefined)
     tabChange.mutate({ file, operation: { op: 'move', path: file.path, to }, message: `把 ${file.path} 改名为 ${to}` })
   }
   function tabActions(path: string): TreeAction[] {
@@ -455,7 +468,9 @@ function ProjectStudio({ game }: { game: Project }) {
     const name = path.split('/').at(-1)!
     const dot = name.lastIndexOf('.')
     const copy = path.slice(0, path.length - name.length) + (dot > 0 ? name.slice(0, dot) + ' 副本' + name.slice(dot) : name + ' 副本')
-    const run = (operation: FileOperation, message: string) => () => tabChange.mutate({ file, operation, message })
+    const run = (operation: FileOperation, message: string) => () => {
+      if (operation.op === 'copy' || canCloseFile(file)) tabChange.mutate({ file, operation, message })
+    }
     return [
       { label: '重命名', icon: <Pencil size={15} />, run: () => setRenamingTab({ path, name }) },
       { label: '复制一份', icon: <Copy size={15} />, run: run({ op: 'copy', path, to: copy }, `复制 ${path} 到 ${copy}`) },
@@ -467,6 +482,7 @@ function ProjectStudio({ game }: { game: Project }) {
   }
   const closeFile = (path: string) => {
     const at = openFiles.findIndex(item => item.path === path)
+    if (!canCloseFile(openFiles[at])) return
     const rest = openFiles.filter(item => item.path !== path)
     setOpenFiles(rest)
     if (activeFile === path) setActiveFile(rest[Math.min(at, rest.length - 1)]?.path)
@@ -552,6 +568,11 @@ function ProjectStudio({ game }: { game: Project }) {
   const gameConfig = useQuery({ queryKey: gameConfigKey(id, shownVersion!), queryFn: () => getGameConfig(id, shownVersion!), enabled: shownVersion !== undefined })
   const viewport = gameConfig.data?.viewport ?? null
   const viewer = access.data?.role === 'viewer'
+  const unsaved = !viewer && openFiles.some(file => file.dirty)
+  useBlocker({
+    disabled: !unsaved,
+    shouldBlockFn: () => !window.confirm('还有文件未保存，确定离开这个项目吗？'),
+  })
   const shareDialog = useRef<HTMLDialogElement>(null)
   const settingsDialog = useRef<HTMLDialogElement>(null)
   const publishDialog = useRef<HTMLDialogElement>(null)
@@ -801,9 +822,10 @@ function ProjectStudio({ game }: { game: Project }) {
     if (enable) Notification.requestPermission()
   }
   const send = useMutation({
-    mutationFn: (input: { text: string; attachments: Attachment[]; base: string; picked: Picked[]; mode?: ChatMode }): Promise<{ task: Task; message?: Message; reply?: Message }> => input.picked.length
+    mutationFn: (input: { text: string; attachments: Attachment[]; base: string; picked: Picked[]; mode?: ChatMode; queuedId?: number }): Promise<{ task: Task; message?: Message; reply?: Message }> => input.picked.length
       ? postTask(id, {
         kind: 'target', conversationId: conversation!, text: input.text, attachments: input.attachments, ...agent!,
+        baseVersionId: input.queuedId === undefined ? undefined : input.base,
         targets: input.picked.map(item => ({ target: item.target, comment: item.comment.trim(), screenshot: item.screenshot })),
       })
         .then(task => ({ task }))
@@ -819,15 +841,18 @@ function ProjectStudio({ game }: { game: Project }) {
       if (shown) client.setQueryData<Message[]>(messagesKey(id, shown.conversationId), list => list?.filter(item => item.id !== pendingMessageId))
     },
     onSuccess: (result, input) => {
+      setQueued(list => list.filter(item => item.id !== input.queuedId).map(item =>
+        item.conversation === result.task.conversationId ? { ...item, after: result.task.id } : item))
       if ('Notification' in window && Notification.permission === 'default' && !localStorage.getItem(notifyKey)) setAskNotify(true)
       if (result.message) {
         putMessage(result.message)
         putMessage(result.reply!)
       } else {
-        client.invalidateQueries({ queryKey: messagesKey(id, conversation!) })
+        client.invalidateQueries({ queryKey: messagesKey(id, result.task.conversationId!) })
         setFollow(result.task.id)
       }
-      putTask(result.task)
+      // The socket may already have reported the running or finished task.
+      if (!client.getQueryData<Task[]>(tasksKey(id))?.some(task => task.id === result.task.id)) putTask(result.task)
       if (result.task.kind === 'build') setFollow(result.task.id)
       setPicked(list => list === input.picked ? [] : list)
     },
@@ -896,8 +921,13 @@ function ProjectStudio({ game }: { game: Project }) {
   })
 
   // A queued message starts from the version the previous turn produced, so it is posted only once that turn ends.
-  const busy = !!tasks.data?.some(item => item.conversationId === conversation && item.kind !== 'title' && (item.state === 'queued' || item.state === 'running'))
+  const running = tasks.data?.filter(item => item.conversationId === conversation && item.kind !== 'title' && (item.state === 'queued' || item.state === 'running')) ?? []
+  const busy = running.length > 0
   const waiting = queued.filter(item => item.conversation === conversation)
+  const previous = tasks.data?.find(task => task.id === waiting[0]?.after)
+  function enqueue(text: string, attachments: Attachment[], targets: Picked[]) {
+    setQueued(list => [...list, { id: Date.now(), conversation: conversation!, text, attachments, picked: targets, mode, after: running.at(-1)?.id }])
+  }
   const stop = useMutation({
     mutationFn: (taskId: number) => stopTask(id, taskId),
     onSuccess: putTask,
@@ -922,17 +952,18 @@ function ProjectStudio({ game }: { game: Project }) {
     chooseMode(item.mode)
     setDraft({ id: Date.now(), text: item.text, attachments: item.attachments })
   }
-  function sendQueued(item: Queued) {
-    setQueued(list => list.filter(entry => entry.id !== item.id))
-    send.mutate({ text: item.text, attachments: item.attachments, base: headRef.current, picked: item.picked, mode: item.mode })
+  function sendQueued() {
+    const item = waiting[0]
+    const base = previous ? previous.resultVersionId ?? previous.baseVersionId : headRef.current
+    send.mutate({ text: item.text, attachments: item.attachments, base, picked: item.picked, mode: item.mode, queuedId: item.id })
   }
-  // The next message goes out when a turn ends. A message queued while the Agent is idle waits for the author.
-  const wasBusy = useRef(false)
+  // A task ends before its version reaches the graph. Use its result directly, once per turn.
+  const sentAfter = useRef(new Set<number>())
   useEffect(() => {
-    const ended = wasBusy.current && !busy
-    wasBusy.current = busy
-    if (ended && !paused && waiting.length > 0) sendQueued(waiting[0])
-  }, [busy])
+    if (busy || paused || send.isPending || previous?.state !== 'succeeded' || sentAfter.current.has(previous.id)) return
+    sentAfter.current.add(previous.id)
+    sendQueued()
+  }, [busy, paused, send.isPending, previous?.id, previous?.state])
   // branch starts a conversation that copies this one up to a message and goes another way from there.
   const [copiedMessage, setCopiedMessage] = useState<number>()
   const branch = useMutation({ mutationFn: (message: number) => branchConversation(id, message), onSuccess: conv => { putConversation(conv); setConversation(conv.id) } })
@@ -1100,13 +1131,21 @@ function ProjectStudio({ game }: { game: Project }) {
             </form>
             : <button type="button" className="file-tab-name" onClick={() => setActiveFile(item.path)}
               onDoubleClick={() => { tabChange.reset(); setRenamingTab({ path: item.path, name: item.path.split('/').at(-1)! }) }}>{item.path.split('/').at(-1)}</button>}
-          <button type="button" className="icon-action small" aria-label={`关闭 ${item.path}`} onClick={() => closeFile(item.path)}><md-ripple aria-hidden="true" /><X size={12} /></button>
+          {item.dirty && <span className="file-dirty" data-tip="有未保存的改动">未保存</span>}
+          <button type="button" className="icon-action small" aria-label={`关闭 ${item.path}`} data-tip="关闭文件" onClick={() => closeFile(item.path)}><md-ripple aria-hidden="true" /><X size={12} /></button>
         </div>)}
       </div>,
-      body: openFile
-        ? <FileView key={openFile.versionId + openFile.path} onClose={() => closeFile(openFile.path)} projectId={id} versionId={openFile.versionId} path={openFile.path}
-          onTarget={path => pickFile(openFile.versionId, path)}
-          onSaved={(versionId, path) => { setHead(versionId); showFile({ versionId, path }); record(`编辑 ${path} → ${short(versionId)}`) }} />
+      body: openFiles.length
+        ? openFiles.map(file => <FileView key={file.versionId + file.path} projectId={id} versionId={file.versionId} path={file.path}
+          active={activeFile === file.path} onClose={() => closeFile(file.path)} onTarget={path => pickFile(file.versionId, path)}
+          onDirty={dirty => {
+            if (dirty !== !!file.dirty) setOpenFiles(list => list.map(item => item === file ? { ...item, dirty } : item))
+          }}
+          onSaved={versionId => {
+            setOpenFiles(list => list.map(item => item.path === file.path && item.versionId === file.versionId ? { path: item.path, versionId } : item))
+            if (activeFile === file.path) setHead(versionId)
+            record(`编辑 ${file.path} → ${short(versionId)}`)
+          }} />)
         : <p className="empty pane-empty">在左边的文件树里点一个文件，它会在这里打开。</p>,
       tools: <>
         {tabChange.isError && <span className="error file-tab-error">{tabChange.error.message}</span>}
@@ -1122,7 +1161,7 @@ function ProjectStudio({ game }: { game: Project }) {
       body: <>
         <div className="talk-wrap"><Rail list={talkLog} version={messages.data.length} />
         <SelectionMenu onQuote={text => setDraft({ id: Date.now(), text, append: true })}
-          onQueue={text => setQueued(list => [...list, { id: Date.now(), conversation: conversation!, text, attachments: [], picked: [], mode }])} />
+          onQueue={text => enqueue(text, [], [])} />
         <ol className="talk-log" ref={talkLog} data-selectable
           onWheel={event => { if (event.deltaY < 0) following.current = false }}
           onScroll={event => {
@@ -1239,7 +1278,7 @@ function ProjectStudio({ game }: { game: Project }) {
           { name: 'publish', description: '让 AI 判断这个游戏适合发布到哪种托管', run: () => setDraft({ id: Date.now(), text: publishPrompt }) },
           { name: 'share', description: '发布给别人玩，可以选择带不带金手指', run: () => publishDialog.current!.showModal() },
         ]}
-          header={<>{waiting.length > 0 && <QueueList items={waiting} paused={paused} busy={busy} onPause={() => setPaused(!paused)} onSendNext={() => sendQueued(waiting[0])}
+          header={<>{waiting.length > 0 && <QueueList items={waiting} paused={paused} busy={busy} pending={send.isPending} onPause={() => setPaused(!paused)} onSendNext={sendQueued}
             onEdit={editQueued} onRemove={itemId => setQueued(list => list.filter(entry => entry.id !== itemId))} onMove={moveQueued} />}
           {branchChanges.length > 0 && hiddenChanges !== headId && <div className="change-bar">
           <Pencil size={14} /><span className="change-count">{branchChanges.length} 个文件已修改 <span className="diff"><ins>+{branchChanges.reduce((sum, change) => sum + change.added, 0)}</ins> <del>−{branchChanges.reduce((sum, change) => sum + change.removed, 0)}</del></span></span>
@@ -1257,7 +1296,7 @@ function ProjectStudio({ game }: { game: Project }) {
           onSend={async (message, attachments) => {
             following.current = true
             if (!busy) return send.mutateAsync({ text: message, attachments, base: headId, picked })
-            setQueued(list => [...list, { id: Date.now(), conversation: conversation!, text: message, attachments, picked, mode }])
+            enqueue(message, attachments, picked)
             setPicked([])
           }}
           agentPicker={<>
@@ -1443,7 +1482,7 @@ function ProjectStudio({ game }: { game: Project }) {
       {live && <PeerBar live={live} following={followPeer} onFollow={setFollowPeer} />}
       <span className="live" data-live={connection} role="status">
         {renameGame.isPending ? '正在保存…' : renameGame.isError ? `改名失败：${renameGame.error.message}`
-          : connection === 'open' ? <>已保存<Time at={savedAt} /></> : connection === 'connecting' ? '正在连接…' : <>连接已断开，正在重连，上次保存于<Time at={savedAt} /></>}
+          : connection === 'open' ? unsaved ? '有文件未保存' : <>已保存<Time at={savedAt} /></> : connection === 'connecting' ? '正在连接…' : <>连接已断开，正在重连，上次保存于<Time at={savedAt} /></>}
       </span>
       <button type="button" className="icon-action share-button" aria-label="游戏设置" data-tip="游戏设置" onClick={() => settingsDialog.current!.showModal()}>
         <md-ripple aria-hidden="true" /><Settings2 size={18} />

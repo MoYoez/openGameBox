@@ -320,7 +320,7 @@ type PermissionOption struct {
 | kind | 请求体 | 说明 |
 | --- | --- | --- |
 | `build` | `{"kind":"build","messageId":19,"baseVersionId":"…"}` | 确认一条方案。`messageId` 必须是 `plan.state=ready` 的 Agent 消息，Harness 和 Agent 沿用这条消息的。同一条方案只能确认一次，重复确认返回 409 `这份方案已经开始制作。`。 |
-| `target` | `{"kind":"target","text":"","harnessId":"…","agentId":"…","targets":[{"target":{…},"comment":"这块平台挪高一点","screenshot":"<base64 PNG>"}],"attachments":[]}` | 指哪改哪，一次可以指定多处，每处带一条批注。`text` 是整体补充，可以为空，但 `text` 和所有 `comment` 不能同时为空（400 `请写下要怎么改。`）。各处的 `target.versionId` 必须相同。主核心写入一条带 `targets` 的作者消息（`mode=agent`）和一条 Agent 回复消息（`plan.state=ready`，条目由 Harness 运行时推送），以 `target.versionId` 作为起点。`element` 和 `region` 目标的 `screenshot` 是前端从游戏 canvas 裁出的目标区域；目标区域里没有 canvas 时省略。每处的截图存到 `{dataDir}/targets/{taskId}-{序号}.png`，消息里的 `targets[]` 保存为 `{"target","comment","screenshotUrl"}`。`kind=file` 时 `path` 必须存在于该提交中，否则 404。 |
+| `target` | `{"kind":"target","text":"","harnessId":"…","agentId":"…","targets":[{"target":{…},"comment":"这块平台挪高一点","screenshot":"<base64 PNG>"}],"attachments":[]}` | 指哪改哪，一次可以指定多处，每处带一条批注。`text` 是整体补充，可以为空，但 `text` 和所有 `comment` 不能同时为空（400 `请写下要怎么改。`）。各处的 `target.versionId` 必须相同。主核心写入一条带 `targets` 的作者消息（`mode=agent`）和一条 Agent 回复消息（`plan.state=ready`，条目由 Harness 运行时推送）。直接发送时以 `target.versionId` 为起点。待发队列可另传 `baseVersionId` 作为制作起点，截图和文件引用仍指向原版本。`element` 和 `region` 目标的 `screenshot` 是前端从游戏 canvas 裁出的目标区域；目标区域里没有 canvas 时省略。每处的截图存到 `{dataDir}/targets/{taskId}-{序号}.png`，消息里的 `targets[]` 保存为 `{"target","comment","screenshotUrl"}`。`kind=file` 时 `path` 必须存在于该提交中，否则 404。 |
 | `git` | `{"kind":"git","operation":"rebase","subjectId":"…","baseVersionId":"…","harnessId":"…","agentId":"…"}` | 不经过 AI 的 git 操作，Agent 只在出现冲突时使用。前置条件见下表，不满足时返回 409 并给出原因。 |
 
 | operation | 前置条件 |
@@ -416,7 +416,7 @@ type PermissionOption struct {
 | 任务类型 | 起点 |
 | --- | --- |
 | `build` | `baseVersionId` |
-| `target` | `target.versionId` |
+| `target` | 直接发送用 `target.versionId`，排队续作时用请求中的 `baseVersionId` |
 | `cherry-pick`、`revert` | `baseVersionId` |
 | `rebase` | main |
 
@@ -1201,7 +1201,7 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 - `POST /v1/projects/{id}/tasks/{taskId}/stop`：只能停止 `queued` 或 `running` 的任务，否则返回 409。任务还没派给 Harness 时，主核心直接把它结束，返回 200。已派给 Harness 时，主核心发 `task.stop {"taskId"}` 帧，返回 202。
 - Harness 收到 `task.stop` 时，Agent 正在 `session/prompt` 中就发 ACP `session/cancel`，这一轮的待批权限请求以 `cancelled` 回复；其他阶段（检出、构建、git 操作）直接取消。之后照常发 `task.finished`，带 `"stopped": true`，没有提交。
 - 主核心把这样结束的任务记为 `state=stopped`、`errorMessage="已停止。"`，出方案的回复记为 `failed`，不写 `commit` 系统消息，推送 `task.updated`。
-- 前端：Agent 工作时输入框显示停止按钮，停止后待发队列暂停，需作者点「继续发送」。待发队列只在浏览器里，可拖动排序，点一条放回输入框修改（附件一起放回）。
+- 待发队列只保存在浏览器里，可拖动排序，也可点一条放回输入框修改，附件一起放回。上一轮成功后，下一条沿用同一对话的 `resultVersionId`。没有新提交时沿用该轮的 `baseVersionId`。停止或失败后由作者手动发送。主核心接受请求后才移除对应条目，发送失败保留原文、附件和目标。
 
 ### 15.10 游戏属性与金手指
 
@@ -1256,6 +1256,7 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 - presence：浏览器发 {type:"presence", data}，主核心加上 peer 转给其他人。data 为 {view:{atom,versionId,file?}, pointer:{atom,x,y}|null, region:{x,y,width,height}|null}。pointer 的 x、y 是相对锚点的比例：锚点为工作区面板（atom=talk/play/history/terminal/logs），或游戏画面（atom=game）；region 是在游戏画面上圈的区域，用百分比。
 - 共同编辑文件：文档键为 <versionId>:<path>。
   - doc.join：主核心回 doc.state {updates:[已收到的 Yjs 更新，base64], seed}；文档第一次被打开时 seed=true，由这个人把文件内容写进文档。
+  - 切换文件标签时保留共享文档。关闭未保存的文件前提示作者。连接恢复后，浏览器为每个打开的文档重新发送 `doc.join`，合并 `doc.state` 的更新。若房间已经清空，首位加入者用本地文档初始化，编辑者同步断线期间的修改。
   - doc.update：主核心追加保存并转给同一文档里的其他人。
   - doc.awareness：光标和选区，只转发不保存。
   - doc.leave：最后一个人离开时丢弃这个文档。
@@ -1344,7 +1345,7 @@ Agent 用一组 MCP 工具在创作室里做作者能做的事，读写项目，
 - `GET /v1/projects/{id}/versions/{versionId}/build`，项目成员（含只读），返回这一版试玩产物的 zip，文件名为「游戏名-短提交号-成品.zip」。`index.html` 注入和试玩时相同的 bridge，所以游戏里的 `properties()`、`cheat()` 离开创作室也能运行，取声明的默认值。解压后用任意静态服务器打开 `index.html` 即可。没有试玩产物时返回 409 `这一版还没有试玩构建，构建完成后才能下载成品。`。前端在提交菜单「下载这一版的成品」和发布对话框「下载成品」。
 
 - `GET /v1/projects/{id}/versions/{versionId}/export`，项目成员（含只读），返回这一版全部文件的 zip（`git archive --format=zip`），文件名为「游戏名-短提交号.zip」。前端在版本列表的提交菜单里「导出这一版的工程」，发布对话框里「导出工程」。
-- `POST /v1/projects/import`，登录作者，multipart：`file` 为 zip，`name` 可选。zip 的根目录或唯一的顶层文件夹里要有 `opengamebox.yaml`，不能带 `.git`，路径必须在工程内，否则 400。新游戏的首个提交「导入的工程」即 zip 里的文件，`output` 目录直接作为这一版的试玩产物（同模板，见 14.4）；游戏名依次取表单的 `name`、zip 文件名（去掉导出时加的「-短提交号」）、`opengamebox.yaml` 的 `name`，构想取 `description`。导入者成为管理员，返回 201 和 `Detail`。前端在首页模板下方和「我的游戏」标题旁「导入工程」。
+- `POST /v1/projects/import`，登录作者，multipart：`file` 为 zip，`name` 可选。zip 的根目录或唯一的顶层文件夹里要有 `opengamebox.yaml`，不能带 `.git`，路径必须在工程内，否则 400。新游戏的首个提交「导入的工程」即 zip 里的文件。如果包含 `output/index.html`，用 `output` 目录作为试玩产物。只含源码的工程也能导入，首版 `playable=false`，在试玩区点「重新构建」生成产物（见 15.17）。游戏名依次取表单的 `name`、zip 文件名（去掉导出时加的「-短提交号」）、`opengamebox.yaml` 的 `name`，构想取 `description`。导入者成为管理员，返回 201 和 `Detail`。前端在首页模板下方和「我的游戏」标题旁「导入工程」。
 - 对话、方案、素材库和成员不随工程导出，只有版本里的文件。
 
 ## 16. 变更记录
@@ -1353,6 +1354,7 @@ Agent 用一组 MCP 工具在创作室里做作者能做的事，读写项目，
 
 | 日期 | 变更 | 涉及章节 |
 | --- | --- | --- |
+| 2026-12-20 | 待发消息沿用上一轮的版本，`target` 允许单独指定 `baseVersionId`。保留文件草稿，重连时重新加入文档。允许导入不含试玩产物的源码包 | 4、5.3、15.9、15.16、15.24 |
 | 2026-12-15 | Agent 流式文字不再逐段写库和推送整条 `message.updated`，改为新增的 `message.appended` 增量事件，按 `seq` 和消息的 `streamed` 字段排序；`task.stream` 不再转发 `agent_message_chunk`。页面事件按连接排队发送，积压超过 256 帧的连接会被断开，页面重连后重新读取 | 4.8、7.1 |
 | 2026-12-07 | cloudflared（匿名临时链接和自己的隧道）固定用 `--protocol http2`，不再依赖出站 UDP；匿名临时链接等 cloudflared 报告 `Registered tunnel connection` 后才作为公开链接，之前 `GET /v1/tunnel` 仍是 404 | 14.5 |
 | 2026-12-07 | 下载成品：`GET …/versions/{versionId}/build` | 15.24 |

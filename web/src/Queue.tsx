@@ -7,6 +7,7 @@ import type { Picked } from './pick'
 export interface Queued {
   id: number
   conversation: number
+  after?: number
   text: string
   attachments: Attachment[]
   picked: Picked[]
@@ -17,6 +18,7 @@ interface QueueProps {
   items: Queued[]
   paused: boolean
   busy: boolean
+  pending: boolean
   onPause: () => void
   onSendNext: () => void
   onEdit: (item: Queued) => void
@@ -25,7 +27,7 @@ interface QueueProps {
 }
 
 // QueueList stacks the messages waiting for the current turn. Drag to reorder, click to put one back into the input.
-export function QueueList({ items, paused, busy, onPause, onSendNext, onEdit, onRemove, onMove }: QueueProps) {
+export function QueueList({ items, paused, busy, pending, onPause, onSendNext, onEdit, onRemove, onMove }: QueueProps) {
   const [dragging, setDragging] = useState<number>()
   const [over, setOver] = useState<number>()
   const end = () => { setDragging(undefined); setOver(undefined) }
@@ -35,11 +37,11 @@ export function QueueList({ items, paused, busy, onPause, onSendNext, onEdit, on
       <span className="faint">{!busy ? 'Agent 空闲，点发送开始' : paused ? '已暂停，这一轮结束后不会自动发出' : '这一轮结束后依次发出'}</span>
       {busy ? <button type="button" className="queue-toggle" onClick={onPause}>
         <md-ripple aria-hidden="true" />{paused ? <><Play size={12} />继续</> : <><Pause size={12} />暂停</>}
-      </button> : <button type="button" className="queue-toggle" data-primary onClick={onSendNext}>
-        <md-ripple aria-hidden="true" /><Send size={12} />发送第 1 条
+      </button> : <button type="button" className="queue-toggle" data-primary disabled={pending} onClick={onSendNext}>
+        <md-ripple aria-hidden="true" /><Send size={12} />{pending ? '发送中…' : '发送第 1 条'}
       </button>}
     </header>
-    <ol className="queue-list">{items.map((item, index) => {
+    <ol className="queue-list" inert={pending}>{items.map((item, index) => {
       const extra = item.attachments.length + item.picked.length
       return <li key={item.id} draggable data-next={index === 0 || undefined} data-dragging={dragging === item.id || undefined}
         data-over={over === item.id && dragging !== item.id || undefined}

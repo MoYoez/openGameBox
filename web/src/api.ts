@@ -400,7 +400,7 @@ export interface AgentChoice {
 
 export type TaskInput =
   | { kind: 'build'; messageId: number; baseVersionId: string; document?: string }
-  | ({ kind: 'target'; conversationId: number; text: string; targets: { target: Target; comment: string; screenshot?: string }[]; attachments: Attachment[] } & AgentChoice)
+  | ({ kind: 'target'; conversationId: number; baseVersionId?: string; text: string; targets: { target: Target; comment: string; screenshot?: string }[]; attachments: Attachment[] } & AgentChoice)
   | ({ kind: 'git'; conversationId: number; operation: GitOperation; subjectId: string; baseVersionId: string } & AgentChoice)
   | ({ kind: 'rebuild'; conversationId: number; subjectId: string } & AgentChoice)
 

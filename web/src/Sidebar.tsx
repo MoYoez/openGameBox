@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import '@material/web/ripple/ripple.js'
@@ -289,12 +289,14 @@ const mediaKinds: Record<string, 'image' | 'audio' | 'video'> = {
   mp4: 'video', webm: 'video', mov: 'video',
 }
 
-export function FileView({ projectId, versionId, path, onTarget, onSaved, onClose }: {
+export function FileView({ projectId, versionId, path, active, onTarget, onSaved, onDirty, onClose }: {
   projectId: string
   versionId: string
-  path?: string
+  path: string
+  active: boolean
   onTarget: (path: string) => void
-  onSaved: (versionId: string, path: string) => void
+  onSaved: (versionId: string) => void
+  onDirty: (dirty: boolean) => void
   onClose: () => void
 }) {
   const client = useQueryClient()
@@ -303,19 +305,17 @@ export function FileView({ projectId, versionId, path, onTarget, onSaved, onClos
   const [asking, setAsking] = useState(false)
   const [editing, setEditing] = useState(false)
   const [message, setMessage] = useState('')
-  const media = path ? mediaKinds[path.split('.').at(-1)!.toLowerCase()] : undefined
-  const content = useQuery({ queryKey: ['projects', projectId, 'file', versionId, path], queryFn: () => fileContent(projectId, versionId, path!), enabled: !!path && !media })
+  const media = mediaKinds[path.split('.').at(-1)!.toLowerCase()]
+  const content = useQuery({ queryKey: ['projects', projectId, 'file', versionId, path], queryFn: () => fileContent(projectId, versionId, path), enabled: !media })
   // The open file is shared with everyone looking at it: they see each other's edits and cursors as they happen.
   const [shared, setShared] = useState<SharedDoc>()
   const [text, setText] = useState<string>()
   const key = `${versionId}:${path}`
   const ready = content.data !== undefined
+  const savedByPeer = useEffectEvent((data: unknown) => onSaved((data as { versionId: string }).versionId))
   useEffect(() => {
-    if (!live || !path || !ready) return
-    const doc = live.openDoc(key, () => Promise.resolve(content.data!), data => {
-      setEditing(false)
-      onSaved((data as { versionId: string }).versionId, path)
-    })
+    if (!live || !ready) return
+    const doc = live.openDoc(key, content.data!, readOnly, savedByPeer)
     const sync = () => setText(doc.text.toString())
     doc.text.observe(sync)
     setShared(doc)
@@ -325,20 +325,22 @@ export function FileView({ projectId, versionId, path, onTarget, onSaved, onClos
       setShared(undefined)
       setText(undefined)
     }
-  }, [live, key, ready])
+  }, [live, key, ready, readOnly])
   const save = useMutation({
-    mutationFn: () => saveFile(projectId, versionId, path!, text!, message.trim() || `编辑 ${path}`),
+    mutationFn: () => saveFile(projectId, versionId, path, text!, message.trim() || `编辑 ${path}`),
     onSuccess: result => {
       setEditing(false)
       setMessage('')
       client.invalidateQueries({ queryKey: ['projects', projectId, 'versions'] })
       live?.send({ type: 'doc.saved', doc: key, data: { versionId: result.versionId } })
-      onSaved(result.versionId, path!)
+      onSaved(result.versionId)
     },
   })
-  if (!path) return null
   const changed = text !== undefined && text !== content.data
-  return <div className="file-view">
+  const reportDirty = useEffectEvent(onDirty)
+  useEffect(() => { reportDirty(changed) }, [changed])
+  if (media && !active) return null
+  return <div className="file-view" hidden={!active}>
     <div className="file-head">
       <span className="file-path"><span className="mono">{path}</span><span className="mono version-chip" data-tip="所在提交">{versionId.slice(0, 7)}</span></span>
       {readOnly || media ? null : !editing ? <button type="button" className="icon-action small" aria-label="编辑" data-tip={changed ? '有人改过还没保存，点这里一起编辑' : '编辑这个文件，其他人能实时看到'} disabled={!shared}
@@ -361,7 +363,7 @@ export function FileView({ projectId, versionId, path, onTarget, onSaved, onClos
       </span> : <button type="button" className="icon-action small" aria-label="只改这个文件" data-tip="只改这个文件" onClick={() => setAsking(true)}>
         <md-ripple aria-hidden="true" /><Crosshair size={16} />
       </button>}
-      <button type="button" className="icon-button" aria-label="关闭" onClick={onClose}><md-ripple aria-hidden="true" /><span className="cross" /></button>
+      <button type="button" className="icon-button" aria-label="关闭" data-tip="关闭文件" onClick={onClose}><md-ripple aria-hidden="true" /><span className="cross" /></button>
     </div>
     {save.isError && <p className="error file-error">{save.error.message}</p>}
     {media ? <div className="file-media">
@@ -373,6 +375,6 @@ export function FileView({ projectId, versionId, path, onTarget, onSaved, onClos
       <p className="faint">{content.error.message}</p>
       <a className="file-link" href={rawFileUrl(projectId, versionId, path)} download={path.split('/').at(-1)}>下载这个文件</a>
     </div> : content.isPending || !shared ? <p className="faint">正在读取…</p>
-      : <CodeEditor key={key} path={path} value={text ?? ''} readOnly={!editing} shared={shared} onSave={() => { if (changed) save.mutate() }} />}
+      : <CodeEditor key={key} path={path} value={text ?? ''} readOnly={!editing} shared={shared} onSave={() => { if (editing && changed && !save.isPending) save.mutate() }} />}
   </div>
 }

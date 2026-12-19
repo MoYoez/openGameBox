@@ -249,8 +249,7 @@ func (s *Store) Create(ctx context.Context, id uint64, template string) error {
 	})
 }
 
-// seed makes project id's repository from the files fill writes into an empty folder, as its first
-// commit on main, and keeps the build output in it as that version's play build.
+// seed creates the first commit on main and keeps its play build when the files include one.
 func (s *Store) seed(ctx context.Context, id uint64, message string, fill func(work string) error) error {
 	stage, e := os.MkdirTemp(s.Dir, ".project-")
 	if e != nil {
@@ -291,7 +290,15 @@ func (s *Store) seed(ctx context.Context, id uint64, message string, fill func(w
 		return e
 	}
 	stagedArtifacts := filepath.Join(stage, "artifacts")
-	if e = os.CopyFS(filepath.Join(stagedArtifacts, strings.TrimSpace(sha)), os.DirFS(filepath.Join(work, cfg.Output))); e != nil {
+	output := filepath.Join(work, cfg.Output)
+	_, e = os.Stat(filepath.Join(output, "index.html"))
+	if errors.Is(e, os.ErrNotExist) {
+		// A source archive can omit generated output. Rebuild uploads into the empty project directory.
+		e = os.Mkdir(stagedArtifacts, 0755)
+	} else if e == nil {
+		e = os.CopyFS(filepath.Join(stagedArtifacts, strings.TrimSpace(sha)), os.DirFS(output))
+	}
+	if e != nil {
 		return e
 	}
 	if e = os.Rename(stagedArtifacts, s.artifacts(id)); e != nil {
