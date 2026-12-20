@@ -224,6 +224,8 @@ jobs:
           target: studio
           platforms: linux/amd64,linux/arm64
           build-args: VITE_RELEASE_TAG=${{ github.ref_name }}
-          tags: ${{ steps.image.outputs.name }}:${{ github.ref_name }}
+          tags: |
+            ${{ steps.image.outputs.name }}:${{ github.ref_name }}
+            ${{ steps.image.outputs.name }}:latest
           labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           push: true

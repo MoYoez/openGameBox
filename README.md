@@ -230,7 +230,7 @@ go tool mygo build -platform windows/amd64 -skip-installer .
 
 产物在 `build/desktop/windows-amd64`；去掉 `-skip-installer` 会额外生成 NSIS 安装包。数据保存在用户数据目录（Windows 为 `%AppData%\openGameBox`），本机运行时只监听 `127.0.0.1:47780`，端口被占用时启动器会提示。
 
-推送 `v*` 标签后，GitHub Actions 构建 Windows 压缩包、桌面端和独立 runner，发布到 Release，再将同标签的 Studio 镜像推送到 GHCR。
+推送 `v*` 标签后，GitHub Actions 构建 Windows 压缩包、桌面端和独立 runner，发布到 Release，再把 Studio 镜像推送到 GHCR。每次发布都会更新 `latest`，需要固定版本时请使用对应的 `v*` 标签。
 
 | 发行文件 | 说明 |
 | --- | --- |
