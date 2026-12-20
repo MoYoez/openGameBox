@@ -198,6 +198,7 @@ opengamebox-runner service install --env-file "$HOME/.config/opengamebox-runner/
 
 其余设置由向导写进数据库（`settings` 表的 `studio` 行），之后在管理后台修改。初始值来自 `config/` 下对应的 YAML：主机开发用 `studio.yaml`，容器用 `container.yaml`，发行包用 `release.yaml`，桌面端用 `desktop.yaml`。
 
+- **版本**：在「管理后台 → 实例设置」查看主核心的版本号、构建时间（UTC）和 Git 提交。「Agent」页显示每台在线 runner 自己上报的版本。Nightly 有单独标记，也会出现在启动日志里。
 - **登录**：本地账号默认启用；GitHub OAuth 和通用 OIDC 是 WASM 插件，在 `auth-github.config`、`auth-oidc.config` 里填 `clientId`、`clientSecret`（OIDC 另填 `issuer` 和 `allowedHosts`）。插件键名前加 `~` 表示停用。
 - **公开链接**：Cloudflare 匿名临时链接（需要 `cloudflared`）、自己的 cloudflared 或 ngrok 隧道，或者不公开、只填一个 `shareUrl`。在管理后台随时切换，保存后立即生效；隧道起不来或中途断开时创作室照常运行，在管理后台看原因并重新连接。
 - **Figma 导入**：在 Agent 的适配器里完成 Figma 授权，再给这个 Agent 设 `imports: [figma]`。
@@ -230,7 +231,11 @@ go tool mygo build -platform windows/amd64 -skip-installer .
 
 产物在 `build/desktop/windows-amd64`；去掉 `-skip-installer` 会额外生成 NSIS 安装包。数据保存在用户数据目录（Windows 为 `%AppData%\openGameBox`），本机运行时只监听 `127.0.0.1:47780`，端口被占用时启动器会提示。
 
-推送 `v*` 标签后，GitHub Actions 构建 Windows 压缩包、桌面端和独立 runner，发布到 Release，再把 Studio 镜像推送到 GHCR。每次发布都会更新 `latest`，需要固定版本时请使用对应的 `v*` 标签。
+直接 `go build` 的版本号为 `dev`，没有写入构建时间时后台显示「未写入」。Docker 源码构建自动写入构建时间，可通过构建参数 `BUILD_VERSION`、`BUILD_TIME`（UTC，如 `2026-12-20T05:30:00Z`）、`BUILD_COMMIT` 指定版本信息。
+
+推送 `v*` 标签后，GitHub Actions 构建 Windows 压缩包、桌面端和独立 runner，发布到 Release，再把 Studio 镜像推送到 GHCR。正式版同时更新 `latest`。版本号含 `nightly` 的标签会标为预发布，不覆盖 `latest`。
+
+只想试用 Nightly 时，在 GitHub Actions 的 **Release** 工作流选一个分支，勾选 **Mark branch artifacts as Nightly**。版本号为 `nightly-日期.运行编号`，从这次运行的 Artifacts 下载，不打标签、不发布 Release 或镜像。
 
 | 发行文件 | 说明 |
 | --- | --- |

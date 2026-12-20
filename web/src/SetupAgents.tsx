@@ -4,6 +4,7 @@ import '@material/web/ripple/ripple.js'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bot, Check, ChevronDown, Copy, Download, KeyRound, Plus, Server, SquareTerminal, Trash2, X } from 'lucide-react'
 import { createDeployKey, createHarnessToken, getSetup, harnessesKey, installGVisor, setupKey, tunnelQuery } from './api'
+import { BuildDetails } from './BuildDetails'
 import { Choice } from './controls'
 import { Picker } from './Picker'
 import { RemoteAccess } from './RemoteAccess'
@@ -144,7 +145,13 @@ function AgentCard({ agent, status, harnessId, sandboxes, gvisor, onChange, onRe
   </>
 }
 
-export function HarnessStep({ harnesses, live, localRunner, onChange }: { harnesses: SetupHarness[]; live: Harness[]; localRunner: string; onChange: (harnesses: SetupHarness[]) => void }) {
+export function HarnessStep({ harnesses, live, localRunner, showBuild, onChange }: {
+  harnesses: SetupHarness[]
+  live: Harness[]
+  localRunner: string
+  showBuild?: boolean
+  onChange: (harnesses: SetupHarness[]) => void
+}) {
   const update = (index: number, value: SetupHarness) => onChange(harnesses.map((item, at) => at === index ? value : item))
   return <>
     <h2>Agent 与 Harness</h2>
@@ -164,6 +171,7 @@ export function HarnessStep({ harnesses, live, localRunner, onChange }: { harnes
             <md-ripple aria-hidden="true" /><Trash2 size={14} />
           </button>}
         </header>
+        {showBuild && status?.build && <BuildDetails build={status.build} />}
         {status && !status.online && (status.registered
           ? <RunnerStart />
           : <RegisterCommand id={harness.id} harnesses={harnesses} onChange={onChange} />)}

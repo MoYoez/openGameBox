@@ -25,8 +25,15 @@ COPY config/sandbox ./config/sandbox
 COPY web/embed.go ./web/
 COPY --from=browser /src/web/dist ./web/dist
 ARG TARGETARCH
-RUN CGO_ENABLED=0 GOARCH=$TARGETARCH go build -o /out/opengamebox ./cmd/studio
-RUN CGO_ENABLED=0 GOARCH=$TARGETARCH go build -o /out/opengamebox-runner ./cmd/runner
+ARG BUILD_VERSION=dev
+ARG BUILD_TIME
+ARG BUILD_COMMIT
+RUN export CGO_ENABLED=0 GOARCH="$TARGETARCH" \
+    && pkg=github.com/MoYoez/openGameBox/internal/buildinfo \
+    && built="${BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" \
+    && flags="-X $pkg.version=$BUILD_VERSION -X $pkg.buildTime=$built -X $pkg.commit=$BUILD_COMMIT" \
+    && go build -ldflags "$flags" -o /out/opengamebox ./cmd/studio \
+    && go build -ldflags "$flags" -o /out/opengamebox-runner ./cmd/runner
 
 FROM docker.io/library/node:24-bookworm-slim AS harness
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git openssh-client && rm -rf /var/lib/apt/lists/*

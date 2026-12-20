@@ -277,6 +277,8 @@ type PermissionOption struct {
 
 ### 4.3 Harness
 
+管理员从 `GET /v1/harnesses` 还能看到各在线 runner 在首次 `hello` 里上报的 `build`，结构同 14.5。离线或旧版 runner 未上报时省略，不用主核心的版本代替。
+
 `GET /v1/harnesses` 返回 `[{"id","name","online","registered","scope","agents":[{"id","name","skills":[{"id","name","description"}]}]}]`，`skills` 见第 11.3 节，`registered` 见 14.10，`scope` 见 14.11。带 `?projectId=` 时只列出为当前作者在这个项目上工作的 runner。`agents` 来自 Harness 连接时的 `hello`，离线的 Harness 返回空数组。还带 `gvisor`（`{"checks","installable","installing","error"}`，见 14.3），离线时 `checks` 为空数组。PLAN 中的 `/projects/{id}/harnesses` 改为这个全局接口，因为可用的 Harness 与项目无关。
 
 ### 4.4 消息与方案
@@ -457,9 +459,11 @@ Harness（runner）用 `GET /harness/v1/connect?id=<harnessId>` 建立 WebSocket
 
 ### 7.1 Harness → 主核心
 
+连接非本机回环地址时，runner 每 45 秒发送一个标准 WebSocket Ping，避免公开隧道在空闲时断开。Pong 由 WebSocket 库处理，不增加业务消息类型。
+
 | type | data | 主核心处理 |
 | --- | --- | --- |
-| `hello` | `{"agents":[{"id":"claude","name":"Claude Code","skills":[…]}],"platform","sandboxes","shells","installed","gvisor","configId"}`，后几项见 11.7、14.3、14.4 | 记录在线状态和 Agent 列表，然后补发该 Harness 所有 `queued` 状态的任务。`installed` 和 `gvisor` 只在连上后的第一个 `hello` 里带，主核心保留到断开。 |
+| `hello` | `{"agents":[{"id":"claude","name":"Claude Code","skills":[…]}],"build","platform","sandboxes","shells","installed","gvisor","configId"}`，后几项见 11.7、14.3、14.4、14.5 | 记录在线状态和 Agent 列表，然后补发该 Harness 所有 `queued` 状态的任务。`build`、`installed` 和 `gvisor` 只在连上后的第一个 `hello` 里带，主核心保留到断开。 |
 | `gvisor.result` | `{"sandboxes","gvisor","error"}` | 一键安装 gVisor 结束（14.3）。更新在线信息里的 `sandboxes` 和 `gvisor`；`error` 非空时记下原因，成功时重新下发 `config`，让选了 gVisor 的 Agent 重新探测。 |
 | `task.started` | `{"taskId"}` | 任务改为 `running`，推送 `task.updated`。 |
 | `task.update` | `{"taskId","update"}`，`update` 是 ACP 的 `SessionUpdate` | 按类型处理，见下表；除 `agent_message_chunk` 外同时向页面推送 `task.stream`。 |
@@ -932,6 +936,8 @@ opengamebox-runner run   # 读 register 写的 runner.yaml，见 14.10
 
 前端进站先读 `GET /v1/setup`，`completed=false` 时整页显示设置向导，不显示登录页。向导分五步：创建管理员、登录方式、Agent 与 Harness、公开链接、确认完成。
 
+管理员读取或保存实例状态时，响应顶层另有只读 `build`：`{"version":"nightly-2026-12-20.17","nightly":true,"buildTime":"2026-12-20T05:36:09Z","commit":"<Git 提交号>"}`。`version` 是构建时写入的版本号，未指定时为 `dev`；`nightly` 表示版本号含 `nightly`，不区分大小写。没有构建时间或提交号时省略对应字段。此信息属于当前主核心程序，不在 `settings` 里，不写入数据库。
+
 | 请求 | 鉴权 | 说明 |
 | --- | --- | --- |
 | `GET /v1/setup` | 无 | 返回 `{"completed","hasAdmin","localCore","settings"}`。只读 `localCore` 为同机 runner 的 `http://127.0.0.1:<监听端口>`。`settings` 为 `{"plugins":{"auth-github":{"enabled","config":{…}}},"harnesses":[{"id","name","agents":[{"id","name","preset","command","sandbox","permission","modes":{"plan","execute"}}]}],"tunnel":…}`，取自当前实例设置。`tunnel` 为 `{"provider":"quick"}`、`{"provider":"cloudflared"|"ngrok","command","publicUrl"}` 或 `null`；全新实例默认 `{"provider":"quick"}`。 |
@@ -1367,6 +1373,8 @@ Agent 用一组 MCP 工具在创作室里做作者能做的事，读写项目，
 
 | 日期 | 变更 | 涉及章节 |
 | --- | --- | --- |
+| 2026-12-20 | 异地 runner 用 WebSocket Ping 保持空闲连接，兼容原有主核心 | 7.1 |
+| 2026-12-20 | 管理员在实例设置和 Agent 页可查主核心及各在线 runner 的版本、Nightly 标记、构建时间和提交号。`/v1/setup`、`/v1/harnesses` 及首次 `hello` 增加可选的 `build` | 4.3、7.1、14.5 |
 | 2026-12-20 | 公网 runner 沿用 WebSocket 密钥认证，任务和终端下发 `transfer`；新增 `localCore`、`probing`、`probeErrors`、`modelWarning`、`PUT /v1/setup?probe=1`；更新 DeepSeek 探测、runner CLI、独立发行包与容器部署说明 | 7.3、14.1、14.2、14.4、14.5、14.10 |
 | 2026-12-20 | 公开链接启动不了或运行中自行退出都不再让主核心退出：`GET /v1/tunnel` 返回 502 和原因；新增 `POST /v1/setup/tunnel` 重新连接，`PUT /v1/setup` 在隧道设置没变时不重启隧道；前端只在 503 时轮询 `/v1/tunnel` | 13、14.5 |
 | 2026-12-20 | 只改前端、不改接口：待发消息改为原位编辑后保存；每条消息下方常驻复制、分支和分享，Agent 回复写完后才显示 | 15.1、15.9 |

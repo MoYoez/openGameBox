@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,7 +20,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/MoYoez/openGameBox/internal/buildinfo"
 	"github.com/MoYoez/openGameBox/internal/repo"
 	"github.com/MoYoez/openGameBox/internal/wire"
 	"github.com/bytedance/sonic"
@@ -63,6 +66,27 @@ func Run(ctx context.Context, cfg Config) error {
 	return run(ctx, cfg, key)
 }
 
+// Public proxies drop idle sockets. WebSocket control frames keep the connection
+// alive even when a task is waiting on the model and the work queue is busy.
+func keepAlive(ctx context.Context, ws *websocket.Conn) {
+	const pingInterval = 45 * time.Second
+	ping := websocket.Codec{Marshal: func(any) ([]byte, byte, error) { return nil, websocket.PingFrame, nil }}
+	ticker := time.NewTicker(pingInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := ping.Send(ws, nil); err != nil {
+				log.Printf("Runner ping: %v", err)
+				ws.Close()
+				return
+			}
+		}
+	}
+}
+
 func run(ctx context.Context, cfg Config, key []byte) error {
 	u, e := url.Parse(cfg.Core)
 	if e != nil {
@@ -95,6 +119,9 @@ func run(ctx context.Context, cfg Config, key []byte) error {
 	defer ws.Close()
 	stop := context.AfterFunc(ctx, func() { ws.Close() })
 	defer stop()
+	if host := u.Hostname(); host != "localhost" && !net.ParseIP(host).IsLoopback() {
+		go keepAlive(ctx, ws)
+	}
 	var gvisor []wire.Check
 	r.platform, r.sandboxes, r.engine, gvisor = machineCapabilities(ctx)
 	for _, c := range gvisor {
@@ -107,10 +134,14 @@ func run(ctx context.Context, cfg Config, key []byte) error {
 		return e
 	}
 	r.agents, r.shells = []wire.Agent{}, r.machineShells()
-	if e = wire.Send(ws, "hello", wire.Hello{Agents: r.agents, Platform: r.platform, Sandboxes: r.sandboxes, Shells: r.shells, Installed: InstalledAgents(), GVisor: gvisor}); e != nil {
+	if e = wire.Send(ws, "hello", wire.Hello{
+		Agents: r.agents, Build: &buildinfo.Current, Platform: r.platform, Sandboxes: r.sandboxes,
+		Shells: r.shells, Installed: InstalledAgents(), GVisor: gvisor,
+	}); e != nil {
 		cancel()
 		return e
 	}
+	log.Printf("Runner %s connected to Studio", cfg.ID)
 	// One execution queue per Harness keeps each project's ACP session and local worktrees ordered.
 	var queueMu sync.Mutex
 	var queue []wire.Frame

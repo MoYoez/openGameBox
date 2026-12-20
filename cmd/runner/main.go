@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/MoYoez/openGameBox/internal/buildinfo"
 	"github.com/MoYoez/openGameBox/internal/harness"
 )
 
@@ -50,6 +51,7 @@ func main() {
 		path := flags.String("config", defaultConfig, "runner.yaml written by register")
 		core := flags.String("core", "", "use this studio address for this run, e.g. after a Quick Tunnel restart")
 		flags.Parse(os.Args[2:])
+		buildinfo.Print("Runner")
 		var cfg harness.Config
 		if cfg, err = harness.LoadConfig(*path); err == nil {
 			if *core != "" {

@@ -114,10 +114,18 @@ export interface SetupSettings {
   shareUrl?: string
 }
 
+export interface BuildInfo {
+  version: string
+  nightly: boolean
+  buildTime?: string
+  commit?: string
+}
+
 export interface SetupState {
   completed: boolean
   hasAdmin: boolean
   localCore: string
+  build?: BuildInfo
   settings: SetupSettings
 }
 
@@ -160,6 +168,7 @@ export interface Harness {
   id: string
   name: string
   online: boolean
+  build?: BuildInfo
   probing?: boolean
   probeErrors?: Record<string, string>
   agents: { id: string; name: string; skills: Skill[]; imports: ImportSourceId[]; modes?: { id: string; name: string }[]; shells?: { id: string; name: string }[]; options: AgentOption[]; modelWarning?: string; permission: PermissionMode }[]

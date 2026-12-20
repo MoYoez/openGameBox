@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import '@material/web/button/filled-button.js'
 import '@material/web/ripple/ripple.js'
 import { Camera, Trash2 } from 'lucide-react'
+import { BuildDetails } from './BuildDetails'
 import { Choice, Switch } from './controls'
 import { defaultThinkingWords, sendKey, setSendKey } from './GameIdea'
 import type { SendKey } from './GameIdea'
@@ -185,6 +186,10 @@ export function InstancePanel() {
         <h2 id="instance-title">实例设置</h2>
       </div>
       <div className="admin-fields">
+        {setup.data?.build && <section className="instance-section">
+          <h3>主核心版本</h3>
+          <BuildDetails build={setup.data.build} />
+        </section>}
         <section className="instance-section">
           <h3>Agent 工作提示</h3>
           <p className="faint">Agent 干活时轮流显示的小字，每行一个，对所有作者生效。清空就恢复默认。</p>

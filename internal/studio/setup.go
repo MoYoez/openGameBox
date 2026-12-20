@@ -10,6 +10,7 @@ import (
 
 	"github.com/MoYoez/openGameBox/internal/api"
 	"github.com/MoYoez/openGameBox/internal/auth"
+	"github.com/MoYoez/openGameBox/internal/buildinfo"
 	"github.com/MoYoez/openGameBox/internal/collab"
 	"github.com/MoYoez/openGameBox/internal/deploykey"
 	"github.com/MoYoez/openGameBox/internal/plugin"
@@ -101,12 +102,16 @@ func (s *setup) state(c *gin.Context, admin bool) {
 		api.Abort(c, err)
 		return
 	}
-	api.Success(c, http.StatusOK, gin.H{
+	state := gin.H{
 		"completed": row.YAML == setupComplete,
 		"hasAdmin":  row.YAML == setupAdminCreated || row.YAML == setupComplete,
 		"settings":  s.cfg.Choices(admin),
 		"localCore": "http://127.0.0.1:" + strconv.Itoa(s.tunnel.port),
-	})
+	}
+	if admin {
+		state["build"] = buildinfo.Current
+	}
+	api.Success(c, http.StatusOK, state)
 }
 func (s *setup) read(c *gin.Context) {
 	a, err := s.auth.SessionAuthor(c)

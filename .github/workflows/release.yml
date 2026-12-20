@@ -4,6 +4,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      nightly:
+        description: Mark branch artifacts as Nightly
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -12,8 +17,26 @@ jobs:
   # The browser build and the login plugins, which every package ships.
   assets:
     runs-on: ubuntu-latest
+    outputs:
+      ldflags: ${{ steps.stamp.outputs.ldflags }}
+      build_time: ${{ steps.stamp.outputs.build_time }}
     steps:
       - uses: actions/checkout@v4
+      - name: Stamp the build once for all platforms
+        id: stamp
+        env:
+          NIGHTLY: ${{ inputs.nightly }}
+        run: |
+          built=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          version=dev
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="$GITHUB_REF_NAME"
+          elif [[ "$NIGHTLY" == true ]]; then
+            version="nightly-${built%T*}.$GITHUB_RUN_NUMBER"
+          fi
+          pkg=github.com/MoYoez/openGameBox/internal/buildinfo
+          echo "ldflags=-X $pkg.version=$version -X $pkg.buildTime=$built -X $pkg.commit=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          echo "build_time=$built" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -60,8 +83,10 @@ jobs:
           go-version-file: go.mod
 
       - name: Build studio
+        env:
+          BUILD_LDFLAGS: ${{ needs.assets.outputs.ldflags }}
         run: |
-          go build -o dist/base/opengamebox.exe ./cmd/studio
+          go build -ldflags "$env:BUILD_LDFLAGS" -o dist/base/opengamebox.exe ./cmd/studio
 
       - name: Assemble packages
         shell: pwsh
@@ -135,6 +160,8 @@ jobs:
 
       - name: Build
         working-directory: cmd/desktop
+        env:
+          MYGO_LDFLAGS: ${{ needs.assets.outputs.ldflags }}
         run: go tool mygo build -platform "${{ matrix.platform }}" .
 
       - uses: actions/upload-artifact@v4
@@ -144,6 +171,7 @@ jobs:
           if-no-files-found: error
 
   runner:
+    needs: assets
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -156,6 +184,7 @@ jobs:
           go-version-file: go.mod
       - name: Package standalone runner
         env:
+          BUILD_LDFLAGS: ${{ needs.assets.outputs.ldflags }}
           CGO_ENABLED: "0"
           GOOS: ${{ matrix.os }}
           GOARCH: ${{ matrix.arch }}
@@ -163,10 +192,10 @@ jobs:
           mkdir dist
           name="opengamebox-runner-$GOOS-$GOARCH"
           if [ "$GOOS" = windows ]; then
-            go build -o opengamebox-runner.exe ./cmd/runner
+            go build -ldflags "$BUILD_LDFLAGS" -o opengamebox-runner.exe ./cmd/runner
             zip "dist/$name.zip" opengamebox-runner.exe
           else
-            go build -o opengamebox-runner ./cmd/runner
+            go build -ldflags "$BUILD_LDFLAGS" -o opengamebox-runner ./cmd/runner
             tar -czf "dist/$name.tar.gz" opengamebox-runner
           fi
       - uses: actions/upload-artifact@v4
@@ -194,11 +223,11 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             find dist -type f -print0 | xargs -0 gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber
           else
-            find dist -type f -print0 | xargs -0 gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+            find dist -type f -print0 | xargs -0 gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --prerelease=${{ contains(github.ref_name, 'nightly') }}
           fi
 
   studio-image:
-    needs: release
+    needs: [assets, release]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -223,9 +252,13 @@ jobs:
           context: .
           target: studio
           platforms: linux/amd64,linux/arm64
-          build-args: VITE_RELEASE_TAG=${{ github.ref_name }}
+          build-args: |
+            VITE_RELEASE_TAG=${{ github.ref_name }}
+            BUILD_VERSION=${{ github.ref_name }}
+            BUILD_TIME=${{ needs.assets.outputs.build_time }}
+            BUILD_COMMIT=${{ github.sha }}
           tags: |
             ${{ steps.image.outputs.name }}:${{ github.ref_name }}
-            ${{ steps.image.outputs.name }}:latest
+            ${{ !contains(github.ref_name, 'nightly') && format('{0}:latest', steps.image.outputs.name) || '' }}
           labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           push: true

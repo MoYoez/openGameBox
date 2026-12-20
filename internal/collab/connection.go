@@ -128,6 +128,7 @@ func (s *Service) receive(ctx context.Context, id string, p *peer, f wire.Frame)
 			if hello.Platform == "" || len(hello.Sandboxes) == 0 || len(hello.GVisor) == 0 {
 				return errors.New("hello requires platform, sandboxes and the gVisor precheck")
 			}
+			p.build = hello.Build
 			p.platform, p.sandboxes, p.installed, p.shells, p.gvisor = hello.Platform, hello.Sandboxes, hello.Installed, hello.Shells, hello.GVisor
 			p.online = true
 			return s.sendConfig(id, p)

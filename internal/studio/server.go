@@ -3,18 +3,19 @@ package studio
 import (
 	"context"
 	"fmt"
-	"github.com/MoYoez/openGameBox/internal/secret"
 	"path/filepath"
 
 	"github.com/MoYoez/openGameBox/internal/api"
 	"github.com/MoYoez/openGameBox/internal/assets"
 	"github.com/MoYoez/openGameBox/internal/auth"
+	"github.com/MoYoez/openGameBox/internal/buildinfo"
 	"github.com/MoYoez/openGameBox/internal/collab"
 	"github.com/MoYoez/openGameBox/internal/database"
 	"github.com/MoYoez/openGameBox/internal/plugin"
 	"github.com/MoYoez/openGameBox/internal/projects"
 	"github.com/MoYoez/openGameBox/internal/repo"
 	"github.com/MoYoez/openGameBox/internal/runnerkey"
+	"github.com/MoYoez/openGameBox/internal/secret"
 	"github.com/MoYoez/openGameBox/internal/settings"
 	"github.com/MoYoez/openGameBox/internal/skills"
 	"github.com/MoYoez/openGameBox/web"
@@ -43,6 +44,7 @@ type Local struct {
 }
 
 func Run(ctx context.Context, opts Options) error {
+	buildinfo.Print("Studio")
 	db, err := database.Open(opts.DatabaseURL)
 	if err != nil {
 		return err

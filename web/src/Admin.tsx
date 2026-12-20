@@ -25,7 +25,7 @@ function AgentsPanel() {
   })
   if (!setup.data) return null
   return <section className="admin-card">
-    <HarnessStep harnesses={harnesses} live={live.data ?? []} localRunner={setup.data.settings.localRunner} onChange={setDraft} />
+    <HarnessStep showBuild harnesses={harnesses} live={live.data ?? []} localRunner={setup.data.settings.localRunner} onChange={setDraft} />
     {save.isError && <p className="error">{save.error.message}</p>}
     <div className="login-actions">
       <md-filled-button type="button" disabled={save.isPending} onClick={() => save.mutate()}>{draft ? '保存并探测 Agent' : '重新探测 Agent'}</md-filled-button>

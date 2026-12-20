@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 
+	"github.com/MoYoez/openGameBox/internal/buildinfo"
 	"github.com/bytedance/sonic"
 	"golang.org/x/net/websocket"
 )
@@ -101,10 +102,11 @@ type Mode struct {
 	Name string `json:"name"`
 }
 type Hello struct {
-	Agents    []Agent  `json:"agents"`
-	Platform  string   `json:"platform,omitempty"`
-	Sandboxes []string `json:"sandboxes,omitempty"`
-	Shells    []Shell  `json:"shells,omitempty"`
+	Agents    []Agent         `json:"agents"`
+	Build     *buildinfo.Info `json:"build,omitempty"`
+	Platform  string          `json:"platform,omitempty"`
+	Sandboxes []string        `json:"sandboxes,omitempty"`
+	Shells    []Shell         `json:"shells,omitempty"`
 	// Installed lists the Agent presets whose programs are on this machine, as the first hello reports them.
 	Installed []string `json:"installed,omitempty"`
 	// ProbeErrors is keyed by Agent ID and belongs to this config revision.

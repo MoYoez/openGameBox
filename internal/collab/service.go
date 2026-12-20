@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/MoYoez/openGameBox/internal/secret"
 	"io"
 	"log"
 	"maps"
@@ -23,10 +22,12 @@ import (
 	"github.com/MoYoez/openGameBox/internal/api"
 	"github.com/MoYoez/openGameBox/internal/assets"
 	"github.com/MoYoez/openGameBox/internal/auth"
+	"github.com/MoYoez/openGameBox/internal/buildinfo"
 	"github.com/MoYoez/openGameBox/internal/deploykey"
 	"github.com/MoYoez/openGameBox/internal/projects"
 	"github.com/MoYoez/openGameBox/internal/repo"
 	"github.com/MoYoez/openGameBox/internal/runnerkey"
+	"github.com/MoYoez/openGameBox/internal/secret"
 	"github.com/MoYoez/openGameBox/internal/settings"
 	"github.com/MoYoez/openGameBox/internal/wire"
 	"github.com/bytedance/sonic"
@@ -41,6 +42,7 @@ type peer struct {
 	agents    []wire.Agent
 	online    bool
 	assigned  uint64
+	build     *buildinfo.Info
 	platform  string
 	sandboxes []string
 	installed []string
@@ -464,8 +466,13 @@ func (s *Service) listHarnesses(c *gin.Context) {
 		item := gin.H{"id": h.ID, "name": h.Name, "online": online, "agents": agents, "platform": "", "sandboxes": []string{}, "installed": []string{}, "shells": []wire.Shell{}, "registered": slices.Contains(registered, h.ID), "scope": h.Scope, "gvisor": gin.H{"checks": []wire.Check{}, "installable": false, "installing": false, "error": ""}}
 		if online {
 			item["probing"] = p.configPending
-			if auth.Current(c).Admin && len(p.probeErrors) != 0 {
-				item["probeErrors"] = p.probeErrors
+			if auth.Current(c).Admin {
+				if p.build != nil {
+					item["build"] = p.build
+				}
+				if len(p.probeErrors) != 0 {
+					item["probeErrors"] = p.probeErrors
+				}
 			}
 			item["platform"] = p.platform
 			item["sandboxes"] = p.sandboxes
