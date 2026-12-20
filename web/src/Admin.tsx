@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
 import '@material/web/button/filled-button.js'
 import '@material/web/ripple/ripple.js'
-import { ArrowLeft, Bot, Building2, Globe, SlidersHorizontal, Users } from 'lucide-react'
+import { Bot, Building2, Globe, SlidersHorizontal, Users } from 'lucide-react'
+import { localLinkHint, loopback } from './address'
 import { getMe, getSetup, harnessesKey, listHarnesses, meKey, reconnectTunnel, saveSetup, setupKey, tunnelQuery } from './api'
 import type { SetupHarness, SetupSettings } from './api'
 import { TunnelFields } from './Setup'
@@ -58,7 +58,9 @@ function TunnelPanel() {
       <div className="admin-fields">
         <p className="faint">别人打开试玩、分享链接和在其他机器上注册 runner 时用的公开地址。匿名临时链接不需要账号，重启后地址会变；需要固定地址时用自己的隧道。</p>
         <TunnelFields tunnel={tunnel} onChange={setDraft} />
-        {status.data?.publicUrl && <p className="faint">当前公开链接：{status.data.publicUrl}</p>}
+        {status.data?.publicUrl && <p className="faint">当前公开链接：{status.data.publicUrl}
+          {loopback(status.data.publicUrl) && <span className="runner-note"> {localLinkHint}</span>}
+        </p>}
         {status.data?.note && <p className={stopped ? 'error' : 'faint'}>{status.data.note}</p>}
       </div>
       {save.isError && <p className="error">{save.error.message}</p>}
@@ -85,7 +87,6 @@ export function AdminPage() {
   const Panel = sections.find(item => item.id === section)!.panel
   return <section className="admin-view" aria-labelledby="admin-heading">
     <nav className="admin-nav" aria-label="管理后台">
-      <Link to="/" className="file-link admin-back"><ArrowLeft size={14} />返回创作室</Link>
       <h1 id="admin-heading">管理后台</h1>
       {sections.map(item => <button key={item.id} type="button" className="admin-link" aria-current={item.id === section || undefined} onClick={() => setSection(item.id)}>
         <md-ripple aria-hidden="true" /><item.icon size={16} />{item.label}

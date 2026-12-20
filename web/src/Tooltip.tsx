@@ -25,7 +25,11 @@ export function TooltipLayer() {
     }
     const enter = (event: Event) => {
       const target = (event.target as Element).closest<HTMLElement>('[data-tip]')
-      if (target && target !== current) show(target)
+      if (!target || target === current) return
+      // Closing a popover restores focus before the browser allows another one to open.
+      if (event.type === 'focusin') {
+        requestAnimationFrame(() => { if (target.matches(':focus-visible')) show(target) })
+      } else show(target)
     }
     const leave = (event: Event) => {
       const next = (event as PointerEvent | FocusEvent).relatedTarget as Node | null

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/MoYoez/openGameBox/internal/settings"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -95,7 +96,7 @@ func (l *launcher) view(c *ui.Context) {
 			if l.where == onComputer {
 				ui.Field(c, "端口", func() {
 					ui.NumberInput(c, &l.port, 1024, 65535, 1).Width(160).Disabled(l.starting)
-				}).Description("创作室和本机 Harness 在这台电脑上运行，只监听 127.0.0.1。")
+				}).Description("创作室只监听本地地址 127.0.0.1，其他设备无法直接访问。")
 				ui.Field(c, "工作目录", func() {
 					ui.Row(c).FillWidth().Gap(8).Children(func() {
 						ui.TextInput(c, &l.workspace).Grow(1).Disabled(l.starting)
@@ -108,9 +109,13 @@ func (l *launcher) view(c *ui.Context) {
 					ui.Text(c, l.err).TextColor(t.Danger)
 				}
 			} else {
+				hint := "连接部署在服务器上的创作室，Agent 由服务器那边的 Harness 运行。"
+				if settings.IsLoopback(l.server) {
+					hint = "这是本地地址，只能连接这台电脑上已经运行的创作室。"
+				}
 				ui.Field(c, "服务器地址", func() {
 					ui.TextInput(c, &l.server).Placeholder("https://studio.example.com").Disabled(l.starting)
-				}).Description("连接部署在服务器上的创作室，Agent 由服务器那边的 Harness 运行。").Error(l.err)
+				}).Description(hint).Error(l.err)
 			}
 			ui.Column(c).Grow(1)
 			ui.Row(c).Justify(ui.End).AlignItems(ui.Center).Gap(10).Children(func() {

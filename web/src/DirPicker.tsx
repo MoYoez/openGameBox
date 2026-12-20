@@ -2,6 +2,7 @@ import { useId, useState } from 'react'
 import '@material/web/ripple/ripple.js'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowUp, Folder, FolderOpen } from 'lucide-react'
+import { loopback } from './address'
 import { harnessesKey, listDirectories, listHarnesses } from './api'
 import type { Remote } from './api'
 import { placeBelow } from './popover'
@@ -34,7 +35,10 @@ export function DirPicker({ projectId, server, start, onPick }: { projectId: str
   return <>
     <button type="button" className="tool-button dir-pick" popoverTarget={id}><md-ripple aria-hidden="true" /><FolderOpen size={14} />选择</button>
     <div id={id} className="dir-picker popover-surface" popover="auto" onToggle={event => { const shown = (event as unknown as ToggleEvent).newState === 'open'; setOpen(shown); if (shown) { setPath(undefined); placeBelow(event.currentTarget) } }}>
-      <p className="more-group-label">{server ? `${server.user}@${server.host} 上的目录` : `${harness?.name ?? 'Harness'} 所在机器上的目录`}</p>
+      <p className="more-group-label">
+        {server ? `${server.user}@${server.host} 上的目录` : `${harness?.name ?? 'Harness'} 所在机器上的目录`}
+        {server && loopback(server.host) && <span className="chip-scope">本地地址</span>}
+      </p>
       {harnesses.isSuccess && !harness && <p className="error">没有在线的 Harness，连上以后再选。</p>}
       {listing.isPending && harness && <p className="faint">正在读取…</p>}
       {listing.isError && <p className="error">{listing.error.message}</p>}

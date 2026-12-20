@@ -22,6 +22,7 @@ import (
 
 	"github.com/MoYoez/openGameBox/internal/buildinfo"
 	"github.com/MoYoez/openGameBox/internal/harness"
+	"github.com/MoYoez/openGameBox/internal/settings"
 )
 
 const usage = "用法：opengamebox-runner register|run|service install [参数]"
@@ -57,6 +58,7 @@ func main() {
 			if *core != "" {
 				cfg.Core = *core
 			}
+			noteLocalCore(cfg.Core)
 			err = harness.Run(ctx, cfg)
 		}
 	case os.Args[1] == "service" && len(os.Args) > 2 && os.Args[2] == "install":
@@ -70,6 +72,12 @@ func main() {
 	}
 	if err != nil {
 		log.Fatal(err)
+	}
+}
+
+func noteLocalCore(core string) {
+	if settings.IsLoopback(core) {
+		log.Print("主核心使用本地地址，runner 只能连接这台机器上的创作室。")
 	}
 }
 
@@ -95,6 +103,7 @@ func register(ctx context.Context, args []string, defaultConfig string) error {
 	if *core == "" || *token == "" {
 		return fmt.Errorf("需要 --core 和 --token，注册命令可以在创作室的 Agent 设置里生成")
 	}
+	noteLocalCore(*core)
 	dir, err := filepath.Abs(*workDir)
 	if err != nil {
 		return err

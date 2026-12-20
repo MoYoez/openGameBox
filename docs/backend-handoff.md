@@ -824,7 +824,7 @@ tunnel:
 - `POST /v1/setup/tunnel`（管理员会话）按当前设置重新启动公开链接，返回 202；未配置时返回 404；启动不了返回 502 `公开链接没能启动：<原因>`。
 - 前端在试玩工具栏显示「复制公开链接」，复制 `{publicUrl}/play/{projectId}/{versionId}/`。未配置时不显示。
 - 隧道随 `PUT /v1/setup` 立即切换，不用重启主核心，失败时返回 502 且设置不保存，见 14.5。
-- 分享和发布对话框里的链接（取 `shareUrl`、`publicUrl` 或当前地址）主机为 `localhost`、`127.0.0.1` 或 `[::1]` 时，对话框提示「这个链接只有这台电脑能打开」。实例管理员可以当场选「临时链接」（存 `tunnel: {provider: quick}`）、「ngrok」（存 `{provider: ngrok, token, domain}`）或「自有穿透」（SakuraFRP、frp 等，把对外地址存进 `shareUrl`），都是读出当前 `settings` 改这一项后 `PUT /v1/setup`，成功后前端重新读 `GET /v1/tunnel`；`/v1/tunnel` 返回 503 期间前端每 2 秒重读一次；返回 502 时提示框改为显示原因和「重新连接」（`POST /v1/setup/tunnel`）。其他作者只看到请管理员开启的说明。不新增接口。
+- 分享和发布对话框按实际链接的主机判断是否为本地地址（`127.0.0.1` 等 IPv4 回环地址、`localhost` 或 `[::1]`），是则提示只有运行创作室的设备能打开。实例管理员可以当场选「临时链接」（存 `tunnel: {provider: quick}`）、「ngrok」（存 `{provider: ngrok, token, domain}`）或「自有穿透」（SakuraFRP、frp 等，把对外地址存进 `shareUrl`），都是读出当前 `settings` 改这一项后 `PUT /v1/setup`，成功后前端重新读 `GET /v1/tunnel`；`/v1/tunnel` 返回 503 期间前端每 2 秒重读一次；返回 502 时提示框改为显示原因和「重新连接」（`POST /v1/setup/tunnel`）。其他作者只看到请管理员开启的说明。不新增接口。
 - 隧道把整个主核心暴露出去；`/p/{令牌}/` 不需要登录，`/play` 和其余接口仍按项目成员或分享令牌判断（见 15.21）。
 
 ## 14. 启动与部署
@@ -1009,7 +1009,8 @@ Agent 的 `sandbox` 取值扩展为四种，向导第三步用分段选项选择
 - **启动器**：原生窗口，选择「这台电脑」或「远程服务器」。选择存在用户数据目录（Windows 为 `%AppData%\openGameBox`）的 `launcher.json`：`{"remote","port","workspace","server"}`。之后启动直接按它运行；第一次启动、本机启动失败（如端口被占用，启动器显示原因）、任务栏右键「更改运行位置」或带 `--choose` 启动时才显示启动器。
 - **这台电脑**：主核心从安装目录的 `config/desktop.yaml` 导入初始配置，`listen` 换成 `127.0.0.1:<port>`（默认 47780），`dataDir`、`pluginDir`、`projectTemplate` 换成用户数据目录和安装目录下的路径；不配置公开链接。主核心按 `desktop.yaml` 的 `localRunner: desktop` 在同一进程运行自带的 runner（14.10），第一次启动时自动注册，工作目录取启动器里的 `workspace`（必须是绝对路径，默认 `%LocalAppData%\openGameBox\harness\desktop`），项目可以在「游戏设置」里另选（4.2）。主核心或它自带的 runner 意外停止时弹出错误对话框后退出。
 - **远程服务器**：窗口直接打开填写的创作室地址（`http://` 或 `https://`），本进程不启动主核心和 Harness。
-- Windows 上应用启动时挂到一个没有窗口的控制台（借用以 `CREATE_NO_WINDOW` 启动的 `cmd.exe`），git、Agent、ssh、docker 等子进程共用它，不再各自弹出终端窗口。
+- Windows 桌面端用 `CREATE_NEW_CONSOLE` 和 `HideWindow` 启动 `cmd.exe`，挂接它的隐藏控制台后，把 Go 启动时拿到的无效标准输出和标准错误句柄重新绑定到 `CONOUT$`，保留已有的有效重定向。cloudflared 的地址解析和 DeepSeek 的模型探测仍读取原始诊断。
+- 游戏工作区和管理后台顶栏的「返回首页」只跳转到 `/`，沿用未保存文件确认，不退出登录或停止服务。
 - 会话 Cookie 带 `Max-Age`（4.1），桌面端重启后保持登录。
 
 ### 14.10 server、runner、client 与 runner 注册
@@ -1265,7 +1266,7 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 ### 15.15 分享地址
 
 - 实例设置增加 shareUrl（studio.yaml 的 shareUrl，可不填），GET/PUT 设置时随 settings 一起读写，保存时去掉首尾空格和末尾的 /。
-- 前端拼试玩分享链接时：有公开链接（隧道）用公开链接，否则用 shareUrl，都没有就用当前访问地址。地址是本机、纯 IP 或 http 时，提示开启公开链接、配置域名和 HTTPS，或发布到免费静态托管。
+- 试玩、分享和对话的公开只读链接依次使用隧道的 `publicUrl`、`shareUrl`、当前访问地址。对话的项目内链接始终用当前访问地址，两类链接分别标注是否为本地地址。runner 注册命令里的本地地址指向执行命令的机器，只适合同机部署。
 - 试玩工具栏可在新页面打开当前版本（/play/{projectId}/{versionId}/，限项目成员和分享令牌持有者，见 15.21）。
 
 ### 15.16 实时协作（光标、跟随、共同编辑）
@@ -1373,6 +1374,7 @@ Agent 用一组 MCP 工具在创作室里做作者能做的事，读写项目，
 
 | 日期 | 变更 | 涉及章节 |
 | --- | --- | --- |
+| 2026-12-20 | 修复 Windows 桌面端隐藏控制台的输出句柄，统一标注本地地址，增加返回首页入口。接口不变 | 13、14.9、15.15 |
 | 2026-12-20 | 异地 runner 用 WebSocket Ping 保持空闲连接，兼容原有主核心 | 7.1 |
 | 2026-12-20 | 管理员在实例设置和 Agent 页可查主核心及各在线 runner 的版本、Nightly 标记、构建时间和提交号。`/v1/setup`、`/v1/harnesses` 及首次 `hello` 增加可选的 `build` | 4.3、7.1、14.5 |
 | 2026-12-20 | 公网 runner 沿用 WebSocket 密钥认证，任务和终端下发 `transfer`；新增 `localCore`、`probing`、`probeErrors`、`modelWarning`、`PUT /v1/setup?probe=1`；更新 DeepSeek 探测、runner CLI、独立发行包与容器部署说明 | 7.3、14.1、14.2、14.4、14.5、14.10 |

@@ -3,6 +3,7 @@ import '@material/web/ripple/ripple.js'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Check, Copy, KeyRound, Plus, Trash2 } from 'lucide-react'
+import { loopback } from './address'
 import { Choice } from './controls'
 import { getDeployKey } from './api'
 import type { Hop, Remote } from './api'
@@ -46,6 +47,7 @@ export function RemoteAccess({ remote, onChange }: { remote: Remote; onChange: (
   const jumps = remote.jumps ?? []
   const setJump = (index: number, hop: Hop) => onChange({ ...remote, jumps: jumps.map((item, at) => at === index ? hop : item) })
   return <div className="remote-access">
+    {loopback(remote.host) && <p className="runner-note" role="status">主机填的是本地地址，SSH 会连到{jumps.length ? '最后一台跳板机' : ' Harness 所在的机器'}。</p>}
     <Login password={remote.password} onChange={password => onChange({ ...remote, password })} />
     <div className="remote-jumps">
       <span className="faint">跳板机（按顺序穿透，可以多段）</span>
@@ -58,6 +60,7 @@ export function RemoteAccess({ remote, onChange }: { remote: Remote; onChange: (
             <md-ripple aria-hidden="true" /><Trash2 size={14} />
           </button>
         </div>
+        {loopback(hop.host) && <p className="runner-note" role="status">这是本地地址，SSH 会连到{index ? '上一台跳板机' : ' Harness 所在的机器'}。</p>}
         <Login password={hop.password} onChange={password => setJump(index, { ...hop, password })} />
       </div>)}
       <button type="button" className="tool-button" onClick={() => onChange({ ...remote, jumps: [...jumps, { host: '', port: 22, user: '' }] })}>

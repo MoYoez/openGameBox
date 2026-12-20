@@ -107,7 +107,7 @@ flowchart TB
 
 1. 下载 `opengamebox-<版本>-windows-amd64.zip` 或 `opengamebox-<版本>-windows-amd64-mingit.zip`。
 2. 解压后运行 `start-studio.cmd`。
-3. 打开 `http://127.0.0.1:8080`，按向导完成设置。
+3. 在运行 Studio 的电脑上打开本地地址 `http://127.0.0.1:8080`，按向导完成设置。
 
 ### 3. Docker
 
@@ -130,7 +130,7 @@ unset OPENGAMEBOX_IMAGE
 docker compose up --build -d
 ```
 
-在宿主机上打开 `http://127.0.0.1:8080`，或从 `docker compose logs studio` 找到临时公开链接，按向导创建管理员。
+在宿主机上打开本地地址 `http://127.0.0.1:8080`，按向导创建管理员。`127.0.0.1` 总是指向当前设备，在其他机器上访问或注册 runner 时，请使用 `docker compose logs studio` 里的临时公开链接或服务器的可访问地址。
 
 ### Agent 准备
 
@@ -229,7 +229,7 @@ macOS、Linux 上用 `go build -o opengamebox ./cmd/studio`，再 `OPENGAMEBOX_D
 go tool mygo build -platform windows/amd64 -skip-installer .
 ```
 
-产物在 `build/desktop/windows-amd64`；去掉 `-skip-installer` 会额外生成 NSIS 安装包。数据保存在用户数据目录（Windows 为 `%AppData%\openGameBox`），本机运行时只监听 `127.0.0.1:47780`，端口被占用时启动器会提示。
+产物在 `build/desktop/windows-amd64`；去掉 `-skip-installer` 会额外生成 NSIS 安装包。数据保存在用户数据目录（Windows 为 `%AppData%\openGameBox`），本机运行时只监听本地地址 `127.0.0.1:47780`，端口被占用时启动器会提示。
 
 直接 `go build` 的版本号为 `dev`，没有写入构建时间时后台显示「未写入」。Docker 源码构建自动写入构建时间，可通过构建参数 `BUILD_VERSION`、`BUILD_TIME`（UTC，如 `2026-12-20T05:30:00Z`）、`BUILD_COMMIT` 指定版本信息。
 

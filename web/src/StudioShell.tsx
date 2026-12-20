@@ -3,6 +3,7 @@ import type { Dispatch, SetStateAction } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, Outlet, useRouterState } from '@tanstack/react-router'
 import '@material/web/ripple/ripple.js'
+import { House } from 'lucide-react'
 import { getMe, getSetup, meKey, setupKey, shareToken } from './api'
 import { SetupWizard } from './Setup'
 import { AccountMenu, LoginView } from './auth'
@@ -27,7 +28,12 @@ export function StudioShell() {
         <span className="box-mark" aria-hidden="true"><i /><b /><em /></span>
         <span>openGameBox</span><span className="brand-studio">Studio</span>
       </Link>
-      {setup.data?.completed && me.data && <div className="masthead-actions"><AccountMenu me={me.data} /></div>}
+      {setup.data?.completed && (me.data || visitor) && <div className="masthead-actions">
+        {path !== '/' && <Link className="tool-button home-link" to="/">
+          <md-ripple aria-hidden="true" /><House size={16} aria-hidden="true" />返回首页
+        </Link>}
+        {me.data && <AccountMenu me={me.data} />}
+      </div>}
     </header>
     <TooltipLayer />
     <DraftContext value={draft}><main>

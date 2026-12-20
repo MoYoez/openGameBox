@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import '@material/web/button/filled-button.js'
 import '@material/web/ripple/ripple.js'
 import { Camera, Trash2 } from 'lucide-react'
+import { shareHint } from './address'
 import { BuildDetails } from './BuildDetails'
 import { Choice, Switch } from './controls'
 import { defaultThinkingWords, sendKey, setSendKey } from './GameIdea'
@@ -151,16 +152,6 @@ export function MembersPanel() {
   </section>
 }
 
-// shareHint warns when an address is unlikely to open for people elsewhere: plain http, a bare IP, or this machine.
-export function shareHint(address: string) {
-  const url = new URL(address)
-  const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]'
-  const ip = /^\d+\.\d+\.\d+\.\d+$/.test(url.hostname) || url.hostname.startsWith('[')
-  if (!local && !ip && url.protocol === 'https:') return undefined
-  return local ? '这是本机地址，只有你自己能打开。想让别人玩，可以开启公开链接（隧道映射），或者把游戏发布到托管服务；适合哪种托管要看游戏类型，可以在对话里输入 /publish 让 AI 判断。'
-    : '这个地址是 http 或纯 IP，外网的人可能打不开，部分浏览器还会拦截。推荐开启公开链接（隧道映射）或给服务器配域名和 HTTPS，也可以把游戏发布到托管服务；适合哪种托管要看游戏类型，可以在对话里输入 /publish 让 AI 判断。'
-}
-
 export function InstancePanel() {
   const client = useQueryClient()
   const setup = useQuery({ queryKey: setupKey, queryFn: getSetup })
@@ -168,6 +159,7 @@ export function InstancePanel() {
   const value = words ?? (setup.data?.settings.thinkingWords ?? defaultThinkingWords).join('\n')
   const [share, setShare] = useState<string>()
   const shareUrl = share ?? setup.data?.settings.shareUrl ?? ''
+  const hint = shareHint(shareUrl.trim() || location.origin)
   const local = setup.data?.settings.plugins['auth-local']
   const [open, setOpen] = useState<boolean>()
   const registration = open ?? local?.config.registration === true
@@ -180,7 +172,7 @@ export function InstancePanel() {
     }),
     onSuccess: next => { client.setQueryData(setupKey, next); setWords(undefined); setShare(undefined); setOpen(undefined) },
   })
-  return <section className="admin-card" aria-labelledby="instance-title">
+  return <section className="admin-card instance-panel" aria-labelledby="instance-title">
     <div className="profile-sheet">
       <div className="menu-head">
         <h2 id="instance-title">实例设置</h2>
@@ -202,7 +194,7 @@ export function InstancePanel() {
             <input value={shareUrl} aria-label="分享地址" placeholder={location.origin} onChange={event => setShare(event.target.value)} />
             <button type="button" className="tool-button" onClick={() => setShare(location.origin)}><md-ripple aria-hidden="true" />用当前地址</button>
           </span>
-          {shareHint(shareUrl || location.origin) && <p className="share-hint">{shareHint(shareUrl || location.origin)}</p>}
+          {hint && <p className="share-hint" role="status">{hint}</p>}
         </section>
         <section className="instance-section">
           <div className="setting-item">

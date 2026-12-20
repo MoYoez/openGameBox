@@ -101,6 +101,19 @@ type PluginConfig struct {
 	Config       map[string]any `yaml:"config"`
 }
 
+// IsLoopback reports whether a Studio URL or listen address points back at the caller.
+func IsLoopback(address string) bool {
+	if !strings.Contains(address, "://") {
+		address = "//" + address
+	}
+	u, err := url.Parse(address)
+	if err != nil {
+		return false
+	}
+	host := u.Hostname()
+	return strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
+}
+
 func decode(document []byte) (Config, error) {
 	cfg := Config{CompactAfter: defaultCompactAfter}
 	if err := yaml.UnmarshalWithOptions(document, &cfg, yaml.Strict()); err != nil {

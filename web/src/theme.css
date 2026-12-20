@@ -72,7 +72,11 @@ kbd { padding: 1px 7px; border-radius: var(--shape-full); background: var(--cont
 }
 .menu-trigger { gap: 8px; padding: 0 16px 0 14px; font-size: 14px; font-weight: 500; }
 
-.masthead-actions { display: flex; align-items: center; gap: 4px; }
+.masthead-actions { --app-region: no-drag; display: flex; align-items: center; gap: 4px; }
+.masthead .home-link { background: var(--container); }
+@media (max-width: 400px) {
+  .masthead:has(.home-link) .brand-studio { display: none; }
+}
 .popover-surface {
   margin: 0; padding: 6px; border: 0; border-radius: var(--shape-l);
   background: var(--surface); color: var(--ink); box-shadow: 0 2px 6px #0000000f, 0 12px 32px #0000001f;
@@ -955,22 +959,23 @@ details[open] > summary .tree-caret { transform: rotate(90deg); }
 .greeting { margin: 0 0 22px; font-size: clamp(26px, 3.6vw, 34px); font-weight: 500; letter-spacing: .01em; text-align: center; }
 @media (prefers-reduced-motion: no-preference) { .greeting { animation: word-in 600ms var(--md-sys-motion-easing-emphasized-decelerate); } }
 .admin-view { flex: 1; min-height: 0; display: grid; grid-template-columns: 232px minmax(0, 1fr); margin: 0 8px 8px; border-radius: var(--shape-xl); background: var(--surface); box-shadow: 0 1px 3px #0000000f; overflow: hidden; }
-.admin-nav { display: flex; flex-direction: column; gap: 2px; padding: 16px 12px; overflow: auto; scrollbar-width: none; }
+.admin-nav { display: flex; flex-direction: column; gap: 2px; padding: 36px 12px 16px; overflow: auto; scrollbar-width: none; }
 .admin-nav h1 { margin: 12px 14px; font-size: 20px; font-weight: 500; }
-.admin-back { display: inline-flex; align-items: center; gap: 4px; width: fit-content; padding: 0 14px; color: var(--muted); font-size: 13px; }
 .admin-link { position: relative; display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 14px; border: 0; border-radius: var(--shape-full); background: none; color: var(--ink); font: 14px var(--sans); text-align: left; cursor: pointer; }
 .admin-link svg { color: var(--muted); }
 .admin-link[aria-current] { background: var(--accent-container); color: var(--on-accent-container); font-weight: 500; }
 .admin-link[aria-current] svg { color: inherit; }
 .admin-pane { min-width: 0; overflow: auto; scrollbar-width: none; }
 .admin-card { display: grid; gap: 4px; max-width: 760px; padding: 36px 40px 40px 16px; }
+.instance-panel { max-width: max(1200px, 90%); margin-inline: auto; padding-inline: clamp(16px, 3vw, 40px); }
+.instance-panel .build-details > div { flex-grow: 1; }
 .admin-card .profile-sheet { padding: 0; }
 .admin-card .menu-head { padding-left: 0; }
 .admin-card > h2 { display: flex; align-items: center; height: 56px; font-size: 16px; font-weight: 500; }
 @media (max-width: 600px) {
   .admin-view { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .admin-nav { flex-direction: row; align-items: center; padding: 8px; overflow-x: auto; }
-  .admin-nav h1, .admin-back { display: none; }
+  .admin-nav h1 { display: none; }
   .admin-link { flex: none; }
   .admin-card { padding-inline: 16px; }
 }
@@ -1294,7 +1299,7 @@ a.icon-action { color: var(--muted); text-decoration: none; }
 .member-initial { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--accent-container); color: var(--on-accent-container); font: 500 12px var(--sans); }
 .member-name { margin-right: auto; }
 .share-dialog .menu-head { padding: 18px 14px 6px 22px; }
-.instance-section { display: grid; gap: 8px; padding-bottom: 20px; }
+.instance-section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding-bottom: 20px; }
 .instance-section h3 { font-size: 14px; font-weight: 500; }
 .instance-section .faint { font-size: 12.5px; line-height: 1.6; }
 .instance-section .words-input { field-sizing: content; min-height: 120px; max-height: 440px; padding: 12px 14px; font: 13.5px/1.8 var(--sans); resize: none; scrollbar-width: none; }
@@ -1365,7 +1370,7 @@ a.icon-action { color: var(--muted); text-decoration: none; }
 .entry-actions { order: 10; align-self: flex-end; display: flex; gap: 2px; color: var(--faint); }
 .entry-actions .icon-action.small { width: 24px; height: 24px; }
 .entry.agent .entry-actions { align-self: flex-start; }
-.conversation-share { position: fixed; inset: auto; margin: 0; width: 360px; gap: 6px; padding: 12px; }
+.conversation-share { position: fixed; inset: auto; margin: 0; width: min(360px, calc(100% - 16px)); gap: 6px; padding: 12px; }
 .conversation-share:popover-open { display: grid; grid-template-columns: minmax(0, 1fr); }
 .conversation-share .share-field { display: flex; align-items: center; gap: 4px; }
 .conversation-share code.mono { flex: 1; min-width: 0; overflow: hidden; font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }

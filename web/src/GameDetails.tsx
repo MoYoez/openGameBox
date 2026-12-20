@@ -39,7 +39,7 @@ import { ShareDialog } from './ShareDialog'
 import type { Presence } from './live'
 import type { ComposerDraft } from './Composer'
 import { SkillDialog } from './Skills'
-import { shareHint } from './Profile'
+import { shareHint } from './address'
 import { GamePanel } from './GamePanel'
 import { CommitMenu } from './CommitMenu'
 import type { CommitAction } from './CommitMenu'
@@ -500,9 +500,8 @@ function ProjectStudio({ game }: { game: Project }) {
   const [mode, setMode] = useState<ChatMode>(() => (localStorage.getItem(modeKey) as ChatMode | null) ?? 'agent')
   const tunnel = useQuery(tunnelQuery)
   const setupState = useQuery({ queryKey: setupKey, queryFn: getSetup })
-  // A public tunnel lets anyone open a shared version; without one the link works for people on the same network.
   const shareBase = tunnel.data?.publicUrl ?? (setupState.data?.settings.shareUrl || location.origin)
-  const shareWarning = tunnel.data?.publicUrl ? undefined : shareHint(shareBase)
+  const shareWarning = shareHint(shareBase)
   const customSkills = useQuery({ queryKey: skillsKey(id), queryFn: () => listSkills(id) })
   const skillDialog = useRef<HTMLDialogElement>(null)
   const terminals = useQuery({ queryKey: terminalsKey(id), queryFn: () => listTerminals(id) })

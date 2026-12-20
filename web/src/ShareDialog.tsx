@@ -9,7 +9,8 @@ import { getProject } from './projects'
 import { Picker } from './Picker'
 import type { ProjectRole, ShareLink } from './api'
 import { Choice } from './controls'
-import { TunnelPrompt, loopback } from './TunnelPrompt'
+import { loopback } from './address'
+import { TunnelPrompt } from './TunnelPrompt'
 
 export const roleLabel: Record<ProjectRole, string> = { viewer: '只读', editor: '编辑', admin: '管理员' }
 const linkLabel: Record<ShareLink['role'], { title: string; detail: string }> = {
@@ -35,6 +36,7 @@ export function ShareDialog({ dialog, projectId, base }: { dialog: RefObject<HTM
     onSuccess: () => { client.invalidateQueries({ queryKey: ['projects', projectId] }); refresh() },
   })
   const error = create.error ?? revoke.error ?? setRole.error ?? remove.error ?? move.error
+  const local = loopback(base)
   const close = () => dialog.current!.close()
   const copy = (token: string) => navigator.clipboard.writeText(`${base}/share/${token}`).then(() => { setCopied(token); setTimeout(() => setCopied(undefined), 1500) })
 
@@ -45,7 +47,7 @@ export function ShareDialog({ dialog, projectId, base }: { dialog: RefObject<HTM
     </div>
     <div className="share-body">
       {access.isPending ? <p className="faint">正在读取…</p> : access.isError ? <p className="error">{access.error.message}</p> : <>
-        {loopback(base) && <TunnelPrompt />}
+        {local && <TunnelPrompt />}
         {admin && <section>
           <h3>分享链接</h3>
           {(['viewer', 'editor'] as const).map(role => {
@@ -54,6 +56,7 @@ export function ShareDialog({ dialog, projectId, base }: { dialog: RefObject<HTM
               <p><b>{linkLabel[role].title}</b><span className="faint">{linkLabel[role].detail}</span></p>
               {links.map(link => <div key={link.token} className="share-link-row">
                 <span className="mono">{`${base}/share/${link.token.slice(0, 8)}…`}</span>
+                {local && <span className="chip-scope">本地地址</span>}
                 <button type="button" className="icon-action small" aria-label="复制" data-tip={copied === link.token ? '已复制' : '复制链接'} onClick={() => copy(link.token)}>
                   <md-ripple aria-hidden="true" /><Copy size={14} />
                 </button>

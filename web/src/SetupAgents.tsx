@@ -8,7 +8,8 @@ import { BuildDetails } from './BuildDetails'
 import { Choice } from './controls'
 import { Picker } from './Picker'
 import { RemoteAccess } from './RemoteAccess'
-import { loopback, TunnelPrompt } from './TunnelPrompt'
+import { loopback } from './address'
+import { TunnelPrompt } from './TunnelPrompt'
 import type { AgentPreset, GVisorStatus, Harness, Sandbox, SetupAgent, SetupHarness } from './api'
 
 const presets: Record<AgentPreset, { label: string; command: string[] }> = {
@@ -242,6 +243,7 @@ const runnerPresets = [
 ]
 const releases = 'https://github.com/MoYoez/openGameBox/releases'
 const runner = 'opengamebox-runner'
+const localRunnerHint = '这是本地地址，指向运行命令的机器。只有 runner 和主核心在同一台机器上时才能用。'
 
 function RunnerStart() {
   const { data } = useQuery(tunnelQuery)
@@ -250,15 +252,15 @@ function RunnerStart() {
     <CopyLine text={`${runner} run`} />
     {data?.publicUrl && <>
       <span className="faint">如果公开地址变了，这次启动改用新地址，无需重新注册：</span>
+      {loopback(data.publicUrl) && <span className="runner-note">{localRunnerHint}</span>}
       <CopyLine text={`${runner} run --core ${data.publicUrl}`} />
     </>}
   </div>
 }
 
 function coreOrigin(address: string) {
-  if (!URL.canParse(address)) return ''
-  const url = new URL(address)
-  if (!['https:', 'http:'].includes(url.protocol) || url.pathname !== '/' || url.username || url.password || url.search || url.hash) return ''
+  const url = URL.parse(address)
+  if (!url || !['https:', 'http:'].includes(url.protocol) || url.pathname !== '/' || url.username || url.password || url.search || url.hash) return ''
   return url.origin
 }
 
@@ -270,9 +272,10 @@ function RunnerInstructions({ token, hint, id }: { token: string; hint: string; 
   const [where, setWhere] = useState<'same' | 'other'>(loopback(location.origin) ? 'same' : 'other')
   const [address, setAddress] = useState<string>()
   const remote = setup.data?.settings.shareUrl || (!loopback(location.origin) && !location.hostname.endsWith('.trycloudflare.com') ? location.origin : '')
-  const base = where === 'same' ? setup.data?.localCore : remote
-  const core = coreOrigin(address ?? base ?? '')
-  const valid = core && (where === 'same' || !loopback(core))
+  const value = address ?? (where === 'same' ? setup.data?.localCore : remote) ?? ''
+  const core = coreOrigin(value)
+  const local = loopback(core || value)
+  const valid = core && (where === 'same' || !local)
   const file = `${runner}-${platform}.${platform.startsWith('windows') ? 'zip' : 'tar.gz'}`
   const release = import.meta.env.VITE_RELEASE_TAG
   const download = release ? `${releases}/download/${release}/${file}` : releases
@@ -291,14 +294,15 @@ function RunnerInstructions({ token, hint, id }: { token: string; hint: string; 
       { value: 'same', label: '主核心所在机器' }, { value: 'other', label: '另一台机器' },
     ]} />
     <input className="inline-input" aria-label="runner 连接地址" placeholder="https://studio.example.com"
-      value={address ?? base ?? ''} onChange={event => setAddress(event.target.value)} />
+      value={value} onChange={event => setAddress(event.target.value)} />
+    {local && <span className="runner-note" role="status">{localRunnerHint}</span>}
     {where === 'same' && <span className="faint">Docker 端口有映射时，请填宿主机上的实际地址。</span>}
     {where === 'other' && tunnel.data?.publicUrl && core !== tunnel.data.publicUrl &&
       <button type="button" className="tool-button" onClick={() => setAddress(tunnel.data!.publicUrl)}>使用公开链接</button>}
     {where === 'other' && !valid && !tunnel.data?.publicUrl && (setup.data?.completed
       ? <TunnelPrompt title="这台机器还没有公开链接" purpose="要在别的机器上注册 runner" />
-      : <span className="runner-note">{tunnel.data?.note ?? '本机地址不能用于异地注册。可先到下一步开启公开链接，再回来注册。'}</span>)}
-    {!valid && <span className="runner-note">请填写 runner 能访问的 HTTP 或 HTTPS 地址，包含端口，不带路径。</span>}
+      : <span className="runner-note">{tunnel.data?.note ?? '可先到下一步开启公开链接，再回来注册。'}</span>)}
+    {!core && <span className="runner-note">请填写 runner 能访问的 HTTP 或 HTTPS 地址，包含端口，不带路径。</span>}
     {core.endsWith('.trycloudflare.com') && <span className="runner-note">这是临时地址。隧道重启后用 run --core 指定新地址，常驻服务建议使用固定地址。</span>}
     {!id && <div className="runner-options"><span>注册 Agent</span>
       <Picker label="注册 Agent" value={preset} groups={[{ options: runnerPresets }]} onChange={setPreset}>

@@ -2,7 +2,9 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"strings"
@@ -43,5 +45,26 @@ func hideConsoles() error {
 	}
 	input.Close()
 	io.Copy(io.Discard, output)
-	return helper.Wait()
+	if err = helper.Wait(); err != nil {
+		return err
+	}
+
+	// Go captured these handles before AttachConsole. Keep redirected output,
+	// but bind missing streams to the hidden console before starting Studio.
+	if os.Stdout, err = consoleOutput(os.Stdout); err != nil {
+		return err
+	}
+	if os.Stderr, err = consoleOutput(os.Stderr); err != nil {
+		return err
+	}
+	log.SetOutput(os.Stderr)
+	return nil
+}
+
+func consoleOutput(stream *os.File) (*os.File, error) {
+	_, err := windows.GetFileType(windows.Handle(stream.Fd()))
+	if errors.Is(err, windows.ERROR_INVALID_HANDLE) {
+		return os.OpenFile("CONOUT$", os.O_RDWR, 0)
+	}
+	return stream, err
 }

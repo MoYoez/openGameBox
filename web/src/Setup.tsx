@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import '@material/web/button/filled-button.js'
 import '@material/web/ripple/ripple.js'
 import { Check } from 'lucide-react'
+import { localLinkHint, loopback } from './address'
 import { agentStatus, HarnessStep } from './SetupAgents'
 import { Choice, Switch } from './controls'
 import { createAdmin, finishSetup, harnessesKey, harnessStatus, listHarnesses, meKey, saveSetup, setupKey, tunnelQuery } from './api'
@@ -75,6 +76,8 @@ export function SetupWizard({ state }: { state: SetupState }) {
             {plugin(item.id).enabled && <div className="setting-fields">{item.fields.map(field => <Field key={field.key} label={field.label}>
               <input type={field.secret ? 'password' : 'text'} required value={String(plugin(item.id).config[field.key] ?? '')} placeholder={field.placeholder}
                 onChange={event => setPlugin(item.id, { ...plugin(item.id), config: { ...plugin(item.id).config, [field.key]: event.target.value } })} />
+              {field.key === 'issuer' && loopback(String(plugin(item.id).config.issuer ?? '')) &&
+                <span className="runner-note" role="status">这是本地地址，其他设备无法用它访问登录服务。</span>}
             </Field>)}</div>}
           </div>)}
         </div>
@@ -94,7 +97,10 @@ export function SetupWizard({ state }: { state: SetupState }) {
               {item.error && <p className="error probe-error">{item.error}</p>}
               {item.warning && <p className="runner-note">{item.warning}</p>}
             </div>)}</dd>
-          <dt>公开链接</dt><dd>{!settings.tunnel ? '不公开' : settings.tunnel.provider === 'quick' ? '匿名临时链接（trycloudflare.com）' : `${settings.tunnel.provider}，${settings.tunnel.domain || '随机地址'}`}</dd>
+          <dt>公开链接</dt><dd>{!settings.tunnel ? '不公开' : settings.tunnel.provider === 'quick' ? '匿名临时链接（trycloudflare.com）' : <>
+            {settings.tunnel.provider}，{settings.tunnel.domain || '随机地址'}
+            {loopback(settings.tunnel.domain) && <p className="runner-note">{localLinkHint}</p>}
+          </>}</dd>
         </dl>
         {!ready && <p className="runner-note" role="status">当前没有可用的 Agent。仍可创建游戏、试玩模板，但暂时不能用 AI 制作或新建终端。</p>}
         <p className="faint">登录方式在主核心重启后生效，隧道和 Harness 登记保存后立即生效。</p>
@@ -133,6 +139,7 @@ export function TunnelFields({ tunnel, onChange }: { tunnel: SetupSettings['tunn
           onChange={event => set({ token: event.target.value })} /></Field>
         <Field label="固定域名（可选）"><input value={own.domain} placeholder="不填则使用 ngrok 分配的随机地址" onChange={event => set({ domain: event.target.value })} /></Field>
       </>}
+      {loopback(own.domain) && <p className="runner-note" role="status">这是本地地址，请填写其他设备能访问的对外域名。</p>}
       <details className="advanced">
         <summary>高级</summary>
         <Field label="自定义启动命令"><input className="mono" value={own.command?.join(' ') ?? ''} placeholder="留空时按上面的配置自动生成"
