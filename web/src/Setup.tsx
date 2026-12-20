@@ -4,9 +4,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import '@material/web/button/filled-button.js'
 import '@material/web/ripple/ripple.js'
 import { Check } from 'lucide-react'
-import { HarnessStep } from './SetupAgents'
+import { agentStatus, HarnessStep } from './SetupAgents'
 import { Choice, Switch } from './controls'
-import { createAdmin, finishSetup, harnessesKey, listHarnesses, meKey, saveSetup, setupKey } from './api'
+import { createAdmin, finishSetup, harnessesKey, harnessStatus, listHarnesses, meKey, saveSetup, setupKey, tunnelQuery } from './api'
 import type { OwnTunnel, SetupSettings, SetupState } from './api'
 
 const steps = ['管理员', '登录方式', 'Agent', '公开链接', '完成'] as const
@@ -26,17 +26,25 @@ export function SetupWizard({ state }: { state: SetupState }) {
   const [step, setStep] = useState(state.hasAdmin ? 1 : 0)
   const [settings, setSettings] = useState<SetupSettings>(state.settings)
   const [admin, setAdmin] = useState({ name: '', email: '', password: '' })
-  const harnesses = useQuery({ queryKey: harnessesKey, queryFn: () => listHarnesses(), enabled: step === 2, refetchInterval: harnessPoll })
+  const harnesses = useQuery({ queryKey: harnessesKey, queryFn: () => listHarnesses(), enabled: step === 2 || step === 4, refetchInterval: harnessPoll })
+  const agents = settings.harnesses.flatMap<{ id: string; name: string; ready: boolean; label: string; error?: string; warning?: string }>(harness => {
+    const live = harnesses.data?.find(item => item.id === harness.id)
+    if (!harness.agents.length) return [{ id: harness.id, name: harness.name, ready: false, label: live ? harnessStatus(live) : '正在读取' }]
+    return harness.agents.map(agent => ({ id: `${harness.id}/${agent.id}`, name: `${agent.name}（${harness.name}）`, ...agentStatus(live, agent.id) }))
+  })
+  const ready = agents.some(item => item.ready) && !harnesses.isError
   const signUp = useMutation({ mutationFn: () => createAdmin(admin), onSuccess: author => { client.setQueryData(meKey, author); client.setQueryData(setupKey, { ...state, hasAdmin: true }) } })
-  const save = useMutation({ mutationFn: (_advance: boolean) => saveSetup(settings), onSuccess: (next, advance) => {
+  const save = useMutation({ mutationFn: (advance: boolean) => saveSetup(settings, !advance), onSuccess: (next, advance) => {
     client.setQueryData([...setupKey, 'admin'], next)
+    client.setQueryData(setupKey, next)
     client.invalidateQueries({ queryKey: harnessesKey })
+    if (step === 3) client.invalidateQueries({ queryKey: tunnelQuery.queryKey })
     if (advance) setStep(step + 1)
   } })
   const finish = useMutation({ mutationFn: finishSetup, onSuccess: next => { client.setQueryData(setupKey, next); client.invalidateQueries({ queryKey: meKey }) } })
   const plugin = (id: string) => settings.plugins[id] ?? { enabled: false, config: {} }
   const setPlugin = (id: string, value: SetupSettings['plugins'][string]) => setSettings({ ...settings, plugins: { ...settings.plugins, [id]: value } })
-  const next = (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); if (step === 0) signUp.mutate(); else save.mutate(true) }
+  const next = (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); if (step === 0) signUp.mutate(); else if (step < 4) save.mutate(true) }
   const failure = signUp.error ?? save.error ?? finish.error
 
   return <section className="setup" aria-labelledby="setup-title">
@@ -81,17 +89,24 @@ export function SetupWizard({ state }: { state: SetupState }) {
         <h2>确认并完成</h2>
         <dl className="setup-summary">
           <dt>登录方式</dt><dd>{['账号密码', ...loginPlugins.filter(item => plugin(item.id).enabled).map(item => item.label)].join('、')}</dd>
-          <dt>Agent</dt><dd>{settings.harnesses.flatMap(item => item.agents.map(agent => `${agent.name}（${item.name}，${agent.sandbox === 'isolated' ? 'gVisor' : '本机'}）`)).join('、') || '暂未添加'}</dd>
+          <dt>Agent</dt><dd>{harnesses.isError ? '状态读取失败' : agents.length === 0 ? '暂未添加' : agents.map(item =>
+            <div key={item.id}>{item.name} <span className="live-dot" data-live={item.ready ? 'open' : undefined}>{item.label}</span>
+              {item.error && <p className="error probe-error">{item.error}</p>}
+              {item.warning && <p className="runner-note">{item.warning}</p>}
+            </div>)}</dd>
           <dt>公开链接</dt><dd>{!settings.tunnel ? '不公开' : settings.tunnel.provider === 'quick' ? '匿名临时链接（trycloudflare.com）' : `${settings.tunnel.provider}，${settings.tunnel.domain || '随机地址'}`}</dd>
         </dl>
+        {!ready && <p className="runner-note" role="status">当前没有可用的 Agent。仍可创建游戏、试玩模板，但暂时不能用 AI 制作或新建终端。</p>}
         <p className="faint">登录方式在主核心重启后生效，隧道和 Harness 登记保存后立即生效。</p>
       </>}
+      {(step === 2 || step === 4) && harnesses.isError && <p className="error" role="alert">{harnesses.error.message}</p>}
       {failure && <p className="error" role="alert">{failure.message}</p>}
       <div className="login-actions">
         {step === 2 && <button type="button" className="tool-button" disabled={save.isPending} onClick={() => save.mutate(false)}><md-ripple aria-hidden="true" />保存并探测 Agent</button>}
         {step > 1 && <button type="button" className="tool-button" onClick={() => setStep(step - 1)}><md-ripple aria-hidden="true" />上一步</button>}
+        {step === 4 && !ready && <button type="button" className="tool-button" onClick={() => setStep(2)}><md-ripple aria-hidden="true" />返回配置 Agent</button>}
         {step < 4 ? <md-filled-button type="submit" disabled={signUp.isPending || save.isPending}>{step === 0 ? '创建并继续' : '保存并继续'}</md-filled-button>
-          : <md-filled-button type="button" disabled={finish.isPending} onClick={() => finish.mutate()}>进入创作室</md-filled-button>}
+          : <md-filled-button type="button" disabled={finish.isPending || harnesses.isLoading} onClick={() => finish.mutate()}>{ready ? '进入创作室' : '暂时跳过'}</md-filled-button>}
       </div>
     </form>
   </section>

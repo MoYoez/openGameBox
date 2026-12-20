@@ -311,14 +311,21 @@ func (t *execution) close(ctx context.Context) error {
 const activeWriter = "thread_active_writer"
 const heldSessionMessage = "这段对话的 Codex 会话正被其他 Codex 客户端占用（Codex 桌面版、CLI 或 IDE 插件）。在那边关掉这个会话或完全退出该客户端（Windows 上也要从托盘退出），然后重新发送这条消息重试。"
 
-func (t *execution) startAgent(ctx context.Context) error {
+func (t *execution) chosenOptions() map[string]string {
+	chosen := map[string]string{}
+	maps.Copy(chosen, t.agent.Options)
+	maps.Copy(chosen, t.task.Options)
+	return chosen
+}
+
+func (t *execution) startAgent(ctx context.Context, stderr io.Writer) error {
 	if t.probe == nil && t.task.Session != "" && t.studio == nil {
 		if err := t.openStudio(); err != nil {
 			return err
 		}
 	}
 	cmd := t.command(ctx, t.agent.Command)
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = stderr
 	stdin, e := cmd.StdinPipe()
 	if e != nil {
 		return e
@@ -385,10 +392,7 @@ func (t *execution) startAgent(ctx context.Context) error {
 			t.r.sessions[key] = session
 		}
 	}
-	chosen := map[string]string{}
-	maps.Copy(chosen, t.agent.Options)
-	maps.Copy(chosen, t.task.Options)
-	if _, e = setOptions(ctx, c, session, options, chosen); e != nil {
+	if _, e = setOptions(ctx, c, session, options, t.chosenOptions()); e != nil {
 		return e
 	}
 	t.r.mu.Lock()
@@ -417,7 +421,7 @@ func (t *execution) agentPrompt(ctx context.Context, blocks []acp.ContentBlock) 
 				return err
 			}
 		}
-		if err := t.startAgent(ctx); err != nil {
+		if err := t.startAgent(ctx, os.Stderr); err != nil {
 			return err
 		}
 		if history := t.task.Input.History; len(history) != 0 {

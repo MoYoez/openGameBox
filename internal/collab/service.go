@@ -37,6 +37,7 @@ import (
 
 type peer struct {
 	ws        *websocket.Conn
+	transfers map[string]transfer
 	agents    []wire.Agent
 	online    bool
 	assigned  uint64
@@ -50,6 +51,7 @@ type peer struct {
 	shells           []wire.Shell
 	configID         uint64
 	configPending    bool
+	probeErrors      map[string]string
 	// reply is the message the assigned task writes into, ahead of the database while the Agent streams text.
 	reply *Message
 }
@@ -102,7 +104,7 @@ func (s *Service) configured(id string) bool {
 	}
 	return false
 }
-func (s *Service) SetHarnesses(list []settings.HarnessConfig) {
+func (s *Service) SetHarnesses(list []settings.HarnessConfig, probe bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	old := s.harnesses
@@ -113,7 +115,7 @@ func (s *Service) SetHarnesses(list []settings.HarnessConfig) {
 			s.disconnect(id, p)
 			continue
 		}
-		if !reflect.DeepEqual(configuredAgents(old, id), configuredAgents(list, id)) {
+		if p.online && (probe || !reflect.DeepEqual(configuredAgents(old, id), configuredAgents(list, id))) {
 			if err := s.sendConfig(id, p); err != nil {
 				log.Printf("configure Harness %s: %v", id, err)
 				p.ws.Close()
@@ -140,6 +142,7 @@ func (s *Service) sendConfig(id string, p *peer) error {
 	p.configID++
 	p.configPending = true
 	p.agents = []wire.Agent{}
+	p.probeErrors = nil
 	agents := configuredAgents(s.harnesses, id)
 	for key, a := range agents {
 		remote, err := s.box.OpenRemote(a.Remote)
@@ -158,7 +161,11 @@ func (s *Service) sendConfig(id string, p *peer) error {
 			return err
 		}
 	}
-	return wire.Send(p.ws, "config", frame)
+	if err := wire.Send(p.ws, "config", frame); err != nil {
+		return err
+	}
+	s.harnessesChanged()
+	return nil
 }
 func hasRemote(agents map[string]settings.AgentConfig) bool {
 	for _, a := range agents {
@@ -456,6 +463,10 @@ func (s *Service) listHarnesses(c *gin.Context) {
 		}
 		item := gin.H{"id": h.ID, "name": h.Name, "online": online, "agents": agents, "platform": "", "sandboxes": []string{}, "installed": []string{}, "shells": []wire.Shell{}, "registered": slices.Contains(registered, h.ID), "scope": h.Scope, "gvisor": gin.H{"checks": []wire.Check{}, "installable": false, "installing": false, "error": ""}}
 		if online {
+			item["probing"] = p.configPending
+			if auth.Current(c).Admin && len(p.probeErrors) != 0 {
+				item["probeErrors"] = p.probeErrors
+			}
 			item["platform"] = p.platform
 			item["sandboxes"] = p.sandboxes
 			item["installed"] = p.installed
@@ -780,6 +791,7 @@ func (s *Service) dispatchNext(ctx context.Context, harness string) error {
 			}
 			continue
 		}
+		a.Transfer = p.grant(harness, transfer{project: t.ProjectID, task: t.ID, push: t.Kind == "build" || t.Kind == "target" || t.Kind == "git"})
 		if err := wire.Send(p.ws, "task.assign", a); err != nil {
 			p.ws.Close()
 			return err

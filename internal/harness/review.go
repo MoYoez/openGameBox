@@ -82,7 +82,7 @@ func (t *execution) startReviewer(ctx context.Context) error {
 		return fmt.Errorf("review session/new: %w", err)
 	}
 	v.session = fresh.SessionId
-	if _, err = setOptions(ctx, v.conn, v.session, fresh.ConfigOptions, t.agent.Options); err != nil {
+	if _, err = setOptions(ctx, v.conn, v.session, fresh.ConfigOptions, t.chosenOptions()); err != nil {
 		return err
 	}
 	if mode := t.agent.Modes.Plan; mode != "" {

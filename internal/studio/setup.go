@@ -2,9 +2,9 @@ package studio
 
 import (
 	"errors"
-	"github.com/MoYoez/openGameBox/internal/secret"
 	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -14,6 +14,7 @@ import (
 	"github.com/MoYoez/openGameBox/internal/deploykey"
 	"github.com/MoYoez/openGameBox/internal/plugin"
 	"github.com/MoYoez/openGameBox/internal/runnerkey"
+	"github.com/MoYoez/openGameBox/internal/secret"
 	"github.com/MoYoez/openGameBox/internal/settings"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -100,7 +101,12 @@ func (s *setup) state(c *gin.Context, admin bool) {
 		api.Abort(c, err)
 		return
 	}
-	api.Success(c, http.StatusOK, gin.H{"completed": row.YAML == setupComplete, "hasAdmin": row.YAML == setupAdminCreated || row.YAML == setupComplete, "settings": s.cfg.Choices(admin)})
+	api.Success(c, http.StatusOK, gin.H{
+		"completed": row.YAML == setupComplete,
+		"hasAdmin":  row.YAML == setupAdminCreated || row.YAML == setupComplete,
+		"settings":  s.cfg.Choices(admin),
+		"localCore": "http://127.0.0.1:" + strconv.Itoa(s.tunnel.port),
+	})
 }
 func (s *setup) read(c *gin.Context) {
 	a, err := s.auth.SessionAuthor(c)
@@ -234,7 +240,7 @@ func (s *setup) save(c *gin.Context) {
 		return
 	}
 	s.cfg = cfg
-	s.rooms.SetHarnesses(cfg.Harnesses)
+	s.rooms.SetHarnesses(cfg.Harnesses, c.Query("probe") == "1")
 	s.state(c, true)
 }
 

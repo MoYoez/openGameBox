@@ -65,6 +65,28 @@
 | 互动叙事 | [WebGAL](template/galgame/) | 对话、立绘、音频和分支选项 |
 | 空白工程 | [Blank](template/blank/) | 从一个全屏 canvas 开始搭建自己的玩法 |
 
+## 工作原理
+
+主核心保存项目，runner 负责制作。两者可以在同一台电脑上，也可以把主核心部署在服务器上，让自己的电脑跑 Agent。
+
+```mermaid
+flowchart TB
+    author["作者：浏览器或桌面端"] <-->|提交需求、查看进度、试玩| core["Studio 主核心"]
+    player["玩家：浏览器"] <-->|打开发布链接、加载游戏| core
+    core --- db[("数据库<br/>对话、任务、发布记录")]
+    core --- files[("项目文件<br/>Git 仓库、附件、试玩产物")]
+    core <-->|"WebSocket：任务与进度<br/>Git / HTTP：代码与文件"| runner["runner（Harness）"]
+    runner <-->|ACP| agent["编程 Agent，例如 dsh"]
+    agent <-->|模型请求与回复| model["DeepSeek API"]
+```
+
+以「给角色加二段跳」为例：
+
+1. 你在创作室选好起始版本和 Agent，发出制作请求。runner 主动连接主核心，主核心通过这条连接派发任务。
+2. runner 从 Git 仓库检出这一版，给 Agent 一个独立的工作目录。Agent 调用模型、修改跳跃逻辑，创作室实时显示进度。
+3. runner 提交改动，按 `opengamebox.yaml` 构建游戏。构建成功后，它推送任务分支，上传这次提交对应的试玩产物。你可以先试玩，再决定是否合并到 `main`。
+4. 发布链接指向你选定的版本。玩家直接从主核心加载这一版，所以 runner 下线不会影响已经发布的游戏。
+
 ## 部署
 
 ### 1. 桌面端
@@ -89,13 +111,26 @@
 
 ### 3. Docker
 
-适合把主核心部署在服务器上。
+在仓库根目录运行。Compose 将主核心映射到宿主机的 `127.0.0.1:8080`，数据保存在 `studio-data` 卷里。容器里没有配置 Agent，制作时可以接入自己的电脑，也可以在服务器宿主机上启动 runner。
+
+**使用发行镜像**：选择已发布 Studio 镜像的 `v*` 标签，使用该版本的 `compose.yaml` 和 `config/`。首次发布镜像前请按下面的源码方式部署。镜像支持 Linux amd64 和 arm64，不需要在服务器上编译。
 
 ```sh
+export OPENGAMEBOX_IMAGE=ghcr.io/moyoez/opengamebox-studio:你的版本标签
+docker compose pull studio
+docker compose up -d --no-build
+```
+
+**从源码构建**：先确认 Compose 能用，`docker buildx version` 至少为 `0.17.0`。旧版 Buildx 可能在构建开始前就被 Compose 拒绝。
+
+```sh
+docker compose version
+docker buildx version
+unset OPENGAMEBOX_IMAGE
 docker compose up --build -d
 ```
 
-然后打开 `http://127.0.0.1:8080`。容器负责主核心和 Git 仓库，制作游戏还需要另接一台安装 Git、Node.js 和 Agent 的 runner。
+在宿主机上打开 `http://127.0.0.1:8080`，或从 `docker compose logs studio` 找到临时公开链接，按向导创建管理员。
 
 ### Agent 准备
 
@@ -103,9 +138,11 @@ docker compose up --build -d
 | --- | --- |
 | Codex | 先登录 Codex，保证 `~/.codex` 存在。ACP 适配器会在探测时由 `npx -y` 自动下载 |
 | Claude Code | 先登录 Claude Code，保证 `~/.claude` 存在。ACP 适配器会在探测时由 `npx -y` 自动下载 |
-| DeepSeek Harness | 安装并登录 `dsh`，在向导里添加自定义 Agent，启动命令使用 `dsh --profile acp`，方案格式选「JSON 步骤」 |
+| DeepSeek Harness | 安装 `dsh`，在 runner 上登录或设置 `DEEPSEEK_API_KEY`。选 DeepSeek 预设即可，启动命令是 `dsh --profile acp` |
 
-向导里的「这台机器上已安装」会列出检测到的 Agent，点一下即可添加。
+「这台机器上已安装」只表示发现了程序。添加后点「保存并探测 Agent」。探测会启动 Agent，但不会发消息消耗生成额度，也不能判断余额。没有可用的 Agent 时可以暂时跳过，先创建游戏和试玩模板；AI 制作和新建终端需要可用的 Agent。
+
+如果 DeepSeek 显示「部分模型不可用」，在对话框的模型菜单里选择仍可用的来源。例如，API Key 返回 401 时，已登录的 DeepSeek Account 仍可使用。新版 `dsh` 优先读 `$DSH_HOME/.credentials.yaml`（默认在 `~/.dsh`），已保存的旧 Key 会覆盖环境变量。请在 runner 上更新凭据，再到后台点「重新探测 Agent」。
 
 ## 角色
 
@@ -117,14 +154,31 @@ docker compose up --build -d
 
 主核心自带一个 runner（配置里的 `localRunner`），第一次启动时自动注册。桌面端选「这台电脑」时，一个进程同时是 client、server 和 runner。
 
-要加更多 runner，在管理后台点「用命令注册 Harness」，在那台机器上运行生成的命令：
+### 连接独立 runner
+
+在向导或管理后台的「Agent」页点「用命令注册 Harness」。按 runner 所在机器的系统和架构下载同版本的[发行包](https://github.com/MoYoez/openGameBox/releases)，解压到 `PATH` 中的目录。使用发行包只需要 Git、Node.js 24 和所选 Agent。如果版本还没有独立包，可在对应源码根目录执行 `go build -o opengamebox-runner ./cmd/runner`（Windows 输出名加 `.exe`）。
+
+- 主核心和 runner 在同一台机器：选择「主核心所在机器」。用 Docker 时确认端口是宿主机映射的端口。
+- 主核心在服务器，runner 在你的电脑：选择「另一台机器」，填电脑能访问的固定地址，或点击「使用公开链接」。runner 主动连接，不需要在电脑上开放端口。
+
+例如，只注册 DeepSeek 时，在 runner 机器上执行向导生成的命令，然后启动：
 
 ```sh
-opengamebox-runner register --core https://studio.example.com --token <令牌>
-opengamebox-runner service install   # Linux 上交给 systemd 常驻；也可以直接 opengamebox-runner run
+opengamebox-runner register --core https://studio.example.com --token <一次性令牌> --agent deepseek
+opengamebox-runner run
 ```
 
-`register` 会预检 Git、Node.js、gVisor，检测已登录的 Codex、Claude Code 和 DeepSeek，领取长期密钥写进 `~/.config/opengamebox-runner/runner.yaml`。令牌只能用一次，也可以生成只服务某个作者、组织或项目的 runner。
+不传 `--agent` 时，新 runner 会登记所有检测到的预设。注册会预检环境，并把地址和 runner 长期密钥写入用户配置目录的 `opengamebox-runner/runner.yaml`。令牌只能用一次，也可以给作者、组织或项目单独生成。
+
+Quick Tunnel 重启会换地址。用 `opengamebox-runner run --core https://新的地址` 临时连接，无需再次注册。常驻服务请在 `runner.yaml` 中把 `core` 改为固定地址。
+
+Linux 上可用 `opengamebox-runner service install` 代替前台运行。服务保留安装时的 `HOME` 和 `PATH`，不会自动保存当前终端的 Key。如果依赖 `DEEPSEEK_API_KEY` 或自定义 `DSH_HOME`，在 runner 本机准备环境文件（每行 `变量名=值`，权限 `0600`），再执行：
+
+```sh
+opengamebox-runner service install --env-file "$HOME/.config/opengamebox-runner/runner.env"
+```
+
+修改环境文件后重启服务，用户级用 `systemctl --user restart opengamebox-runner`，系统级去掉 `--user`。不要把 DeepSeek Key 填进 Studio、注册命令或仓库。
 
 每个游戏还能指定自己的服务器：在「游戏设置」里填 SSH 主机、用户和工作目录（可以经跳板机，可以选目录），这个游戏的 Agent 和终端就由 runner 经 SSH 在那台服务器上运行，也可以在那里用 Docker 或 gVisor 隔离。
 
@@ -176,7 +230,7 @@ go tool mygo build -platform windows/amd64 -skip-installer .
 
 产物在 `build/desktop/windows-amd64`；去掉 `-skip-installer` 会额外生成 NSIS 安装包。数据保存在用户数据目录（Windows 为 `%AppData%\openGameBox`），本机运行时只监听 `127.0.0.1:47780`，端口被占用时启动器会提示。
 
-推送 `v*` 标签后，GitHub Actions 构建 Windows 压缩包和三个平台的桌面端并发布到 Release。
+推送 `v*` 标签后，GitHub Actions 构建 Windows 压缩包、桌面端和独立 runner，发布到 Release，再将同标签的 Studio 镜像推送到 GHCR。
 
 | 发行文件 | 说明 |
 | --- | --- |
@@ -185,6 +239,8 @@ go tool mygo build -platform windows/amd64 -skip-installer .
 | `opengamebox-setup-<版本>-<架构>.exe` | 桌面端 Windows 安装包，没有代码签名，SmartScreen 会提示 |
 | `opengamebox-<版本>-<架构>.dmg` | 桌面端 macOS，只做了临时签名，需要在「隐私与安全性」里放行 |
 | `opengamebox-<版本>-linux-<架构>.tar.gz` / `.deb` / `.rpm` | 桌面端 Linux，依赖 GTK 3、WebKitGTK 和 Git |
+| `opengamebox-runner-windows-<架构>.zip` | 独立 runner，amd64 或 arm64 |
+| `opengamebox-runner-linux-<架构>.tar.gz` / `opengamebox-runner-darwin-<架构>.tar.gz` | Linux 和 macOS 独立 runner，amd64 或 arm64 |
 
 ## 已知限制
 

@@ -49,6 +49,10 @@ func (a agentConfig) containerArgs(name, mount string) []string {
 	for _, m := range a.Mounts {
 		args = append(args, "-v", m)
 	}
+	if a.Preset == "deepseek" {
+		// Let the container engine inherit the runner's key without putting its value in argv.
+		args = append(args, "-e", "DEEPSEEK_API_KEY")
+	}
 	for _, e := range a.environment() {
 		args = append(args, "-e", e)
 	}

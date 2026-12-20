@@ -117,13 +117,14 @@ export interface SetupSettings {
 export interface SetupState {
   completed: boolean
   hasAdmin: boolean
+  localCore: string
   settings: SetupSettings
 }
 
 export const setupKey = ['setup'] as const
 export const getSetup = () => request<SetupState>('/v1/setup')
 export const createAdmin = (body: { name: string; email: string; password: string }) => request<Author>('/v1/setup/admin', sendJSON('POST', body))
-export const saveSetup = (settings: SetupSettings) => request<SetupState>('/v1/setup', sendJSON('PUT', settings))
+export const saveSetup = (settings: SetupSettings, probe = false) => request<SetupState>(probe ? '/v1/setup?probe=1' : '/v1/setup', sendJSON('PUT', settings))
 // getDeployKey is the public key the Harness logs in to servers with; the first call creates the key.
 export const getDeployKey = () => request<{ publicKey: string }>('/v1/deploy-key')
 export const createDeployKey = () => request<{ publicKey: string }>('/v1/setup/deploy-key', { method: 'POST' })
@@ -159,7 +160,9 @@ export interface Harness {
   id: string
   name: string
   online: boolean
-  agents: { id: string; name: string; skills: Skill[]; imports: ImportSourceId[]; modes?: { id: string; name: string }[]; shells?: { id: string; name: string }[]; options: AgentOption[]; permission: PermissionMode }[]
+  probing?: boolean
+  probeErrors?: Record<string, string>
+  agents: { id: string; name: string; skills: Skill[]; imports: ImportSourceId[]; modes?: { id: string; name: string }[]; shells?: { id: string; name: string }[]; options: AgentOption[]; modelWarning?: string; permission: PermissionMode }[]
   sandboxes?: Sandbox[]
   // installed lists the Agent presets whose programs the Harness found on its machine.
   installed?: AgentPreset[]
@@ -170,6 +173,13 @@ export interface Harness {
   registered: boolean
   // scope limits the runner to an org, a project or one author (personal); absent serves everyone.
   scope?: { kind: 'org' | 'project' | 'personal'; id: number }
+}
+
+export function harnessStatus(harness: Harness) {
+  if (!harness.registered) return '未注册'
+  if (!harness.online) return '已注册，离线'
+  if (harness.probing) return '探测中'
+  return harness.agents.length ? '已就绪' : '在线，暂无可用 Agent'
 }
 
 // GVisorStatus is the gVisor precheck of a Harness machine and the state of its one-click install.

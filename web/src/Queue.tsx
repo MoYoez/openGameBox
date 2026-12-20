@@ -21,7 +21,7 @@ interface QueueProps {
   pending: boolean
   editing?: number
   onPause: () => void
-  onSendNext: () => void
+  onSendNext?: () => void
   onEdit: (item: Queued) => void
   onCancelEdit: () => void
   onRemove: (id: number) => void
@@ -36,10 +36,10 @@ export function QueueList({ items, paused, busy, pending, editing, onPause, onSe
   return <section className="queue" data-paused={paused || undefined}>
     <header className="queue-head">
       <ListTodo size={14} /><b>待发 {items.length} 条</b>
-      <span className="faint">{!busy ? 'Agent 空闲，点发送开始' : paused ? '已暂停，这一轮结束后不会自动发出' : '这一轮结束后依次发出'}</span>
+      <span className="faint">{!onSendNext ? '请选择可用的 Agent 和模型' : !busy ? 'Agent 空闲，点发送开始' : paused ? '已暂停，这一轮结束后不会自动发出' : '这一轮结束后依次发出'}</span>
       {busy ? <button type="button" className="queue-toggle" onClick={onPause}>
         <md-ripple aria-hidden="true" />{paused ? <><Play size={12} />继续</> : <><Pause size={12} />暂停</>}
-      </button> : <button type="button" className="queue-toggle" data-primary disabled={pending || editing !== undefined} onClick={onSendNext}>
+      </button> : <button type="button" className="queue-toggle" data-primary disabled={!onSendNext || pending || editing !== undefined} onClick={onSendNext}>
         <md-ripple aria-hidden="true" /><Send size={12} />{pending ? '发送中…' : '发送第 1 条'}
       </button>}
     </header>

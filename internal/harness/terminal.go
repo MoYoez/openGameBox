@@ -219,7 +219,7 @@ func (t *terminal) command(cmd *exec.Cmd) error {
 // authorSession keeps one Shell running in its own worktree until it exits or is killed.
 func (t *terminal) authorSession(in wire.TerminalStart, agent agentConfig) (err error) {
 	r := t.r
-	repo := fmt.Sprintf("/git/%d.git", in.ProjectID)
+	repo := coreRepo{r.core.JoinPath(fmt.Sprintf("/git/%d.git", in.ProjectID)).String(), in.Transfer}
 	if agent.Sandbox != "local" && !slices.ContainsFunc(sandboxShells, func(sh wire.Shell) bool { return sh.ID == in.Shell }) {
 		return fmt.Errorf("unknown sandbox shell %q", in.Shell)
 	}

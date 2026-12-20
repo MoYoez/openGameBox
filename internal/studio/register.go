@@ -32,7 +32,8 @@ type HarnessToken struct {
 }
 
 var tokenInvalid = api.Problem{Status: http.StatusUnauthorized, Message: "注册令牌无效或已经用过。"}
-var registrationInvalid = api.Problem{Status: http.StatusBadRequest, Message: "Harness 需要 ID（小写字母、数字和连字符）和名称；新的 Harness 还需要至少一个不重复的 Agent 预设。"}
+var registrationInvalid = api.Problem{Status: http.StatusBadRequest, Message: "Harness 需要 ID（小写字母、数字和连字符）和名称，Agent 预设必须有效且不重复。"}
+var noPreset = api.Problem{Status: http.StatusBadRequest, Message: "新 runner 没有检测到 Agent。请先在这台机器上安装 Agent，并确认 runner 能从 PATH 找到它。"}
 var runnerTaken = api.Problem{Status: http.StatusConflict, Message: "这个 Harness ID 已经注册了 runner。"}
 var scopeMismatch = api.Problem{Status: http.StatusForbidden, Message: "这个 Harness 属于另一个范围，不能用这个令牌注册。"}
 var orgAdminOnly = api.Problem{Status: http.StatusForbidden, Message: "只有组织管理员可以给组织注册 runner。"}
@@ -112,7 +113,11 @@ func (s *setup) register(c *gin.Context) {
 	at := slices.IndexFunc(s.cfg.Harnesses, func(h settings.HarnessConfig) bool { return h.ID == input.ID })
 	existing := at >= 0
 	h := settings.HarnessConfig{ID: input.ID, Name: strings.TrimSpace(input.Name), Agents: []settings.AgentConfig{}}
-	valid := harnessID.MatchString(h.ID) && h.Name != "" && (existing || len(input.Agents) > 0)
+	if !existing && len(input.Agents) == 0 {
+		api.Abort(c, noPreset)
+		return
+	}
+	valid := harnessID.MatchString(h.ID) && h.Name != ""
 	for _, preset := range input.Agents {
 		a, ok := settings.PresetAgent(preset)
 		valid = valid && ok && !slices.ContainsFunc(h.Agents, func(added settings.AgentConfig) bool { return added.ID == a.ID })
@@ -162,6 +167,6 @@ func (s *setup) register(c *gin.Context) {
 		return
 	}
 	s.cfg = cfg
-	s.rooms.SetHarnesses(cfg.Harnesses)
+	s.rooms.SetHarnesses(cfg.Harnesses, false)
 	api.Success(c, http.StatusCreated, gin.H{"id": h.ID, "key": key})
 }

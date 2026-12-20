@@ -1,12 +1,13 @@
-FROM docker.io/library/node:24-alpine AS browser
+FROM --platform=$BUILDPLATFORM docker.io/library/node:24-alpine AS browser
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY web/index.html web/tsconfig.json ./
 COPY web/src ./src
+ARG VITE_RELEASE_TAG
 RUN npm run build
 
-FROM docker.io/library/rust:1.95-alpine AS plugins
+FROM --platform=$BUILDPLATFORM docker.io/library/rust:1.95-alpine AS plugins
 RUN rustup target add wasm32-unknown-unknown
 WORKDIR /src/plugins
 COPY plugins ./
@@ -14,7 +15,7 @@ RUN cargo build --locked --workspace --release --target wasm32-unknown-unknown \
     && mkdir /out \
     && for name in local github oidc; do cp "target/wasm32-unknown-unknown/release/auth_${name}.wasm" "/out/auth-${name}.wasm"; done
 
-FROM docker.io/library/golang:1.27-alpine AS core
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27-alpine AS core
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -23,8 +24,9 @@ COPY internal ./internal
 COPY config/sandbox ./config/sandbox
 COPY web/embed.go ./web/
 COPY --from=browser /src/web/dist ./web/dist
-RUN CGO_ENABLED=0 go build -o /out/opengamebox ./cmd/studio
-RUN CGO_ENABLED=0 go build -o /out/opengamebox-runner ./cmd/runner
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOARCH=$TARGETARCH go build -o /out/opengamebox ./cmd/studio
+RUN CGO_ENABLED=0 GOARCH=$TARGETARCH go build -o /out/opengamebox-runner ./cmd/runner
 
 FROM docker.io/library/node:24-bookworm-slim AS harness
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git openssh-client && rm -rf /var/lib/apt/lists/*

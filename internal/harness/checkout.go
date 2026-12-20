@@ -23,25 +23,36 @@ func bare(space string, project uint64) string {
 	return filepath.Join(space, "repos", fmt.Sprintf("%d.git", project))
 }
 
+type coreRepo struct{ url, token string }
+
+// Only Git's HTTP command receives this header. Neither origin nor the worktree
+// contains a credential, and the next task uses its own token.
+func (repo coreRepo) git(ctx context.Context, dir string, args ...string) (string, error) {
+	env := []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http." + repo.url + ".extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Bearer " + repo.token}
+	return gitWith(ctx, dir, env, args...)
+}
+
 // sync brings the project's bare repository in space up to date with the core and returns its path.
 // The caller holds repoMu.
-func (r *runner) sync(ctx context.Context, space string, project uint64, repo string) (string, error) {
+func (r *runner) sync(ctx context.Context, space string, project uint64, repo coreRepo) (string, error) {
 	bare := bare(space, project)
 	if _, err := os.Stat(bare); errors.Is(err, os.ErrNotExist) {
 		if err = os.MkdirAll(space, 0755); err != nil {
 			return "", err
 		}
-		if _, err = git(ctx, space, "clone", "--bare", r.core.JoinPath(repo).String(), bare); err != nil {
+		if _, err = repo.git(ctx, space, "clone", "--bare", repo.url, bare); err != nil {
 			return "", err
 		}
 	} else if err != nil {
 		return "", err
+	} else if _, err = git(ctx, bare, "remote", "set-url", "origin", repo.url); err != nil {
+		return "", err
 	}
 	// The copy mirrors the core; a task's worktree left on a branch, for example after the Agent switched to it, must not hold that branch back.
-	_, err := git(ctx, bare, "fetch", "--prune", "--update-head-ok", "origin", "+refs/heads/*:refs/heads/*")
+	_, err := repo.git(ctx, bare, "fetch", "--prune", "--update-head-ok", "origin", "+refs/heads/*:refs/heads/*")
 	return bare, err
 }
-func (r *runner) checkout(ctx context.Context, space string, project uint64, repo, dir, version string) error {
+func (r *runner) checkout(ctx context.Context, space string, project uint64, repo coreRepo, dir, version string) error {
 	r.repoMu.Lock()
 	defer r.repoMu.Unlock()
 	bare, err := r.sync(ctx, space, project, repo)
@@ -55,9 +66,9 @@ func (r *runner) checkout(ctx context.Context, space string, project uint64, rep
 // remoteCheckout puts version into the new directory workDir/name on the server and returns its
 // absolute path. The server clones from the core, or a relayed server receives every branch from
 // the Harness's copy of the repository over SSH.
-func (r *runner) remoteCheckout(ctx context.Context, h *remoteHost, workDir string, project uint64, repo, name, version string) (string, error) {
+func (r *runner) remoteCheckout(ctx context.Context, h *remoteHost, workDir string, project uint64, repo coreRepo, name, version string) (string, error) {
 	if !h.Relay {
-		return h.checkout(ctx, r.core.JoinPath(repo).String(), name, version)
+		return h.checkout(ctx, repo, name, version)
 	}
 	space, err := r.space(workDir)
 	if err != nil {
@@ -84,8 +95,13 @@ func (r *runner) remoteCheckout(ctx context.Context, h *remoteHost, workDir stri
 // server's commit is fetched into the Harness's copy of the repository and pushed from there.
 func (t *execution) push(ctx context.Context, sha, ref, tip string) error {
 	lease := "--force-with-lease=" + ref + ":" + tip
-	if t.remote == nil || !t.remote.Relay {
-		_, err := t.git(ctx, "push", lease, "origin", "HEAD:"+ref)
+	repo := coreRepo{t.r.core.JoinPath(t.task.Repo).String(), t.task.Transfer}
+	if t.remote == nil {
+		_, err := repo.git(ctx, t.dir, "push", lease, "origin", "HEAD:"+ref)
+		return err
+	}
+	if !t.remote.Relay {
+		_, err := t.remote.coreGit(ctx, repo, "cd "+shellQuote(t.dir)+" && git push "+shellWords([]string{lease, "origin", "HEAD:" + ref}))
 		return err
 	}
 	space, err := t.r.space(t.task.WorkDir)
@@ -98,7 +114,7 @@ func (t *execution) push(ctx context.Context, sha, ref, tip string) error {
 	if _, err = t.remote.git(ctx, bare, "fetch", "--quiet", t.remote.url(t.dir), "HEAD"); err != nil {
 		return err
 	}
-	_, err = git(ctx, bare, "push", lease, "origin", sha+":"+ref)
+	_, err = repo.git(ctx, bare, "push", lease, "origin", sha+":"+ref)
 	return err
 }
 func (r *runner) removeTree(ctx context.Context, space string, project uint64, dir string) error {

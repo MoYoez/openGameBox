@@ -48,6 +48,8 @@ type Agent struct {
 	Modes   []Mode         `json:"modes"`
 	Shells  []Shell        `json:"shells"`
 	Options []ConfigOption `json:"options"`
+	// ModelWarning describes a rejected model source when other sources still work.
+	ModelWarning string `json:"modelWarning,omitempty"`
 	// Permission is the most permissive mode the admin allows for this Agent.
 	Permission string `json:"permission"`
 }
@@ -78,6 +80,13 @@ type ConfigValue struct {
 
 // Valid reports whether every chosen value is one this Agent offers.
 func (a Agent) Valid(chosen map[string]string) bool {
+	if a.ModelWarning != "" {
+		for _, o := range a.Options {
+			if o.Category == "model" && o.Current == "" && chosen[o.ID] == "" {
+				return false
+			}
+		}
+	}
 	for id, value := range chosen {
 		i := slices.IndexFunc(a.Options, func(o ConfigOption) bool { return o.ID == id })
 		if i < 0 || !slices.ContainsFunc(a.Options[i].Values, func(v ConfigValue) bool { return v.Value == value }) {
@@ -98,6 +107,8 @@ type Hello struct {
 	Shells    []Shell  `json:"shells,omitempty"`
 	// Installed lists the Agent presets whose programs are on this machine, as the first hello reports them.
 	Installed []string `json:"installed,omitempty"`
+	// ProbeErrors is keyed by Agent ID and belongs to this config revision.
+	ProbeErrors map[string]string `json:"probeErrors,omitempty"`
 	// GVisor is the gVisor precheck, as the first hello reports it.
 	GVisor   []Check `json:"gvisor,omitempty"`
 	ConfigID uint64  `json:"configId,omitempty"`
@@ -258,8 +269,10 @@ type Assignment struct {
 	ProjectID      uint64 `json:"projectId"`
 	AgentID        string `json:"agentId"`
 	Repo           string `json:"repo"`
-	BaseVersionID  string `json:"baseVersionId"`
-	Branch         string `json:"branch"`
+	// Transfer authorizes the runner's Git and file requests for this assignment only.
+	Transfer      string `json:"transfer"`
+	BaseVersionID string `json:"baseVersionId"`
+	Branch        string `json:"branch"`
 	// BranchNumber, with an empty Branch, opens a new feature branch the Agent names: opengamebox-feat/<name>-<number>.
 	BranchNumber uint64 `json:"branchNumber,omitempty"`
 	ExpectedTip  string `json:"expectedTip"`
@@ -298,6 +311,7 @@ type Report struct {
 type TerminalStart struct {
 	TerminalID uint64       `json:"terminalId"`
 	ProjectID  uint64       `json:"projectId"`
+	Transfer   string       `json:"transfer"`
 	AgentID    string       `json:"agentId"`
 	VersionID  string       `json:"versionId"`
 	Shell      string       `json:"shell"`

@@ -42,7 +42,17 @@ func (h *remoteHost) command(ctx context.Context, script string, sshArgs ...stri
 }
 
 func (h *remoteHost) run(ctx context.Context, script string) (string, error) {
-	cmd := h.command(ctx, script)
+	return h.output(h.command(ctx, script))
+}
+
+// Pass the task header over SSH stdin, not in the remote shell's command line.
+func (h *remoteHost) coreGit(ctx context.Context, repo coreRepo, script string) (string, error) {
+	cmd := h.command(ctx, "set -e; IFS= read -r GIT_CONFIG_VALUE_0; export GIT_CONFIG_VALUE_0 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="+shellQuote("http."+repo.url+".extraHeader")+"; "+script)
+	cmd.Stdin = strings.NewReader("Authorization: Bearer " + repo.token + "\n")
+	return h.output(cmd)
+}
+
+func (h *remoteHost) output(cmd *exec.Cmd) (string, error) {
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -60,9 +70,9 @@ func (h *remoteHost) failure(stderr string, err error) error {
 }
 
 // checkout clones the core repository into workDir/name at version and returns the absolute directory.
-func (h *remoteHost) checkout(ctx context.Context, repo, name, version string) (string, error) {
+func (h *remoteHost) checkout(ctx context.Context, repo coreRepo, name, version string) (string, error) {
 	dir := remotePath(path.Join(h.WorkDir, name))
-	return h.run(ctx, "set -e; mkdir -p "+remotePath(h.WorkDir)+"; git clone --quiet "+shellQuote(repo)+" "+dir+
+	return h.coreGit(ctx, repo, "mkdir -p "+remotePath(h.WorkDir)+"; git clone --quiet "+shellQuote(repo.url)+" "+dir+
 		"; cd "+dir+"; git checkout --quiet --detach "+shellQuote(version)+"; pwd")
 }
 

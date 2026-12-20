@@ -517,8 +517,14 @@ Harness 断开时，它名下所有 `running` 的任务都改为 `failed`，`err
 
 ### 7.3 Harness 用到的 HTTP 接口
 
+公网和内网的 `GET /harness/v1/connect` 都走第 7 节的注册密钥挑战应答，不需要浏览器 Cookie。认证后，主核心在 `task.assign` 和 `terminal.start` 中分别下发 `transfer` 字符串。runner 通过 `Authorization: Bearer <transfer>` 请求下表中的资源。Git 只在本次命令的 `http.<仓库地址>.extraHeader` 里使用它，`origin` 不带凭据。
+
+凭据绑定当前连接和项目。任务只能读该项目的附件、访问本任务的截图和产物接口；只有制作、批注修改和 Git 操作任务能推送。作者终端只能拉取所属项目的 Git 仓库。任务结束、终端退出或连接断开后对应凭据失效。凭据无效返回 401，超出范围返回 403，其他项目的附件返回 404。`Host` 或 `X-Forwarded-Host` 匹配隧道域名或固定 `shareUrl` 时，不带 runner 凭据的 HTTP 请求仍需浏览器登录。
+
 | 请求 | 说明 |
 | --- | --- |
+| `GET /harness/v1/attachments/{file}` | 下载消息或项目的图片、上传文件。 |
+| `GET /harness/v1/tasks/{taskId}/screenshot` | 返回任务截图。 |
 | `GET /harness/v1/tasks/{taskId}/screenshots/{序号}` | 返回该处目标的 PNG。 |
 | `PUT /harness/v1/tasks/{taskId}/artifact?versionId=…` | 请求体为构建产物目录的 tar.gz，主核心解压到 `{dataDir}/artifacts/{projectId}/{versionId}/`。`versionId` 必须是推到该任务分支上的提交。 |
 | `/git/{projectId}.git/…` | Git smart HTTP。 |
@@ -822,14 +828,14 @@ tunnel:
 ### 14.1 主核心
 
 1. 准备实例设置（第 1 节），首次启动时从 `config/studio.yaml` 导入数据库。
-2. 容器：`docker compose up --build -d`（或 Podman 的 compose），命名卷 `studio-data` 挂到 `/data`，镜像基于带 `git` 的 alpine。
+2. 容器：用 `docker buildx version` 确认 Buildx 至少为 0.17.0，再执行 `docker compose up --build -d`。使用发行镜像时设 `OPENGAMEBOX_IMAGE=ghcr.io/moyoez/opengamebox-studio:<v标签>`，执行 `docker compose pull studio` 和 `docker compose up -d --no-build`。两种方式都把 `studio-data` 挂到 `/data`。
 3. 主机直接运行：`npm --prefix web ci && npm --prefix web run build && go build -o opengamebox ./cmd/studio`，然后 `OPENGAMEBOX_DATABASE_URL=file:opengamebox.db ./opengamebox`。
 4. 插件：把 `.wasm` 放进 `pluginDir`，在 `plugins` 里登记后重启。
 
 ### 14.2 runner（本机运行）
 
 1. 安装 Agent 本体，完成 Agent 自己的登录和 MCP 配置。
-2. 主核心自带的 runner（`localRunner`，14.10）不用另外部署。其他机器 `go build -o opengamebox-runner ./cmd/runner`，按 14.10 `register` 后 `run` 或 `service install`。runner 主动连主核心，不需要开放端口。
+2. 主核心自带的 runner（`localRunner`，14.10）不用另外部署。其他机器从同版本 Release 下载独立 runner，按 14.10 `register` 后 `run` 或 `service install`。runner 主动连主核心，不需要开放端口。
 
 ### 14.3 Harness（gVisor 隔离运行）
 
@@ -903,8 +909,10 @@ opengamebox-runner run   # 读 register 写的 runner.yaml，见 14.10
 - `hello` 增加三项探测结果，主核心经 `GET /v1/harnesses` 原样返回：
   - `platform`：如 `Windows x64`、`Linux 6.6（WSL2）`。
   - `sandboxes`：`["local"]`，或在检测到 `podman` 且 `podman info` 的运行时列表里有 `runsc` 时为 `["local","isolated"]`。
-  - `installed`：这台机器上已就绪的预设，如 `["codex","claude-code","deepseek"]`。判断条件是预设的启动程序在 PATH 上，且家目录下有该 Agent 的登录目录：`codex` 为 `npx` 加 `~/.codex`，`claude-code` 为 `npx` 加 `~/.claude`，`deepseek` 为 `dsh` 加 `~/.dsh/llm-deepseek`。向导在 Harness 卡片里把尚未登记的预设列成一键添加；离线时为空数组。
-- 收到 `config` 后，Harness 对每个 Agent 执行一次 `initialize` 加 `session/new`，把 `modes.availableModes` 作为 `agents[].modes: [{"id","name"}]` 上报，向导据此让作者选规划模式和执行模式。探测失败时该 Agent 不在 `agents` 里，并在 Harness 日志里写明原因。
+  - `installed`：可添加的预设，不代表已就绪。Codex 和 Claude Code 依赖 `npx` 及各自的登录目录，DeepSeek 只要求 PATH 中能找到 `dsh`。离线时为空数组。
+- `config` 带 `configId`。配置下发后 `GET /v1/harnesses` 对该 runner 返回 `probing: true`，清空上一次的结果。runner 用 ACP `initialize` 和 `session/new` 探测，上报同一 `configId` 的 `hello`，`agents` 只列成功项，`probeErrors` 按 Agent ID 给出失败原因。主核心接收后清除 `probing`，只向管理员返回错误详情。
+- `dsh` 没有登录也能创建 ACP 会话。本机和本机容器预设还检查 runner 的 `DEEPSEEK_API_KEY` 或 `$DSH_HOME/.credentials.yaml` 中的 DeepSeek 凭据（`DSH_HOME` 默认为 `~/.dsh`）。凭据留在 runner 上。探测不生成内容，也不验证 Key 余额。
+- `dsh` 查询模型列表时可能返回 HTTP 401 又列出内置模型。runner 从探测日志识别被拒的 API Key 或 Account 来源，移除该来源的模型。没有可用模型时记入 `probeErrors`；仍有其他来源时，`agents[].modelWarning` 返回提示，不传原始日志。原来的默认模型不可用时 `options[].current` 为空，作者须明确选择可用模型才能发送，审核会话也使用本轮选项。
 
 **预设**
 
@@ -912,6 +920,7 @@ opengamebox-runner run   # 读 register 写的 runner.yaml，见 14.10
 | --- | --- | --- |
 | `codex` | `npx -y @agentclientprotocol/codex-acp@2.12.1` | `localhost/opengamebox-codex:1` |
 | `claude-code` | `npx -y @agentclientprotocol/claude-agent-acp@0.113.0` | `localhost/opengamebox-claude:1` |
+| `deepseek` | `dsh --profile acp` | `localhost/opengamebox-deepseek:1` |
 | `custom` | 作者填写 | 不支持隔离运行，向导里只能选本机 |
 
 - 隔离运行时，镜像不存在就由 Harness 用 `config/sandbox/Containerfile`（随 Harness 发布）构建。构建参数 `AGENT_PACKAGE` 取预设的 npm 包，凭据目录按预设挂载：Codex 挂 `~/.codex`，Claude 挂 `~/.claude`，都是读写挂载。Agent 要在这个目录里写状态库和刷新后的令牌，只读挂载时 Codex 启动即退出。
@@ -925,7 +934,8 @@ opengamebox-runner run   # 读 register 写的 runner.yaml，见 14.10
 
 | 请求 | 鉴权 | 说明 |
 | --- | --- | --- |
-| `GET /v1/setup` | 无 | 返回 `{"completed","hasAdmin","settings"}`。`settings` 为 `{"plugins":{"auth-github":{"enabled","config":{…}}},"harnesses":[{"id","name","agents":[{"id","name","preset","command","sandbox","permission","modes":{"plan","execute"}}]}],"tunnel":…}`，取自当前实例设置。`tunnel` 为 `{"provider":"quick"}`、`{"provider":"cloudflared"|"ngrok","command","publicUrl"}` 或 `null`；全新实例默认 `{"provider":"quick"}`。 |
+| `GET /v1/setup` | 无 | 返回 `{"completed","hasAdmin","localCore","settings"}`。只读 `localCore` 为同机 runner 的 `http://127.0.0.1:<监听端口>`。`settings` 为 `{"plugins":{"auth-github":{"enabled","config":{…}}},"harnesses":[{"id","name","agents":[{"id","name","preset","command","sandbox","permission","modes":{"plan","execute"}}]}],"tunnel":…}`，取自当前实例设置。`tunnel` 为 `{"provider":"quick"}`、`{"provider":"cloudflared"|"ngrok","command","publicUrl"}` 或 `null`；全新实例默认 `{"provider":"quick"}`。 |
+| `PUT /v1/setup?probe=1` | 管理员会话 | 保存设置并让在线 runner 重新探测，即使 Agent 配置没变。普通保存只下发有变化的 Agent 配置。 |
 | `POST /v1/setup/admin` | 无，仅 `hasAdmin=false` 时可用，否则 409 | 请求体 `{"name","username","password"}`。通过 `auth-local` 建本地账号，作者名用 `name`，标记为管理员，签发会话 Cookie，返回 201 和作者。 |
 | `PUT /v1/setup` | 管理员会话 | 请求体即 `settings`。写回实例设置的 YAML：`plugins` 里 `enabled=false` 的插件名加 `~` 前缀保留配置；`auth-local` 始终启用。Harness 登记立即生效（`GET /v1/harnesses` 马上反映），插件在主核心重启后生效；隧道设置有变化时立即停掉原隧道并启动新的，启动失败时设置不保存、原来的隧道继续运行，返回 502 `公开链接没能启动，设置没有保存：<原因>`，找不到程序时原因为 `这台机器上找不到 <程序>，先安装它并加入 PATH`。隧道启动不了（包括主核心启动时）或运行中自行退出都不让主核心退出，主核心记下原因，`GET /v1/tunnel` 返回 502；隧道设置没变时 `PUT /v1/setup` 不会重启它，重新连接用 `POST /v1/setup/tunnel`。返回 200 和最新状态。 |
 | `POST /v1/setup/complete` | 管理员会话 | 设置 `completed=true`，返回 200 和最新状态。 |
@@ -935,7 +945,8 @@ opengamebox-runner run   # 读 register 写的 runner.yaml，见 14.10
 
 - `Author` 增加 `Admin bool`。第一个通过向导创建的作者是管理员，`GET /v1/auth/me` 和 `/v1/authors` 都带上 `admin` 字段。
 - `completed` 存在 `settings` 表另一行 `name=setup`（值为 `completed`）。**已有实例升级时，只要已有作者就视为已完成**，并把 id 最小的作者设为管理员，所以 8080 现有实例不会被打回向导。
-- `config/studio.yaml` 默认只登记 `local-dev`，向导第三步可以增删 Harness 和其中的 Agent，见 14.4。向导里的 Harness 启动命令由前端按当前地址生成。
+- 向导在 Agent 和确认步骤轮询 `GET /v1/harnesses`，根据 `registered`、`online`、`probing` 和实际 `agents` 区分未注册、离线、探测中、在线但无可用 Agent、已就绪。无就绪项时可以返回配置或明确跳过，只能创建游戏、试玩模板，不能发起 AI 制作或新建终端。
+- 同机注册使用 `localCore`，Docker 可改为宿主机映射地址。异地注册填可达的固定地址，临时公开链接由用户明确选择。浏览器分享和发布地址不随选择改变。
 - 实例设置写库时一并处理旧库升级：库里的 YAML 缺少新字段时，用 `config/studio.yaml` 里的对应字段补齐后写回，不再因旧库启动失败（8080 替换时遇到过）。
 
 ### 14.6 运行环境：本机、Docker、gVisor、远程服务器
@@ -1000,7 +1011,7 @@ Agent 的 `sandbox` 取值扩展为四种，向导第三步用分段选项选择
 | 角色 | 是什么 | 运行在 |
 | --- | --- | --- |
 | server | 主核心 `cmd/studio`，存数据、派任务，不跑 Agent | 服务器 |
-| runner | `opengamebox-runner`（`cmd/runner`），即 Harness：领任务，拉起 Agent，git、构建、上传产物 | 服务器，或装好 Git、Node.js 和 Agent 的 Linux 机器 |
+| runner | `opengamebox-runner`（`cmd/runner`），即 Harness：领任务，拉起 Agent，git、构建、上传产物 | Windows、Linux、macOS，均提供 amd64 和 arm64 发行包 |
 | client | 浏览器，或桌面端选「远程服务器」 | 作者的电脑 |
 
 桌面端选「这台电脑」时，同一进程里是 client、server 和自带的 runner，Git、Node.js 和 Agent 由使用者自己装好。
@@ -1016,18 +1027,19 @@ Agent 的 `sandbox` 取值扩展为四种，向导第三步用分段选项选择
 **CLI**：
 
 ```sh
-opengamebox-runner register --core <服务端对外地址> --token <令牌> [--id <id>] [--name <名称>] [--work-dir <目录>] [--config <路径>]
-opengamebox-runner run [--config <路径>]
-opengamebox-runner service install [--config <路径>]
+opengamebox-runner register --core <可达地址> --token <令牌> [--agent <预设>] [--id <id>] [--name <名称>] [--work-dir <目录>] [--config <路径>]
+opengamebox-runner run [--core <本次地址>] [--config <路径>]
+opengamebox-runner service install [--config <路径>] [--env-file <路径>]
 ```
 
 - `register`：先打印环境预检（Git、Node.js 和 14.3 的 gVisor 各项），没有 Git 时退出；再用 14.4 的 `installed` 判断找出已安装的预设，发 `POST /v1/harness-registrations`（`{"token","id","name","agents":[…]}`），把 `{core,id,workDir,key}` 写进 `--config`（默认 `$XDG_CONFIG_HOME/opengamebox-runner/runner.yaml`，权限 0600，示例见 `config/runner.yaml`）。`--id` 默认取主机名转小写、非字母数字换成连字符，`--name` 默认主机名，`--work-dir` 默认 `$XDG_CACHE_HOME/opengamebox-runner`。
-- `run`：读 runner.yaml 连主核心工作，断线即退出，由 systemd 重新拉起。
-- `service install`：只支持 Linux。root 写 `/etc/systemd/system/opengamebox-runner.service`，其他用户写 `~/.config/systemd/user/` 下的用户单元，`Restart=always`，带上当时的 `HOME` 和 `PATH`（npm、nvm 装的 Agent 在里面），然后 `daemon-reload` 并 `enable --now`。用户单元要退出登录后继续运行，需要 `loginctl enable-linger`。Windows 暂不提供独立 runner。
+- `--agent deepseek` 只为新 runner 登记 DeepSeek，省略时自动检测。指定未安装的预设会在使用令牌前报错。接管已有配置的 ID 保留原 Agent 列表。
+- `run`：默认读 `runner.yaml`。临时隧道换地址时 `--core` 仅覆盖这次启动，不改密钥；拉取代码前同步已有仓库的 `origin`。断线即退出。
+- `service install`：只支持 Linux。root 写 `/etc/systemd/system/opengamebox-runner.service`，其他用户写 `~/.config/systemd/user/` 下的用户单元，保留 `HOME` 和 `PATH`。`--env-file` 指向 runner 本机的 systemd `EnvironmentFile`，按需设置 `DEEPSEEK_API_KEY` 和 `DSH_HOME`，单元只写文件路径。服务 `Restart=always`，用户单元退出登录后继续运行需要 `loginctl enable-linger`。
 
 **注册**：`POST /v1/harness-registrations` 不要会话，凭令牌。
 
-- `id` 只能是 `[a-z0-9-]+`，`name` 非空；`id` 不在设置里时还要 `agents` 至少一个、不重复且都是已知预设。不满足返回 400 `Harness 需要 ID（小写字母、数字和连字符）和名称；新的 Harness 还需要至少一个不重复的 Agent 预设。`。
+- `id` 只能是 `[a-z0-9-]+`，`name` 非空；`agents` 不重复且都是已知预设。新 ID 需要至少一个预设，否则返回 400 并提示安装 Agent、检查 PATH。
 - 一个事务里：删掉令牌（不存在返回 401 `注册令牌无效或已经用过。`）；这个 `id` 已有密钥返回 409 `这个 Harness ID 已经注册了 runner。`；`id` 不在设置里时连同预设 Agent 追加进实例设置；在设置里时（如精靈里原有的 Harness、旧实例的 `local-dev`）保留它的 Agent，只发密钥。出错时事务回滚，令牌仍可用。
 - 新密钥是 32 字节随机数，主核心用主密钥 `{dataDir}/keys/runner_master`（32 字节，第一次用时生成，0600）做 AES-256-GCM 加密（附加数据 `key:<harnessId>`）后存进 `runnerkey.Key {harnessId, sealed, createdAt}` 表，明文只在这次响应里返回：`{"id","key":"<base64>"}`。
 - 实例设置里删掉某个 Harness 时，一并删掉它的密钥，要回来得重新注册。
@@ -1355,6 +1367,7 @@ Agent 用一组 MCP 工具在创作室里做作者能做的事，读写项目，
 
 | 日期 | 变更 | 涉及章节 |
 | --- | --- | --- |
+| 2026-12-20 | 公网 runner 沿用 WebSocket 密钥认证，任务和终端下发 `transfer`；新增 `localCore`、`probing`、`probeErrors`、`modelWarning`、`PUT /v1/setup?probe=1`；更新 DeepSeek 探测、runner CLI、独立发行包与容器部署说明 | 7.3、14.1、14.2、14.4、14.5、14.10 |
 | 2026-12-20 | 公开链接启动不了或运行中自行退出都不再让主核心退出：`GET /v1/tunnel` 返回 502 和原因；新增 `POST /v1/setup/tunnel` 重新连接，`PUT /v1/setup` 在隧道设置没变时不重启隧道；前端只在 503 时轮询 `/v1/tunnel` | 13、14.5 |
 | 2026-12-20 | 只改前端、不改接口：待发消息改为原位编辑后保存；每条消息下方常驻复制、分支和分享，Agent 回复写完后才显示 | 15.1、15.9 |
 | 2026-12-20 | 待发消息沿用上一轮的版本，`target` 允许单独指定 `baseVersionId`。保留文件草稿，重连时重新加入文档。允许导入不含试玩产物的源码包 | 4、5.3、15.9、15.16、15.24 |

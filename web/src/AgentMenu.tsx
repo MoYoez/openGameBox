@@ -3,6 +3,7 @@ import type { CSSProperties, ReactNode } from 'react'
 import '@material/web/ripple/ripple.js'
 import { Bot, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react'
 import { Switch } from './controls'
+import { harnessStatus } from './api'
 import type { AgentOption, Harness } from './api'
 
 function Option({ selected, disabled, onPick, children, detail }: { selected: boolean; disabled?: boolean; onPick: () => void; children: ReactNode; detail?: ReactNode }) {
@@ -60,8 +61,10 @@ export function AgentMenu({ harnesses, agentKey, model, effort, speed, picks, pe
   const menu = useRef<HTMLDivElement>(null)
   const pairs = harnesses.flatMap(harness => harness.agents.map(item => ({ harness, item, key: `${harness.id}/${item.id}` })))
   const agent = pairs.find(pair => pair.key === agentKey)
+  const selectedModel = model?.values.find(item => item.value === picks[model.id])
   // The menu has the models and effort; one level in lists every Agent under its Harness.
-  const [agents, setAgents] = useState(false)
+  const [showAgents, setAgents] = useState(false)
+  const agents = showAgents || !agent
 
   useEffect(() => {
     const element = menu.current!
@@ -81,17 +84,18 @@ export function AgentMenu({ harnesses, agentKey, model, effort, speed, picks, pe
   }, [])
 
   return <>
-    <button ref={trigger} type="button" className="picker model-picker" popoverTarget={id} disabled={!agent} aria-haspopup="menu" aria-label="Agent 与模型"
+    <button ref={trigger} type="button" className="picker model-picker" popoverTarget={id} disabled={pending || harnesses.length === 0} aria-haspopup="menu" aria-label="Agent 与模型"
       data-tip={agent ? `${agent.item.name}（${agent.harness.name}）` : undefined}>
       <md-ripple aria-hidden="true" />
       <span className="picker-value">{agent
-        ? <><b>{model ? model.values.find(item => item.value === picks[model.id])!.name : agent.item.name}</b>{effort && <small>{effort.values.find(item => item.value === picks[effort.id])!.name}</small>}</>
-        : pending ? '正在读取 Agent…' : '没有在线的 Agent'}</span>
+        ? <><b>{model ? selectedModel?.name ?? '请选择模型' : agent.item.name}</b>{effort && <small>{effort.values.find(item => item.value === picks[effort.id])!.name}</small>}</>
+        : pending ? '正在读取 Agent…' : harnesses.some(item => item.probing) ? '正在探测 Agent…' : '没有可用的 Agent'}</span>
       <ChevronDown className="picker-caret" size={14} aria-hidden="true" />
     </button>
     <div ref={menu} id={id} className="agent-menu popover-surface" popover="auto" role="menu" aria-label="Agent 与模型">
       <div key={agents ? 'agents' : 'root'} className="menu-level" data-depth={agents ? 1 : 0}>
       {!agents && <>
+        {agent?.item.modelWarning && <p className="runner-note">{agent.item.modelWarning}</p>}
         {model && <section className="agent-menu-models" role="listbox" aria-label="模型">
           {[...new Set(model.values.map(item => item.group))].map(group => <div key={group ?? ''} role="group" className="picker-group">
             {group && <p className="picker-group-label">{group}</p>}
@@ -105,9 +109,10 @@ export function AgentMenu({ harnesses, agentKey, model, effort, speed, picks, pe
         {agent && <NextRow icon={<Bot size={15} />} label="Agent" value={`${agent.item.name}（${agent.harness.name}）`} onOpen={() => setAgents(true)} />}
       </>}
       {agents && <>
-        <BackRow label="Agent" onBack={() => setAgents(false)} />
+        {agent && <BackRow label="Agent" onBack={() => setAgents(false)} />}
         {harnesses.map(harness => <div key={harness.id} role="group" className="picker-group">
-          <p className="picker-group-label">{harness.name}<span className="live-dot" data-live={harness.online ? 'open' : 'closed'}>{harness.online ? '在线' : '离线'}</span></p>
+          <p className="picker-group-label">{harness.name}<span className="live-dot" data-live={harness.online ? 'open' : 'closed'}>{harnessStatus(harness)}</span></p>
+          {Object.entries(harness.probeErrors ?? {}).map(([id, reason]) => <p key={id} className="error probe-error">{id}：{reason}</p>)}
           {harness.agents.map(item => <Option key={item.id} selected={`${harness.id}/${item.id}` === agentKey} disabled={!harness.online}
             onPick={() => { onAgent(`${harness.id}/${item.id}`); setAgents(false) }}>{item.name}</Option>)}
         </div>)}

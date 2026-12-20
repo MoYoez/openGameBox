@@ -294,6 +294,7 @@ func (r *runner) work(ctx context.Context, a wire.Assignment, result *wire.Repor
 		start = a.Input.SubjectID
 	}
 	task := &execution{r: r, ctx: ctx, task: a, agent: agent, stopped: make(chan struct{})}
+	repo := coreRepo{r.core.JoinPath(a.Repo).String(), a.Transfer}
 	r.mu.Lock()
 	r.running = task
 	r.mu.Unlock()
@@ -301,7 +302,7 @@ func (r *runner) work(ctx context.Context, a wire.Assignment, result *wire.Repor
 		if task.remote, err = r.remoteHost(agent); err != nil {
 			return "", err
 		}
-		if task.dir, err = r.remoteCheckout(ctx, task.remote, a.WorkDir, a.ProjectID, a.Repo, fmt.Sprintf("%d-%d", a.ProjectID, a.ID), start); err != nil {
+		if task.dir, err = r.remoteCheckout(ctx, task.remote, a.WorkDir, a.ProjectID, repo, fmt.Sprintf("%d-%d", a.ProjectID, a.ID), start); err != nil {
 			return "", err
 		}
 		defer func() { err = errors.Join(err, task.remote.remove(context.WithoutCancel(ctx), task.dir)) }()
@@ -311,7 +312,7 @@ func (r *runner) work(ctx context.Context, a wire.Assignment, result *wire.Repor
 			return "", e
 		}
 		task.dir = filepath.Join(space, "tasks", strconv.FormatUint(a.ID, 10))
-		if e := r.checkout(ctx, space, a.ProjectID, a.Repo, task.dir, start); e != nil {
+		if e := r.checkout(ctx, space, a.ProjectID, repo, task.dir, start); e != nil {
 			return "", e
 		}
 		defer func() {
@@ -511,7 +512,7 @@ func (t *execution) uploadOutput(ctx context.Context, url, output string) error 
 		rd, wr := io.Pipe()
 		defer rd.Close()
 		go func() { wr.CloseWithError(archive(wr, dir)) }()
-		return upload(ctx, url, rd)
+		return t.upload(ctx, url, rd)
 	}
 	dir := path.Join(t.dir, output)
 	pack := t.remote.command(ctx, "tar -czf - -C "+shellQuote(dir)+" .")
@@ -524,7 +525,7 @@ func (t *execution) uploadOutput(ctx context.Context, url, output string) error 
 	if err = pack.Start(); err != nil {
 		return err
 	}
-	err = upload(ctx, url, body)
+	err = t.upload(ctx, url, body)
 	if waitErr := pack.Wait(); waitErr != nil {
 		return errors.Join(err, t.remote.failure(stderr.String(), waitErr))
 	}
@@ -566,12 +567,13 @@ func archive(out io.Writer, dir string) error {
 	})
 	return errors.Join(err, tw.Close(), gz.Close())
 }
-func upload(ctx context.Context, url string, body io.Reader) error {
+func (t *execution) upload(ctx context.Context, url string, body io.Reader) error {
 	req, e := http.NewRequestWithContext(ctx, "PUT", url, body)
 	if e != nil {
 		return e
 	}
 	req.Header.Set("Content-Type", "application/gzip")
+	req.Header.Set("Authorization", "Bearer "+t.task.Transfer)
 	res, e := http.DefaultClient.Do(req)
 	if e != nil {
 		return e

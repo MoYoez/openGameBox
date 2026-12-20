@@ -70,12 +70,5 @@ export function TunnelPrompt({ title = '这个链接只有这台电脑能打开'
   </section>
 }
 
-// useStudioAddress is where other machines reach this studio: its public link, the share address, or this page.
-export function useStudioAddress() {
-  const tunnel = useQuery(tunnelQuery)
-  const setup = useQuery({ queryKey: setupKey, queryFn: getSetup })
-  return tunnel.data?.publicUrl ?? (setup.data?.settings.shareUrl || location.origin)
-}
-
 // loopback reports whether an address only opens on this machine.
 export const loopback = (address: string) => ['localhost', '127.0.0.1', '[::1]'].includes(new URL(address).hostname)

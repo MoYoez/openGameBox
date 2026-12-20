@@ -20,7 +20,7 @@ function AgentsPanel() {
   const [draft, setDraft] = useState<SetupHarness[]>()
   const harnesses = draft ?? setup.data?.settings.harnesses ?? []
   const save = useMutation({
-    mutationFn: () => saveSetup({ ...setup.data!.settings, harnesses }),
+    mutationFn: () => saveSetup({ ...setup.data!.settings, harnesses }, true),
     onSuccess: next => { client.setQueryData(setupKey, next); setDraft(undefined); client.invalidateQueries({ queryKey: harnessesKey }) },
   })
   if (!setup.data) return null

@@ -1,9 +1,9 @@
 // opengamebox-runner is the worker of an openGameBox studio: the Harness that takes tasks and runs
 // Agents on this machine.
 //
-//	opengamebox-runner register --core <studio address> --token <token>  check this machine, register it, write runner.yaml
-//	opengamebox-runner run                                                connect and work
-//	opengamebox-runner service install                                    keep run going under systemd (Linux)
+//	opengamebox-runner register --core <address> --token <token> [--agent <preset>]
+//	opengamebox-runner run [--core <address>]
+//	opengamebox-runner service install [--env-file <path>] (Linux)
 package main
 
 import (
@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/MoYoez/openGameBox/internal/harness"
@@ -47,16 +48,21 @@ func main() {
 	case os.Args[1] == "run":
 		flags := flag.NewFlagSet("run", flag.ExitOnError)
 		path := flags.String("config", defaultConfig, "runner.yaml written by register")
+		core := flags.String("core", "", "use this studio address for this run, e.g. after a Quick Tunnel restart")
 		flags.Parse(os.Args[2:])
 		var cfg harness.Config
 		if cfg, err = harness.LoadConfig(*path); err == nil {
+			if *core != "" {
+				cfg.Core = *core
+			}
 			err = harness.Run(ctx, cfg)
 		}
 	case os.Args[1] == "service" && len(os.Args) > 2 && os.Args[2] == "install":
 		flags := flag.NewFlagSet("service install", flag.ExitOnError)
 		path := flags.String("config", defaultConfig, "runner.yaml written by register")
+		envFile := flags.String("env-file", "", "systemd EnvironmentFile on the runner machine")
 		flags.Parse(os.Args[3:])
-		err = installService(*path)
+		err = installService(*path, *envFile)
 	default:
 		err = fmt.Errorf("%s", usage)
 	}
@@ -78,6 +84,7 @@ func register(ctx context.Context, args []string, defaultConfig string) error {
 	flags := flag.NewFlagSet("register", flag.ExitOnError)
 	core := flags.String("core", "", "studio address this machine can reach")
 	token := flags.String("token", "", "registration token from the studio")
+	agent := flags.String("agent", "", "register just this installed preset: deepseek, codex or claude-code")
 	id := flags.String("id", strings.Trim(notID.ReplaceAllString(strings.ToLower(host), "-"), "-"), "Harness ID, an ID already in the studio's settings to take it over")
 	name := flags.String("name", host, "Harness name shown in the studio")
 	workDir := flags.String("work-dir", filepath.Join(cache, "opengamebox-runner"), "where repositories and worktrees live")
@@ -103,6 +110,12 @@ func register(ctx context.Context, args []string, defaultConfig string) error {
 	}
 	agents := harness.InstalledAgents()
 	fmt.Printf("  已安装的 Agent：%s\n", strings.Join(agents, "、"))
+	if *agent != "" {
+		if !slices.Contains(agents, *agent) {
+			return fmt.Errorf("未检测到指定的 Agent %q，请检查预设名和这台机器的安装环境", *agent)
+		}
+		agents = []string{*agent}
+	}
 	key, err := harness.Register(ctx, *core, *token, *id, *name, agents)
 	if err != nil {
 		return fmt.Errorf("注册失败：%w", err)
@@ -117,7 +130,7 @@ func register(ctx context.Context, args []string, defaultConfig string) error {
 
 // installService writes a systemd unit that keeps run going and starts it: a system unit for root,
 // a user unit otherwise. The unit keeps this shell's PATH, where Agents installed by npm or nvm live.
-func installService(path string) error {
+func installService(path, envFile string) error {
 	if runtime.GOOS != "linux" {
 		return fmt.Errorf("service install 只支持 Linux 上的 systemd")
 	}
@@ -127,6 +140,18 @@ func installService(path string) error {
 	}
 	if _, err = harness.LoadConfig(config); err != nil {
 		return err
+	}
+	var environment string
+	if envFile != "" {
+		file, err := filepath.Abs(envFile)
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(file); err != nil {
+			return err
+		}
+		// EnvironmentFile takes a single absolute path, not a shell word.
+		environment = "EnvironmentFile=" + strings.ReplaceAll(file, "%", "%%") + "\n"
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -153,12 +178,12 @@ Wants=network-online.target
 ExecStart=%q run --config %q
 Restart=always
 RestartSec=5
-Environment=HOME=%s
-Environment=PATH=%s
-
+Environment=%q
+Environment=%q
+%s
 [Install]
 WantedBy=%s
-`, exe, config, home, os.Getenv("PATH"), target)
+`, exe, config, "HOME="+home, "PATH="+os.Getenv("PATH"), environment, target)
 	if err = os.MkdirAll(unitDir, 0755); err != nil {
 		return err
 	}

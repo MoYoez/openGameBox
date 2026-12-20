@@ -19,29 +19,38 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/MoYoez/openGameBox/internal/auth"
 	"github.com/MoYoez/openGameBox/internal/settings"
 	"github.com/bytedance/sonic"
 	"github.com/gin-gonic/gin"
 )
 
-// Browser APIs already enforce sessions. The tunnel also puts the private Git and
-// Harness endpoints on its public host, where they require the same session.
-func publicMachineRoutes(publicURL *atomic.Pointer[url.URL], identity *auth.Service) gin.HandlerFunc {
+// The socket authenticates with the registered runner key. Its transfers have
+// their own short-lived credentials; public browser requests still need a login.
+func (s *setup) publicMachineRoutes(c *gin.Context) {
+	path := c.Request.URL.Path
+	if !strings.HasPrefix(path, "/git/") && !strings.HasPrefix(path, "/harness/") {
+		return
+	}
+	if c.FullPath() == "/harness/v1/connect" {
+		return
+	}
+	if token, ok := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer "); ok {
+		s.rooms.AuthorizeTransfer(c, token)
+		return
+	}
+	s.mu.Lock()
+	share := s.cfg.ShareURL
+	s.mu.Unlock()
+	public := s.tunnel.public.Load()
+	fixed, err := url.Parse(share)
 	matches := func(host string) bool {
 		u := url.URL{Host: strings.TrimSpace(host)}
-		public := publicURL.Load()
-		return public != nil && strings.EqualFold(u.Hostname(), public.Hostname())
+		return public != nil && strings.EqualFold(u.Hostname(), public.Hostname()) ||
+			err == nil && fixed.Hostname() != "" && strings.EqualFold(u.Hostname(), fixed.Hostname())
 	}
-	return func(c *gin.Context) {
-		path := c.Request.URL.Path
-		if !strings.HasPrefix(path, "/git/") && !strings.HasPrefix(path, "/harness/") {
-			return
-		}
-		forwarded, _, _ := strings.Cut(c.GetHeader("X-Forwarded-Host"), ",")
-		if matches(c.Request.Host) || matches(forwarded) {
-			identity.Require(c)
-		}
+	forwarded, _, _ := strings.Cut(c.GetHeader("X-Forwarded-Host"), ",")
+	if matches(c.Request.Host) || matches(forwarded) {
+		s.auth.Require(c)
 	}
 }
 

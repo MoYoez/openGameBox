@@ -90,7 +90,6 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	identity := &auth.Service{DB: db, DataDir: repos.Dir, Entries: []auth.Entry{}}
 	public := newTunnel()
-	router.Use(publicMachineRoutes(&public.public, identity))
 	plugins, err := plugin.Load(ctx, cfg, identity, v1)
 	if err != nil {
 		return err
@@ -127,6 +126,7 @@ func Run(ctx context.Context, opts Options) error {
 	if err != nil {
 		return err
 	}
+	router.Use(setupState.publicMachineRoutes)
 	if err = rooms.Recover(); err != nil {
 		return err
 	}

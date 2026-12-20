@@ -45,7 +45,7 @@ func (s *Service) connect(c *gin.Context) {
 			log.Printf("Harness %s: %v", id, err)
 			return
 		}
-		p := &peer{ws: ws}
+		p := &peer{ws: ws, transfers: make(map[string]transfer)}
 		s.mu.Lock()
 		if !s.configured(id) {
 			s.mu.Unlock()
@@ -157,6 +157,7 @@ func (s *Service) receive(ctx context.Context, id string, p *peer, f wire.Frame)
 			}
 		}
 		p.agents = hello.Agents
+		p.probeErrors = hello.ProbeErrors
 		p.online = true
 		p.configPending = false
 		s.harnessesChanged()
@@ -225,6 +226,7 @@ func (s *Service) receive(ctx context.Context, id string, p *peer, f wire.Frame)
 		if err := s.finish(ctx, &t, r); err != nil {
 			return err
 		}
+		p.revoke(t.ID, 0)
 		p.assigned = 0
 		return s.dispatchNext(ctx, id)
 	case "task.update":

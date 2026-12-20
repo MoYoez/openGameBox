@@ -811,6 +811,7 @@ function ProjectStudio({ game }: { game: Project }) {
   const savedMode = permissionChoice[activeKey!]
   const permissionMode = savedMode && allowedModes.includes(savedMode) ? savedMode : allowedModes.includes(defaultPermission) ? defaultPermission : active?.agent.permission
   const agent: AgentChoice | undefined = active && { harnessId: active.harness.id, agentId: active.agent.id, options: picks, permissionMode }
+  const canSend = !!agent && (!model || !!picks[model.id])
 
   // After the first message the author is asked once whether to be notified when an Agent finishes.
   const [askNotify, setAskNotify] = useState(false)
@@ -985,10 +986,10 @@ function ProjectStudio({ game }: { game: Project }) {
   // A task ends before its version reaches the graph. Use its result directly, once per turn.
   const sentAfter = useRef(new Set<number>())
   useEffect(() => {
-    if (busy || paused || send.isPending || editingId !== undefined || previous?.state !== 'succeeded' || sentAfter.current.has(previous.id)) return
+    if (!canSend || busy || paused || send.isPending || editingId !== undefined || previous?.state !== 'succeeded' || sentAfter.current.has(previous.id)) return
     sentAfter.current.add(previous.id)
     sendQueued()
-  }, [busy, paused, send.isPending, editingId, previous?.id, previous?.state])
+  }, [canSend, busy, paused, send.isPending, editingId, previous?.id, previous?.state])
   // branch starts a conversation that copies this one up to a message and goes another way from there.
   const [copiedMessage, setCopiedMessage] = useState<number>()
   const branch = useMutation({ mutationFn: (message: number) => branchConversation(id, message), onSuccess: conv => { putConversation(conv); setConversation(conv.id) } })
@@ -1244,7 +1245,7 @@ function ProjectStudio({ game }: { game: Project }) {
                   result={built?.resultVersionId ? byId.get(built.resultVersionId) : undefined} waiting={reviewable(entry) && !built}
                   onCheckout={checkout} onOpenFile={openFileAt}
                   continued={messages.data.some(item => item.event?.kind === 'continue' && item.event.resumes === built?.id)}
-                  onContinue={overflowed(built) && !busy ? () => {
+                  onContinue={overflowed(built) && !busy && canSend ? () => {
                     if (progressTip) checkout(progressTip)
                     send.mutate({ text: continuePrompt, attachments: [], base: progressTip ?? headId, picked: [], mode: 'agent' })
                   } : undefined} />}
@@ -1306,7 +1307,7 @@ function ProjectStudio({ game }: { game: Project }) {
           { name: 'publish', description: '让 AI 判断这个游戏适合发布到哪种托管', run: () => setDraft({ id: Date.now(), text: publishPrompt }) },
           { name: 'share', description: '发布给别人玩，可以选择带不带金手指', run: () => publishDialog.current!.showModal() },
         ]}
-          header={<>{waiting.length > 0 && <QueueList items={waiting} paused={paused} busy={busy} pending={send.isPending} onPause={() => setPaused(!paused)} onSendNext={sendQueued}
+          header={<>{waiting.length > 0 && <QueueList items={waiting} paused={paused} busy={busy} pending={send.isPending} onPause={() => setPaused(!paused)} onSendNext={canSend ? sendQueued : undefined}
             editing={editingId} onEdit={editQueued} onCancelEdit={cancelEdit} onRemove={removeQueued} onMove={moveQueued} />}
           {branchChanges.length > 0 && hiddenChanges !== headId && <div className="change-bar">
           <Pencil size={14} /><span className="change-count">{branchChanges.length} 个文件已修改 <span className="diff"><ins>+{branchChanges.reduce((sum, change) => sum + change.added, 0)}</ins> <del>−{branchChanges.reduce((sum, change) => sum + change.removed, 0)}</del></span></span>
@@ -1318,7 +1319,7 @@ function ProjectStudio({ game }: { game: Project }) {
           onComment={(itemId, comment) => setPicked(list => list.map(item => item.id === itemId ? { ...item, comment } : item))}
           onRemovePicked={itemId => setPicked(list => list.filter(item => item.id !== itemId))}
           onStartPick={() => { focus('play'); setPicking(true) }}
-          skills={active?.agent.skills ?? []} imports={active?.agent.imports ?? []} ready={!!agent} pending={send.isPending}
+          skills={active?.agent.skills ?? []} imports={active?.agent.imports ?? []} ready={canSend} pending={send.isPending}
           error={send.isError ? send.error.message : undefined}
           busy={busy} editing={editingId !== undefined} onStop={stopTurn} draft={draft} onDraftApplied={() => setDraft(undefined)}
           onSend={async (message, attachments) => {

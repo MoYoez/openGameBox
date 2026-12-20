@@ -35,6 +35,9 @@ func (t *execution) download(ctx context.Context, url string) ([]byte, string, e
 	if err != nil {
 		return nil, "", err
 	}
+	if strings.HasPrefix(url, "/harness/") {
+		req.Header.Set("Authorization", "Bearer "+t.task.Transfer)
+	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, "", err

@@ -99,7 +99,8 @@ func (s *Service) startTerminal(c *gin.Context) {
 		return
 	}
 	p := s.peers[t.HarnessID]
-	err = wire.Send(p.ws, "terminal.start", wire.TerminalStart{TerminalID: t.ID, ProjectID: project, AgentID: t.AgentID, VersionID: sha, Shell: t.Shell, Size: input.Size, WorkDir: place.WorkDir, Server: server})
+	token := p.grant(t.HarnessID, transfer{project: project, terminal: t.ID})
+	err = wire.Send(p.ws, "terminal.start", wire.TerminalStart{TerminalID: t.ID, ProjectID: project, Transfer: token, AgentID: t.AgentID, VersionID: sha, Shell: t.Shell, Size: input.Size, WorkDir: place.WorkDir, Server: server})
 	if err != nil {
 		p.ws.Close()
 		api.Abort(c, err)
@@ -273,6 +274,7 @@ func (s *Service) terminalFrame(ctx context.Context, harness string, p *peer, f 
 	}
 	switch f.Type {
 	case "terminal.exit":
+		p.revoke(0, t.ID)
 		return s.exitTerminal(db, &t, in.ExitCode)
 	case "terminal.output":
 		out, err := os.OpenFile(s.logPath(t.ID), os.O_WRONLY|os.O_APPEND, 0644)
