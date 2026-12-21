@@ -4,8 +4,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import '@material/web/button/filled-button.js'
 import '@material/web/ripple/ripple.js'
 import { Check } from 'lucide-react'
-import { localLinkHint, loopback } from './address'
+import { linkFields, localLinkHint, loopback, privateLinkHint, privateNetwork, publicLink } from './address'
+import type { PublicLink } from './address'
 import { agentStatus, HarnessStep } from './SetupAgents'
+import { TunnelError, TunnelHelp } from './TunnelHelp'
+import { ForwardedAddress } from './TunnelPrompt'
 import { Choice, Switch } from './controls'
 import { createAdmin, finishSetup, harnessesKey, harnessStatus, listHarnesses, meKey, saveSetup, setupKey, tunnelQuery } from './api'
 import type { OwnTunnel, SetupSettings, SetupState } from './api'
@@ -26,6 +29,7 @@ export function SetupWizard({ state }: { state: SetupState }) {
   const client = useQueryClient()
   const [step, setStep] = useState(state.hasAdmin ? 1 : 0)
   const [settings, setSettings] = useState<SetupSettings>(state.settings)
+  const [link, setLink] = useState<PublicLink>(() => publicLink(state.settings))
   const [admin, setAdmin] = useState({ name: '', email: '', password: '' })
   const harnesses = useQuery({ queryKey: harnessesKey, queryFn: () => listHarnesses(), enabled: step === 2 || step === 4, refetchInterval: harnessPoll })
   const agents = settings.harnesses.flatMap<{ id: string; name: string; ready: boolean; label: string; error?: string; warning?: string }>(harness => {
@@ -35,11 +39,15 @@ export function SetupWizard({ state }: { state: SetupState }) {
   })
   const ready = agents.some(item => item.ready) && !harnesses.isError
   const signUp = useMutation({ mutationFn: () => createAdmin(admin), onSuccess: author => { client.setQueryData(meKey, author); client.setQueryData(setupKey, { ...state, hasAdmin: true }) } })
-  const save = useMutation({ mutationFn: (advance: boolean) => saveSetup(settings, !advance), onSuccess: (next, advance) => {
+  const save = useMutation({ mutationFn: (advance: boolean) => saveSetup(step === 3 ? { ...settings, ...linkFields(link) } : settings, !advance), onSuccess: (next, advance) => {
     client.setQueryData([...setupKey, 'admin'], next)
     client.setQueryData(setupKey, next)
     client.invalidateQueries({ queryKey: harnessesKey })
-    if (step === 3) client.invalidateQueries({ queryKey: tunnelQuery.queryKey })
+    if (step === 3) {
+      setSettings(next.settings)
+      setLink(publicLink(next.settings))
+      client.invalidateQueries({ queryKey: tunnelQuery.queryKey })
+    }
     if (advance) setStep(step + 1)
   } })
   const finish = useMutation({ mutationFn: finishSetup, onSuccess: next => { client.setQueryData(setupKey, next); client.invalidateQueries({ queryKey: meKey }) } })
@@ -78,6 +86,8 @@ export function SetupWizard({ state }: { state: SetupState }) {
                 onChange={event => setPlugin(item.id, { ...plugin(item.id), config: { ...plugin(item.id).config, [field.key]: event.target.value } })} />
               {field.key === 'issuer' && loopback(String(plugin(item.id).config.issuer ?? '')) &&
                 <span className="runner-note" role="status">这是本地地址，其他设备无法用它访问登录服务。</span>}
+              {field.key === 'issuer' && privateNetwork(String(plugin(item.id).config.issuer ?? '')) &&
+                <span className="runner-note" role="status">{privateLinkHint}</span>}
             </Field>)}</div>}
           </div>)}
         </div>
@@ -85,8 +95,8 @@ export function SetupWizard({ state }: { state: SetupState }) {
       {step === 2 && <HarnessStep harnesses={settings.harnesses} live={harnesses.data ?? []} localRunner={settings.localRunner} onChange={value => setSettings({ ...settings, harnesses: value })} />}
       {step === 3 && <>
         <h2>公开试玩链接</h2>
-        <p className="faint">默认用 Cloudflare 的匿名临时隧道，不需要账号，地址在每次启动时随机分配。需要固定地址时，再换成你自己的隧道。</p>
-        <TunnelFields tunnel={settings.tunnel} onChange={tunnel => setSettings({ ...settings, tunnel })} />
+        <p className="faint">临时链接不需要账号，重启后地址会变。已有穿透服务或反向代理时，选「自己的隧道」。</p>
+        <TunnelFields link={link} state={state} onChange={value => { setLink(value); save.reset() }} />
       </>}
       {step === 4 && <>
         <h2>确认并完成</h2>
@@ -97,16 +107,18 @@ export function SetupWizard({ state }: { state: SetupState }) {
               {item.error && <p className="error probe-error">{item.error}</p>}
               {item.warning && <p className="runner-note">{item.warning}</p>}
             </div>)}</dd>
-          <dt>公开链接</dt><dd>{!settings.tunnel ? '不公开' : settings.tunnel.provider === 'quick' ? '匿名临时链接（trycloudflare.com）' : <>
-            {settings.tunnel.provider}，{settings.tunnel.domain || '随机地址'}
-            {loopback(settings.tunnel.domain) && <p className="runner-note">{localLinkHint}</p>}
+          <dt>公开链接</dt><dd>{!link ? '不公开' : link.provider === 'quick' ? '匿名临时链接（trycloudflare.com）'
+            : link.provider === 'external' ? <>自有穿透：{link.address}{privateNetwork(link.address) && <p className="runner-note">{privateLinkHint}</p>}</> : <>
+            {link.provider}，{link.domain || '随机地址'}
+            {loopback(link.domain) && <p className="runner-note">{localLinkHint}</p>}
+            {privateNetwork(link.domain) && <p className="runner-note">{privateLinkHint}</p>}
           </>}</dd>
         </dl>
         {!ready && <p className="runner-note" role="status">当前没有可用的 Agent。仍可创建游戏、试玩模板，但暂时不能用 AI 制作或新建终端。</p>}
         <p className="faint">登录方式在主核心重启后生效，隧道和 Harness 登记保存后立即生效。</p>
       </>}
       {(step === 2 || step === 4) && harnesses.isError && <p className="error" role="alert">{harnesses.error.message}</p>}
-      {failure && <p className="error" role="alert">{failure.message}</p>}
+      {failure && (step === 3 ? <TunnelError message={failure.message} provider={link?.provider} /> : <p className="error" role="alert">{failure.message}</p>)}
       <div className="login-actions">
         {step === 2 && <button type="button" className="tool-button" disabled={save.isPending} onClick={() => save.mutate(false)}><md-ripple aria-hidden="true" />保存并探测 Agent</button>}
         {step > 1 && <button type="button" className="tool-button" onClick={() => setStep(step - 1)}><md-ripple aria-hidden="true" />上一步</button>}
@@ -118,33 +130,45 @@ export function SetupWizard({ state }: { state: SetupState }) {
   </section>
 }
 
-// TunnelFields picks how the studio is reached from outside: Cloudflare's anonymous link, the author's own
-// cloudflared or ngrok tunnel, or not at all. The wizard and the admin page both edit the setting with it.
-export function TunnelFields({ tunnel, onChange }: { tunnel: SetupSettings['tunnel']; onChange: (tunnel: SetupSettings['tunnel']) => void }) {
-  const mode = !tunnel ? 'none' : tunnel.provider === 'quick' ? 'quick' : 'own'
-  const own = tunnel && tunnel.provider !== 'quick' ? tunnel : undefined
+// The wizard and admin page share the same public link editor.
+export function TunnelFields({ link, state, onChange }: { link: PublicLink; state: SetupState; onChange: (link: PublicLink) => void }) {
+  const mode = !link ? 'none' : link.provider === 'quick' ? 'quick' : 'own'
+  const tool = link && link.provider !== 'quick' ? link : undefined
+  const own = tool?.provider === 'external' ? undefined : tool
   const set = (change: Partial<OwnTunnel>) => onChange({ ...own!, ...change })
   return <>
-    <Choice label="公开方式" value={mode} onChange={next => onChange(next === 'none' ? null : next === 'quick' ? { provider: 'quick' } : { provider: 'cloudflared', token: '', domain: '' })}
+    <Choice label="公开方式" value={mode} onChange={next => {
+      if (next !== mode) onChange(next === 'none' ? null : next === 'quick' ? { provider: 'quick' } : { provider: 'cloudflared', token: '', domain: '' })
+    }}
       options={[{ value: 'quick', label: '匿名临时链接' }, { value: 'own', label: '自己的隧道' }, { value: 'none', label: '不公开' }]} />
-    {own && <div className="setting-fields">
-      <Choice label="隧道工具" value={own.provider} onChange={provider => onChange({ provider, token: '', domain: '' })}
-        options={[{ value: 'cloudflared', label: 'cloudflared' }, { value: 'ngrok', label: 'ngrok' }]} />
-      {own.provider === 'cloudflared' ? <>
-        <Field label="Tunnel Token"><input type="password" required={!own.tokenSet} value={own.token} placeholder={own.tokenSet ? '已保存，不改可留空' : '在 Cloudflare Zero Trust 里创建隧道后复制'}
-          onChange={event => set({ token: event.target.value })} /></Field>
-        <Field label="对外域名"><input required value={own.domain} placeholder="play.example.com" onChange={event => set({ domain: event.target.value })} /></Field>
-      </> : <>
-        <Field label="Authtoken"><input type="password" required={!own.tokenSet} value={own.token} placeholder={own.tokenSet ? '已保存，不改可留空' : '在 ngrok 控制台的 Your Authtoken 页面复制'}
-          onChange={event => set({ token: event.target.value })} /></Field>
-        <Field label="固定域名（可选）"><input value={own.domain} placeholder="不填则使用 ngrok 分配的随机地址" onChange={event => set({ domain: event.target.value })} /></Field>
+    {link?.provider === 'quick' && <div className="tunnel-message faint">使用 Cloudflare 临时链接需要 cloudflared<TunnelHelp provider="quick" /></div>}
+    {!link && state.settings.shareUrl && <p className="runner-note">保存后会清空实例的分享地址。自行配置的穿透或反向代理需要手动关闭。</p>}
+    {tool && <div className="setting-fields tunnel-fields">
+      <div className="tunnel-message">
+        <Choice label="隧道工具" value={tool.provider} onChange={provider => {
+          if (provider !== tool.provider) onChange(provider === 'external' ? { provider, address: state.settings.shareUrl ?? '' } : { provider, token: '', domain: '' })
+        }} options={[{ value: 'cloudflared', label: 'cloudflared' }, { value: 'ngrok', label: 'ngrok' }, { value: 'external', label: '自有穿透' }]} />
+        <TunnelHelp key={tool.provider} provider={tool.provider} />
+      </div>
+      {tool.provider === 'external' && <ForwardedAddress address={tool.address} onChange={address => onChange({ ...tool, address })} localCore={state.localCore} />}
+      {own && <>
+        {own.provider === 'cloudflared' ? <>
+          <Field label="Tunnel Token"><input type="password" required={!own.tokenSet} value={own.token} placeholder={own.tokenSet ? '已保存，不改可留空' : '在 Cloudflare Zero Trust 里创建隧道后复制'}
+            onChange={event => set({ token: event.target.value })} /></Field>
+          <Field label="对外域名"><input required value={own.domain} placeholder="play.example.com" onChange={event => set({ domain: event.target.value })} /></Field>
+        </> : <>
+          <Field label="Authtoken"><input type="password" required={!own.tokenSet} value={own.token} placeholder={own.tokenSet ? '已保存，不改可留空' : '在 ngrok 控制台的 Your Authtoken 页面复制'}
+            onChange={event => set({ token: event.target.value })} /></Field>
+          <Field label="固定域名（可选）"><input value={own.domain ?? ''} placeholder="不填则使用 ngrok 分配的随机地址" onChange={event => set({ domain: event.target.value })} /></Field>
+        </>}
+        {loopback(own.domain) && <p className="runner-note" role="status">这是本地地址，请填写其他设备能访问的对外域名。</p>}
+        {privateNetwork(own.domain) && <p className="runner-note" role="status">{privateLinkHint}</p>}
+        <details className="advanced">
+          <summary>高级</summary>
+          <Field label="自定义启动命令"><input className="mono" value={own.command?.join(' ') ?? ''} placeholder="留空时按上面的配置自动生成"
+            onChange={event => set({ command: event.target.value ? event.target.value.split(' ').filter(Boolean) : undefined })} /></Field>
+        </details>
       </>}
-      {loopback(own.domain) && <p className="runner-note" role="status">这是本地地址，请填写其他设备能访问的对外域名。</p>}
-      <details className="advanced">
-        <summary>高级</summary>
-        <Field label="自定义启动命令"><input className="mono" value={own.command?.join(' ') ?? ''} placeholder="留空时按上面的配置自动生成"
-          onChange={event => set({ command: event.target.value ? event.target.value.split(' ').filter(Boolean) : undefined })} /></Field>
-      </details>
     </div>}
   </>
 }

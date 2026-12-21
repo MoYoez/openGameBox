@@ -50,6 +50,10 @@
 
 文件树、终端、Agent 对话和试玩区共用一个工作区。文件操作会留下提交，终端输出可以直接带进对话，对话也可以从任意消息分支。
 
+在桌面上，把组件标签拖到左侧栏就能停靠。点图标展开或收起，拖回分区即可移出。点击协作者头像，跟着对方看同一段对话、执行记录或代码。再点一次同一头像，就会回到自己的视图。手机上仍能共同编辑，不显示跟随入口。
+
+文件标签上的黄色描边表示改动还没保存。切换文件不会清除标记，保存或撤销到原文后描边消失。
+
 <p align="center">
   <img src="docs/media/files-terminal-branch.gif" alt="文件、终端和对话分支" width="720">
 </p>
@@ -100,6 +104,10 @@ flowchart TB
 5. 新建游戏，选一个模板，输入第一句玩法构想。
 
 桌面端需要 Git、Node.js 24 和至少一个已登录的 Agent。Windows 电脑没有 Git 时，可以下载带 MinGit 的压缩包版本。
+
+要更改运行位置，点头像 →「客户端设置」。可以调整本机端口和工作目录，或改为连接远程 Studio。保存后下次启动生效，不会切换当前项目或修改共享的 Agent 配置。
+
+连接远程 Studio 时填写根地址，点「测试连接」核对实例。保存和启动时也会检查，普通网页返回 HTTP 200 不算连通。掉线后顶栏会提示重连，保留当前项目、未发送的消息和未保存的代码。连接恢复后会自动同步，无需刷新页面。
 
 ### 2. Windows 压缩包
 
@@ -156,26 +164,23 @@ docker compose up --build -d
 
 ### 连接独立 runner
 
-在向导或管理后台的「Agent」页点「用命令注册 Harness」。按 runner 所在机器的系统和架构下载同版本的[发行包](https://github.com/MoYoez/openGameBox/releases)，解压到 `PATH` 中的目录。使用发行包只需要 Git、Node.js 24 和所选 Agent。如果版本还没有独立包，可在对应源码根目录执行 `go build -o opengamebox-runner ./cmd/runner`（Windows 输出名加 `.exe`）。
+在目标机器上准备好 Git、Node.js 24 和所选 Agent。在向导或管理后台的「Agent」页点「用命令注册 Harness」，先选 runner 的位置：
 
 - 主核心和 runner 在同一台机器：选择「主核心所在机器」。用 Docker 时确认端口是宿主机映射的端口。
-- 主核心在服务器，runner 在你的电脑：选择「另一台机器」，填电脑能访问的固定地址，或点击「使用公开链接」。runner 主动连接，不需要在电脑上开放端口。
+- 主核心在服务器，runner 在你的电脑：选择「另一台机器」，确认自动填入的公开地址，或手动填写这台电脑能访问的地址。`127.0.0.1` 指向运行命令的电脑；`10.x.x.x` 等内网地址要求这台电脑能访问相应内网。runner 主动连接，不需要在电脑上开放端口。
 
-例如，只注册 DeepSeek 时，在 runner 机器上执行向导生成的命令，然后启动：
+选 **macOS / Linux** 或 **Windows (PowerShell)**，把页面上的一条命令复制到目标机器执行。脚本会识别 x64 或 ARM64，下载、解压到 `~/.opengamebox/bin`，注册并在前台启动。macOS 和 Linux 用 `curl`、`tar`，Actions 构建还需要 `unzip`；Windows 用 `curl.exe` 和 PowerShell 的 `Expand-Archive`。不需要 GitHub CLI，也不修改 `PATH`。
 
-```sh
-opengamebox-runner register --core https://studio.example.com --token <一次性令牌> --agent deepseek
-opengamebox-runner run
-```
+- 发行版从同标签的 [GitHub Release](https://github.com/MoYoez/openGameBox/releases) 拉取。分支构建（含 Nightly）取同一次 Actions 的产物，本地源码构建取 `main` 最近一次成功的手动 Release 构建。Actions 公开产物经 `nightly.link` 下载。
+- 已安装独立 runner 的机器可选「使用 PATH 中已有的 runner」，跳过下载。只注册 DeepSeek Harness 时，选择该预设即可，命令会带上 `--agent deepseek`。
+- 命令中的令牌只能成功注册一次，下载失败不会消耗令牌。管理后台生成的命令用于整个实例；也可在个人资料、组织或游戏设置里生成专用命令。注册后，地址和长期密钥保存在用户配置目录的 `opengamebox-runner/runner.yaml`。
 
-不传 `--agent` 时，新 runner 会登记所有检测到的预设。注册会预检环境，并把地址和 runner 长期密钥写入用户配置目录的 `opengamebox-runner/runner.yaml`。令牌只能用一次，也可以给作者、组织或项目单独生成。
+以后启动无需再次注册。macOS / Linux 用 `~/.opengamebox/bin/opengamebox-runner run`，Windows PowerShell 用 `& "$HOME\.opengamebox\bin\opengamebox-runner.exe" run`。Quick Tunnel 重启后，可以在 `run` 后加 `--core https://新的地址` 临时连接。常驻服务请在 `runner.yaml` 中把 `core` 改为固定地址。
 
-Quick Tunnel 重启会换地址。用 `opengamebox-runner run --core https://新的地址` 临时连接，无需再次注册。常驻服务请在 `runner.yaml` 中把 `core` 改为固定地址。
-
-Linux 上可用 `opengamebox-runner service install` 代替前台运行。服务保留安装时的 `HOME` 和 `PATH`，不会自动保存当前终端的 Key。如果依赖 `DEEPSEEK_API_KEY` 或自定义 `DSH_HOME`，在 runner 本机准备环境文件（每行 `变量名=值`，权限 `0600`），再执行：
+Linux 上可用 `service install` 代替前台运行。服务保留安装时的 `HOME` 和 `PATH`，不会自动保存当前终端的 Key。如果依赖 `DEEPSEEK_API_KEY` 或自定义 `DSH_HOME`，在 runner 本机准备环境文件（每行 `变量名=值`，权限 `0600`），再执行：
 
 ```sh
-opengamebox-runner service install --env-file "$HOME/.config/opengamebox-runner/runner.env"
+~/.opengamebox/bin/opengamebox-runner service install --env-file "$HOME/.config/opengamebox-runner/runner.env"
 ```
 
 修改环境文件后重启服务，用户级用 `systemctl --user restart opengamebox-runner`，系统级去掉 `--user`。不要把 DeepSeek Key 填进 Studio、注册命令或仓库。
@@ -200,7 +205,9 @@ opengamebox-runner service install --env-file "$HOME/.config/opengamebox-runner/
 
 - **版本**：在「管理后台 → 实例设置」查看主核心的版本号、构建时间（UTC）和 Git 提交。「Agent」页显示每台在线 runner 自己上报的版本。Nightly 有单独标记，也会出现在启动日志里。
 - **登录**：本地账号默认启用；GitHub OAuth 和通用 OIDC 是 WASM 插件，在 `auth-github.config`、`auth-oidc.config` 里填 `clientId`、`clientSecret`（OIDC 另填 `issuer` 和 `allowedHosts`）。插件键名前加 `~` 表示停用。
-- **公开链接**：Cloudflare 匿名临时链接（需要 `cloudflared`）、自己的 cloudflared 或 ngrok 隧道，或者不公开、只填一个 `shareUrl`。在管理后台随时切换，保存后立即生效；隧道起不来或中途断开时创作室照常运行，在管理后台看原因并重新连接。
+- **成员与组织**：在「成员」按名称、邮箱或组织搜索，查看实例权限和组织角色。创建本地账号时可以直接入组。组织管理员也能从首页「我的组织 → 组织成员」添加已有账号、修改角色或移出成员。每个组织至少保留一位管理员。
+- **公开链接**：选择 Cloudflare 匿名临时链接、自己的 cloudflared 或 ngrok 隧道。点工具或错误旁的「？」查看 npm、系统包管理器和官方安装方法。需要在主核心所在机器上安装，修改 PATH 后重启 Studio。
+- **自有穿透**：已经用 frp、SakuraFRP 或反向代理转发 Studio 时，选「自己的隧道 → 自有穿透」，填写对外地址，如 `https://studio.example.com`。转发整个站点并支持 WebSocket。保存后，分享、发布和异地 runner 共用这个地址，Studio 不会再启动隧道程序。选择「不公开」不会替你关闭外部转发。
 - **Figma 导入**：在 Agent 的适配器里完成 Figma 授权，再给这个 Agent 设 `imports: [figma]`。
 
 ## 从源码构建

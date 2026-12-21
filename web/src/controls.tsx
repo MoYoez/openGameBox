@@ -1,5 +1,18 @@
+import { useState } from 'react'
 import '@material/web/ripple/ripple.js'
+import { Check, Copy } from 'lucide-react'
 import { Slider } from './Slider'
+
+export function CopyLine({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false)
+  return <div className="copy-line">
+    <code>{text}</code>
+    <button type="button" className="icon-action small" aria-label="复制" data-tip={copied ? '已复制' : '复制'}
+      onClick={() => navigator.clipboard.writeText(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500) })}>
+      <md-ripple aria-hidden="true" />{copied ? <Check size={14} /> : <Copy size={14} />}
+    </button>
+  </div>
+}
 
 export function Switch({ checked, disabled, label, onChange }: { checked: boolean; disabled?: boolean; label: string; onChange?: (checked: boolean) => void }) {
   return <button type="button" role="switch" className="switch" aria-checked={checked} aria-label={label} disabled={disabled}

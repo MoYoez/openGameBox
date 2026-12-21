@@ -112,6 +112,7 @@ type PluginData struct {
 
 // internal/projects，在现有 Project 上增加
 NextDraft uint64       `json:"-" gorm:"not null;default:1"`
+CoverURL  string       `json:"coverUrl,omitempty" gorm:"not null;default:''"`
 WorkDir   string       `json:"workDir" gorm:"not null;default:''"` // 见 4.2，空串用 Harness 自己的工作目录
 Server    *wire.Remote `json:"server" gorm:"serializer:json"`      // 见 4.2，null 表示在 Harness 所在机器上运行
 
@@ -269,6 +270,11 @@ type PermissionOption struct {
 
 现有接口不变，`GET /v1/projects/{id}` 和 `POST /v1/projects` 的返回增加 `currentVersionId`（main 的完整哈希）和 `updatedAt`，`Project` 模型相应增加 `UpdatedAt`。
 
+项目列表和详情的 `coverUrl` 是可选的相对地址。新建游戏用模板预览图；已有项目和导入的工程没有封面时不返回这个字段。
+
+- `PUT /v1/projects/{id}/cover`：项目编辑或管理员直接发送图片文件作为请求体，支持 PNG、JPEG、WebP、GIF，最大 5 MB。成功返回 200 和更新后的 `Project`，格式或大小不符返回 400。
+- `GET /v1/projects/{id}/cover`：按项目读取权限返回自选封面。每次上传后 `coverUrl` 带新的 `?v=` 参数。图片存放在 `{dataDir}/covers/{id}`，不加入 Git、导出包或 Agent 的对话附件。
+
 `PATCH /v1/projects/{id}`：改游戏名，请求体为 `{"name":"雾岭信使"}`，去掉首尾空白后为空返回 400 `游戏名称不能为空。`，成功返回 200 和项目，并推送 `project.updated`。前端在页头点游戏名即可修改，页头的「已保存 · 时间」取项目、消息、任务、提交里最新的时间。创建项目时在同一个请求里建仓库并提交初始版本，任一步失败返回 500，已写入的数据库记录随事务回滚。
 
 项目增加 `workDir`（字符串，默认空）：Harness 所在机器上这个项目的工作目录。`PATCH /v1/projects/{id}` 的请求体可以带 `name`、`workDir`、`server` 中的任意几项，只改带上的字段；三项都没有时返回 400 `请求里没有要修改的内容。`。`workDir` 去掉首尾空白后保存，空串表示用 Harness 自己的工作目录。主核心把它放进 `task.assign` 和 `terminal.start` 的 `workDir`（空时省略）。Harness 在该目录下放这个项目的 `repos/<项目>.git`、`tasks/<任务>`、`terminals/<终端>`，目录不存在时创建；不是这台机器上的绝对路径时任务失败，错误写明原因。`sandbox: remote` 的 Agent 仍用远程配置里的 `workDir`。前端在页头的「游戏设置」里修改。
@@ -388,6 +394,7 @@ type PermissionOption struct {
 | --- | --- |
 | `{dataDir}/repos/{projectId}.git` | bare 仓库，`git config http.receivepack true` |
 | `{dataDir}/artifacts/{projectId}/{commit}/` | 该提交的可试玩产物 |
+| `{dataDir}/covers/{projectId}` | 自选项目封面 |
 | `{dataDir}/targets/{taskId}.png` | 指哪改哪的画面截图 |
 
 主核心通过 `os/exec` 调用 `git` 命令。`/git/` 前缀下用标准库 `net/http/cgi` 运行 `git http-backend`，环境变量为 `GIT_PROJECT_ROOT={dataDir}/repos` 和 `GIT_HTTP_EXPORT_ALL=1`，Harness 通过它 clone、fetch 和 push。按约定，Harness 只推送 `refs/heads/draft/*`，main 只由主核心修改。容器基础镜像因此从 `scratch` 改为带 `git` 的 alpine。
@@ -772,7 +779,7 @@ Harness 断开时，它名下 `running` 的终端都改为 `exited`，`exitCode`
 | `PATCH /v1/auth/me` | 请求体 `{"name"}`，去掉首尾空白后为空返回 400，成功返回作者。 |
 | `PUT /v1/auth/me/avatar` | 请求体 `{"mime","data":"<base64>"}`，图片不超过 2 MB，存到 `{dataDir}/avatars/{authorId}.{扩展名}`，`avatarUrl` 为 `/v1/authors/{authorId}/avatar?v=<更新时间>`，成功返回作者。 |
 | `GET /v1/authors/{authorId}/avatar` | 返回头像图片。 |
-| `GET /v1/authors` | 全部作者 `[{"id","name","avatarUrl","identities"}]`，按 `id` 升序。前端账号菜单的「成员」弹窗用它列出作者，并在下方提供「添加本地账号」。 |
+| `GET /v1/authors` | 登录后读取全部作者，按 `id` 升序。实例管理员还会收到每个账号实际加入的 `memberships: [{orgId,name,role}]`，未加入时省略。组织管理员添加已有账号时从中排除已入组的成员。 |
 
 `Author` 模型增加 `AvatarPath string` 和 `UpdatedAt`。
 
@@ -781,7 +788,7 @@ Harness 断开时，它名下 `running` 的终端都改为 `exited`，`exitCode`
 | 路由 | 表单字段 | 说明 |
 | --- | --- | --- |
 | `POST /password` | `current`、`next` | 修改当前作者的本地密码。当前密码不对返回 401 `当前密码不正确。`。 |
-| `POST /users` | `username`、`password` | 创建一个本地账号，不切换当前会话。账号已存在返回 409。 |
+| `POST /users` | `email`、`password`、可选 `name` | 实例管理员创建本地账号，不切换当前会话。非实例管理员返回 403，账号已存在返回 409。 |
 
 插件需要知道当前请求是谁，宿主新增 `auth_current` 宿主函数，返回 `{"authorId","identities":[{"provider","subject"}]}`，没有会话时插件路由由宿主直接返回 401。前端只在当前作者有 `provider=local` 的身份时显示「修改密码」。
 
@@ -789,7 +796,7 @@ Harness 断开时，它名下 `running` 的终端都改为 `exited`，`exitCode`
 
 本地账号改为用邮箱注册和登录，不再使用用户名。
 
-- `auth-local` 的表单字段：`POST /register` 为 `name`、`email`、`password`；`POST /login` 为 `email`、`password`；`POST /users`（成员弹窗添加账号）为 `email`、`password`，名称默认取邮箱 `@` 前的部分。`subject` 取规范化后的邮箱（去掉首尾空白并转为小写），存储键为 `user:<邮箱>`。邮箱格式不对返回 400 `请填写有效的邮箱。`，已注册返回 409 `这个邮箱已经注册。`，登录失败返回 401 `邮箱或密码不正确。`。
+- `auth-local` 的表单字段：`POST /register` 为 `name`、`email`、`password`；`POST /login` 为 `email`、`password`；`POST /users` 见上表，`name` 去首尾空白后为空时取邮箱 `@` 前的部分。`subject` 取规范化后的邮箱（去掉首尾空白并转为小写），存储键为 `user:<邮箱>`。邮箱格式不对返回 400 `请填写有效的邮箱。`，已注册返回 409 `这个邮箱已经注册。`，登录失败返回 401 `邮箱或密码不正确。`。
 - `auth-local` 的 `config.registration` 为必填布尔值。为 `false` 时插件不登记 `POST /register`，登录入口不带 `registerUrl`，新账号只能由管理员通过 `POST /users` 添加。前端在「实例设置」里用「开放注册」开关修改，保存后重启实例生效。
 - 设置向导完成前一律不开放注册：`GET /v1/auth/entries` 不返回 `registerUrl`，插件登记的注册路由返回 403 `实例还没设置完成，暂不开放注册。`。这样管理员停在向导中途时，别人进不来也不会注册成普通成员后卡在「请用实例管理员账号继续设置」。
 - `POST /v1/setup/admin` 的请求体改为 `{"name","email","password"}`。
@@ -818,11 +825,12 @@ tunnel:
 | `ngrok` | `ngrok http <listen 端口> --authtoken <token>`，`domain` 非空时追加 `--url=<domain>` | `domain` 非空时为 `https://<domain>`；为空时轮询 `http://127.0.0.1:4040/api/tunnels`，取第一个 `public_url` |
 
 - `token` 只存在实例设置里，`GET /v1/setup` 返回时置为 `""`，并带上 `"tokenSet": true`，前端据此显示「已保存」，作者不改时不要求重新填写。
-- 不配置 `tunnel` 时不启动。
+- 向导、管理后台、分享和发布弹窗里的「自有穿透」写入 `tunnel: null` 和 `shareUrl`（HTTP 或 HTTPS 源地址，可带端口，不带路径）。这会停止原来的托管隧道，不启动新进程。外部转发由用户维护，需支持 WebSocket。`GET /v1/tunnel` 仍只报告托管进程，此时返回 404。选「不公开」清空 `shareUrl`，不会关闭外部转发。
+- 工具和启动错误旁的「？」提供 npm、系统包管理器、官方安装说明与验证命令。安装位置是主核心环境，不是 runner；Studio 不负责安装或修改 PATH。
 
 - `GET /v1/tunnel` 返回 `{"publicUrl"}`；未配置时返回 404；`quick` 还没拿到地址时返回 503 `公开链接正在建立。`；隧道没有运行时（程序启动不了，或运行中自行退出）返回 502 `公开链接没有运行：<原因>`，直到重新连接或换一种隧道设置。
 - `POST /v1/setup/tunnel`（管理员会话）按当前设置重新启动公开链接，返回 202；未配置时返回 404；启动不了返回 502 `公开链接没能启动：<原因>`。
-- 前端在试玩工具栏显示「复制公开链接」，复制 `{publicUrl}/play/{projectId}/{versionId}/`。未配置时不显示。
+- 试玩和新页面打开使用当前会话的 `/play/{projectId}/{versionId}/`。发给玩家的链接用对外地址和 `/p/{令牌}/`，见 15.21。
 - 隧道随 `PUT /v1/setup` 立即切换，不用重启主核心，失败时返回 502 且设置不保存，见 14.5。
 - 分享和发布对话框按实际链接的主机判断是否为本地地址（`127.0.0.1` 等 IPv4 回环地址、`localhost` 或 `[::1]`），是则提示只有运行创作室的设备能打开。实例管理员可以当场选「临时链接」（存 `tunnel: {provider: quick}`）、「ngrok」（存 `{provider: ngrok, token, domain}`）或「自有穿透」（SakuraFRP、frp 等，把对外地址存进 `shareUrl`），都是读出当前 `settings` 改这一项后 `PUT /v1/setup`，成功后前端重新读 `GET /v1/tunnel`；`/v1/tunnel` 返回 503 期间前端每 2 秒重读一次；返回 502 时提示框改为显示原因和「重新连接」（`POST /v1/setup/tunnel`）。其他作者只看到请管理员开启的说明。不新增接口。
 - 隧道把整个主核心暴露出去；`/p/{令牌}/` 不需要登录，`/play` 和其余接口仍按项目成员或分享令牌判断（见 15.21）。
@@ -839,7 +847,16 @@ tunnel:
 ### 14.2 runner（本机运行）
 
 1. 安装 Agent 本体，完成 Agent 自己的登录和 MCP 配置。
-2. 主核心自带的 runner（`localRunner`，14.10）不用另外部署。其他机器从同版本 Release 下载独立 runner，按 14.10 `register` 后 `run` 或 `service install`。runner 主动连主核心，不需要开放端口。
+2. 主核心自带的 runner（`localRunner`，14.10）不用另外部署。其他机器在「Agent」页选连接地址和平台，复制一条命令，在目标机器上执行。runner 主动连主核心，不需要开放端口。
+
+浏览器直接查询 GitHub：发行版按 `VITE_RELEASE_TAG` 取同标签 Release 的实际资源，分支构建按 `VITE_RUNNER_RUN_ID` 取同一次 Actions 产物，本地构建取 `main` 分支最近一次成功的手动 Release 工作流产物并显示提交号。缺包或已过期时显示原因，不生成自动安装命令。目标机器已有 runner 时可明确选择使用 `PATH` 中的程序。
+
+| 请求 | 鉴权 | 用途 |
+| --- | --- | --- |
+| `GET /install.sh` | 无 | macOS / Linux 用 `curl -fsSL` 拉取并交给 `sh -s --`，按 `uname` 选择系统和架构。 |
+| `GET /install.ps1` | 无 | Windows PowerShell 用 `curl.exe -fsSL` 拉取脚本，按 `OSArchitecture` 选择架构。 |
+
+两个脚本随主核心嵌入，走 runner 要连接的同一根地址。脚本按 `--release <标签>` 直接从 GitHub Release 下载平台包，或按 `--run <运行 ID>` 经 `nightly.link` 下载同次构建的外层 ZIP，再取出平台包。支持 amd64 和 arm64。程序解压到用户目录下的 `.opengamebox/bin`，不修改 `PATH`。脚本执行 `register`，成功后才执行 `run`，在前台运行。注册令牌只传给 `register`，不放进脚本或包的下载地址；令牌范围和单次使用规则见 14.10、14.11。
 
 ### 14.3 Harness（gVisor 隔离运行）
 
@@ -942,7 +959,7 @@ opengamebox-runner run   # 读 register 写的 runner.yaml，见 14.10
 | --- | --- | --- |
 | `GET /v1/setup` | 无 | 返回 `{"completed","hasAdmin","localCore","settings"}`。只读 `localCore` 为同机 runner 的 `http://127.0.0.1:<监听端口>`。`settings` 为 `{"plugins":{"auth-github":{"enabled","config":{…}}},"harnesses":[{"id","name","agents":[{"id","name","preset","command","sandbox","permission","modes":{"plan","execute"}}]}],"tunnel":…}`，取自当前实例设置。`tunnel` 为 `{"provider":"quick"}`、`{"provider":"cloudflared"|"ngrok","command","publicUrl"}` 或 `null`；全新实例默认 `{"provider":"quick"}`。 |
 | `PUT /v1/setup?probe=1` | 管理员会话 | 保存设置并让在线 runner 重新探测，即使 Agent 配置没变。普通保存只下发有变化的 Agent 配置。 |
-| `POST /v1/setup/admin` | 无，仅 `hasAdmin=false` 时可用，否则 409 | 请求体 `{"name","username","password"}`。通过 `auth-local` 建本地账号，作者名用 `name`，标记为管理员，签发会话 Cookie，返回 201 和作者。 |
+| `POST /v1/setup/admin` | 无，仅 `hasAdmin=false` 时可用，否则 409 | 请求体 `{"name","email","password"}`。通过 `auth-local` 建本地账号，作者名用 `name`，标记为管理员，签发会话 Cookie，返回 201 和作者。 |
 | `PUT /v1/setup` | 管理员会话 | 请求体即 `settings`。写回实例设置的 YAML：`plugins` 里 `enabled=false` 的插件名加 `~` 前缀保留配置；`auth-local` 始终启用。Harness 登记立即生效（`GET /v1/harnesses` 马上反映），插件在主核心重启后生效；隧道设置有变化时立即停掉原隧道并启动新的，启动失败时设置不保存、原来的隧道继续运行，返回 502 `公开链接没能启动，设置没有保存：<原因>`，找不到程序时原因为 `这台机器上找不到 <程序>，先安装它并加入 PATH`。隧道启动不了（包括主核心启动时）或运行中自行退出都不让主核心退出，主核心记下原因，`GET /v1/tunnel` 返回 502；隧道设置没变时 `PUT /v1/setup` 不会重启它，重新连接用 `POST /v1/setup/tunnel`。返回 200 和最新状态。 |
 | `POST /v1/setup/complete` | 管理员会话 | 设置 `completed=true`，返回 200 和最新状态。 |
 | `POST /v1/setup/harness-tokens` | 管理员会话 | 生成一次性注册令牌（14.10），返回 201 和 `{"token"}`。 |
@@ -952,7 +969,7 @@ opengamebox-runner run   # 读 register 写的 runner.yaml，见 14.10
 - `Author` 增加 `Admin bool`。第一个通过向导创建的作者是管理员，`GET /v1/auth/me` 和 `/v1/authors` 都带上 `admin` 字段。
 - `completed` 存在 `settings` 表另一行 `name=setup`（值为 `completed`）。**已有实例升级时，只要已有作者就视为已完成**，并把 id 最小的作者设为管理员，所以 8080 现有实例不会被打回向导。
 - 向导在 Agent 和确认步骤轮询 `GET /v1/harnesses`，根据 `registered`、`online`、`probing` 和实际 `agents` 区分未注册、离线、探测中、在线但无可用 Agent、已就绪。无就绪项时可以返回配置或明确跳过，只能创建游戏、试玩模板，不能发起 AI 制作或新建终端。
-- 同机注册使用 `localCore`，Docker 可改为宿主机映射地址。异地注册填可达的固定地址，临时公开链接由用户明确选择。浏览器分享和发布地址不随选择改变。
+- 同机注册使用 `localCore`，Docker 可改为宿主机映射地址。异地注册优先填入托管隧道的 `publicUrl`，其次是 `shareUrl`，也可单独修改，不影响浏览器分享和发布。回环地址不能生成异地注册命令。
 - 实例设置写库时一并处理旧库升级：库里的 YAML 缺少新字段时，用 `config/studio.yaml` 里的对应字段补齐后写回，不再因旧库启动失败（8080 替换时遇到过）。
 
 ### 14.6 运行环境：本机、Docker、gVisor、远程服务器
@@ -983,7 +1000,7 @@ Agent 的 `sandbox` 取值扩展为四种，向导第三步用分段选项选择
 
 ### 14.8 项目模板
 
-首页改为「先选模板，再写想法」，项目列表直接放在首页下方，不再有「游戏目录」抽屉。
+首页在模板下方提供「向下查看更多」入口，滚动到游戏和组织列表。点游戏名进入工作区，点「详情」查看构想、版本、所属组织、时间和项目封面。
 
 - 模板放在 `projectTemplate` 指向的目录下，每个子目录是一个模板：`template/<id>/opengamebox.yaml` 加工程文件。`opengamebox.yaml` 增加 `name` 和 `description` 两项，用于展示。
 - 首批四个模板，由主核心随镜像提供：
@@ -1004,13 +1021,15 @@ Agent 的 `sandbox` 取值扩展为四种，向导第三步用分段选项选择
 
 ### 14.9 桌面端
 
-`cmd/desktop` 是 MyGo 应用，把主核心和 Harness 放进同一进程，接口与浏览器版完全相同，前端不区分。
+`cmd/desktop` 是 MyGo 应用，把主核心和 Harness 放进同一进程，HTTP 接口与浏览器版相同。
 
 - **启动器**：原生窗口，选择「这台电脑」或「远程服务器」。选择存在用户数据目录（Windows 为 `%AppData%\openGameBox`）的 `launcher.json`：`{"remote","port","workspace","server"}`。之后启动直接按它运行；第一次启动、本机启动失败（如端口被占用，启动器显示原因）、任务栏右键「更改运行位置」或带 `--choose` 启动时才显示启动器。
 - **这台电脑**：主核心从安装目录的 `config/desktop.yaml` 导入初始配置，`listen` 换成 `127.0.0.1:<port>`（默认 47780），`dataDir`、`pluginDir`、`projectTemplate` 换成用户数据目录和安装目录下的路径；不配置公开链接。主核心按 `desktop.yaml` 的 `localRunner: desktop` 在同一进程运行自带的 runner（14.10），第一次启动时自动注册，工作目录取启动器里的 `workspace`（必须是绝对路径，默认 `%LocalAppData%\openGameBox\harness\desktop`），项目可以在「游戏设置」里另选（4.2）。主核心或它自带的 runner 意外停止时弹出错误对话框后退出。
-- **远程服务器**：窗口直接打开填写的创作室地址（`http://` 或 `https://`），本进程不启动主核心和 Harness。
+- **远程服务器**：填写创作室根地址（`http://` 或 `https://`）。回环、内网提示只说明访问范围。「测试连接」、保存和远程启动都会请求 `GET /v1/setup`，超时 5 秒。要求 HTTP 和响应体 `status` 均为 200，`data` 包含布尔型 `completed`、`hasAdmin`，非空 `localCore`、`settings.harnesses` 数组和 `settings.plugins` 映射。未初始化的 Studio 也能通过；普通网页、不可达地址和错误响应不能通过。测试不写设置，校验失败不覆盖原配置，启动失败回到启动器，不自动切到本机。
+- **断线与恢复**：主窗口预加载 `window.openGameBoxRemote`。远程模式每 10 秒重新读取实例状态，项目事件 WebSocket 首次断开和恢复时也检查。顶栏显示连接状态，项目保留已读数据、当前布局、未发送消息和未保存文件。恢复后重新读取失败的活跃查询并同步项目，不刷新页面。协作文档重新加入见 15.16。
 - Windows 桌面端用 `CREATE_NEW_CONSOLE` 和 `HideWindow` 启动 `cmd.exe`，挂接它的隐藏控制台后，把 Go 启动时拿到的无效标准输出和标准错误句柄重新绑定到 `CONOUT$`，保留已有的有效重定向。cloudflared 的地址解析和 DeepSeek 的模型探测仍读取原始诊断。
-- 游戏工作区和管理后台顶栏的「返回首页」只跳转到 `/`，沿用未保存文件确认，不退出登录或停止服务。
+- 桌面端主窗口通过预加载脚本提供「头像 → 客户端设置」，打开原生启动器的设置窗口。只写这台客户端的 `launcher.json`，下次启动生效，不修改服务器的实例设置。浏览器版没有这个入口。
+- 游戏工作区和管理后台左上角的「返回首页」只跳转到 `/`，沿用未保存文件确认，不退出登录或停止服务。手机布局隐藏这个按钮，点击左上角的 openGameBox 标识仍可返回首页。
 - 会话 Cookie 带 `Max-Age`（4.1），桌面端重启后保持登录。
 
 ### 14.10 server、runner、client 与 runner 注册
@@ -1267,13 +1286,20 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 
 - 实例设置增加 shareUrl（studio.yaml 的 shareUrl，可不填），GET/PUT 设置时随 settings 一起读写，保存时去掉首尾空格和末尾的 /。
 - 试玩、分享和对话的公开只读链接依次使用隧道的 `publicUrl`、`shareUrl`、当前访问地址。对话的项目内链接始终用当前访问地址，两类链接分别标注是否为本地地址。runner 注册命令里的本地地址指向执行命令的机器，只适合同机部署。
+- 自有穿透、分享、发布和异地 runner 区分回环与内网地址。`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`（含 IPv4 映射的 IPv6 地址）及 `fc00::/7` 提示未接入内网的设备可能无法访问，不阻止保存或生成命令。只判断地址本身，不查询 DNS 或探测连通性。
 - 试玩工具栏可在新页面打开当前版本（/play/{projectId}/{versionId}/，限项目成员和分享令牌持有者，见 15.21）。
 
 ### 15.16 实时协作（光标、跟随、共同编辑）
 
 - WebSocket GET /v1/projects/{id}/live，需要登录。每帧是一个 JSON 文本：{type, peer?, doc?, update?, updates?, seed?, data?, peers?, self?}。主核心只转发，不解析 data 和 Yjs 内容。
 - 连上或有人离开时，主核心给房间里每人发 {type:"peers", peers:[{id,name,uuid,color,avatarUrl}], self}，颜色按进入顺序从 8 种里轮流分配，avatarUrl 与作者资料一致（没有时为 null）。前端按 uuid 去掉自己账号的其他标签页和浏览器，同一个人开了多个页面时头像只显示一次；头像外圈用这个人的光标颜色。
-- presence：浏览器发 {type:"presence", data}，主核心加上 peer 转给其他人。data 为 {view:{atom,versionId,file?}, pointer:{atom,x,y}|null, region:{x,y,width,height}|null}。pointer 的 x、y 是相对锚点的比例：锚点为工作区面板（atom=talk/play/history/terminal/logs），或游戏画面（atom=game）；region 是在游戏画面上圈的区域，用百分比。
+- 浏览器发 `{type:"presence", data}`，主核心只加上发送者的 `peer` 并转发，不保存。`data` 是当前状态快照，各字段可省略。房间成员发生变化时，浏览器重发快照，让新加入者也能看到当前视图。
+  - `view`：`atom` 是正在操作的组件（`talk`、`play`、`file`、`history`、`terminal`、`logs`）。`layout.columns` 包含各列的 `size` 和 `panes`，每个分区有 `tabs`、`active`、`size`；`layout.dock` 按顺序列出停靠的组件。`sidebar` 是展开的 `files`、`conversations` 或停靠组件，省略表示收起。`browsing` 表示正在浏览文件树或对话列表，手机端据此切换列表和正文。`maximized` 表示分区最大化。
+  - `view.versionId`、`conversation`、`terminal` 记录所看的版本、对话和终端会话。`files` 是按标签顺序排列的 `{path,versionId}` 列表，`file` 是选中的路径。`device` 和 `landscape` 表示试玩设备和方向。快照不含文件正文、未发送的输入或游戏按键。
+  - `view.expanded` 是按内容标识记录的展开状态，如 `run:<消息 ID>`、`tools:<消息 ID>`、`call:<任务 ID>:<工具调用 ID>`、`folder:<目录路径>`。`overlay`、`plan`、`changeFile` 和 `preview` 见 15.20。
+  - `pointer` 为 `{atom,anchor?,control?,offset?,x,y}` 或 `null`。先按 `anchor` 定位消息、文件、提交、标签等，再按 `control` 定位控件。文字和编辑器按 `offset` 定位字符，不按面板比例换算。`x,y` 是控件或其他非文本目标内的相对位置，`atom:"game"` 时相对试玩画面。`region` 仍为画面上的百分比矩形 `{x,y,width,height}` 或 `null`。
+  - `scroll` 是各滚动区域的 `{area,anchor?,offset?,top,left,bottom?}` 列表。`top` 记录锚点相对可视区上沿的像素偏移，`left` 为横向滚动量，`bottom` 表示贴底。对话、工具输出、文件树、版本列表、编辑器和改动对比各自定位。
+- 点击头像开始跟随，短暂提示跟随对象和退出方式，不额外占用顶栏。跟随只临时显示对方的视图，不写入本机保存的布局。再点同一头像、对方离开或切到手机布局时恢复自己的选择和阅读位置；直接点击或滚动工作区则接手当前内容。手机布局（宽度不超过 600px）不提供跟随入口，不显示协作者的浮动光标，仍可共同编辑。只读成员仍按自己的权限查看。旧页面不发送 `view.layout`，新版会提示对方刷新后再跟随，主核心和共同编辑协议不变。
 - 共同编辑文件：文档键为 <versionId>:<path>。
   - doc.join：主核心回 doc.state {updates:[已收到的 Yjs 更新，base64], seed}；文档第一次被打开时 seed=true，由这个人把文件内容写进文档。
   - 切换文件标签时保留共享文档。关闭未保存的文件前提示作者。连接恢复后，浏览器为每个打开的文档重新发送 `doc.join`，合并 `doc.state` 的更新。若房间已经清空，首位加入者用本地文档初始化，编辑者同步断线期间的修改。
@@ -1316,12 +1342,14 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
 
 - 组织：projects.Org {id,name}、projects.OrgMember {orgId, authorId, role: viewer|editor|admin}，项目增加 orgId（可为空）。作者在项目里的角色取项目成员角色和所属组织角色中较高的一个。GET /v1/projects 返回作者是成员的项目，以及作者所在组织的项目。
   - GET /v1/orgs：返回 [{id,name,role,members}]。实例管理员看到全部组织，在每个组织里都按 admin 处理。
+  - 首页「我的组织」进入 `/orgs/{orgId}`。只展示 `GET /v1/orgs` 中可见的组织，按 `orgId` 筛选 `GET /v1/projects` 已授权的项目，不改变成员权限。
   - POST /v1/orgs {name}：创建者成为组织管理员。
   - PATCH、DELETE /v1/orgs/{orgId}：改名、删除，只有组织管理员能做。删除组织时，项目保留，只是不再属于这个组织。
-  - GET /v1/orgs/{orgId}/members：组织成员都能看。PUT /v1/orgs/{orgId}/members/{authorId} {role} 添加成员或改角色，DELETE 移出，只有组织管理员能做，并且至少保留一位管理员。
+  - GET /v1/orgs/{orgId}/members：组织成员都能看。PUT /v1/orgs/{orgId}/members/{authorId} {role} 添加已有账号或改角色，账号不存在返回 404。DELETE 移出。只有组织管理员能做，并且至少保留一位管理员。组织项目页也有「组织成员」入口，不要求实例管理权限。
+  - 「成员」可按名称、邮箱和组织搜索，按实例权限筛选。实例管理员可在「成员」或「组织」创建账号，前端确认密码后调用 `auth-local` 的 `createUrl`，再按本地身份取得作者 ID，按需调用入组接口。入组失败明确告知账号已创建，继续添加时不重复创建。
   - PUT /v1/projects/{id}/org {orgId|null}：调用者必须是项目管理员；把项目放进某个组织时，还必须是这个组织的编辑或管理员。
-- 实例账号管理（只有实例管理员）：PUT /v1/authors/{id}/admin {admin}，DELETE /v1/authors/{id}，两者都返回最新的作者列表。不能删除自己，也不能去掉最后一位实例管理员。删除账号时一并删除会话、登录身份、项目成员和组织成员记录，写过的消息保留。
-- 跟随：presence.view 增加 overlay（file|changes|plan）和 plan（正在审阅的方案消息 id）。跟随者会打开或关闭同一个弹窗。光标层放在浏览器顶层，弹窗也可以作为光标的锚点（data-atom=file/changes/plan）。
+- 实例账号管理（只有实例管理员）：PUT /v1/authors/{id}/admin {admin}，DELETE /v1/authors/{id}，两者都返回最新的作者列表。不能删除自己，也不能去掉最后一位实例管理员。删除某组织唯一管理员的账号返回 409。删除账号时一并删除会话、登录身份、项目成员和组织成员记录，写过的消息保留。
+- 跟随：`presence.view.overlay` 标记 `changes`、`plan`、`settings`、`share` 或 `publish` 弹窗；`plan` 是正在审阅的方案消息 ID，`changeFile` 是改动列表选中的文件路径。`preview` 标识已发消息的附件、批注或当前版本的游戏属性面板。省略相应字段时关闭弹层。光标层在浏览器顶层。文件在工作区组件中打开，不再使用 `file` 弹窗。
 
 ### 15.21 发布给玩家、/play 收紧
 
@@ -1374,6 +1402,11 @@ Agent 用一组 MCP 工具在创作室里做作者能做的事，读写项目，
 
 | 日期 | 变更 | 涉及章节 |
 | --- | --- | --- |
+| 2026-12-21 | 新增 `GET /install.sh`、`GET /install.ps1`，runner 一条命令安装、注册并启动。远程客户端通过 `GET /v1/setup` 验证实例并检测掉线，重连保留编辑现场。跟随改为点击头像切换，文件标签用黄圈标出未保存改动 | 14.2、14.5、14.9、14.10、15.16 |
+| 2026-12-21 | 工作区支持侧栏停靠；扩展 `/live` 的 `presence`，按内容同步标签、对话、文件、展开项、弹窗、滚动和光标。主核心仍只转发。对外链接和客户端设置区分本地与内网地址 | 14.9、15.15、15.16、15.20 |
+| 2026-12-21 | 成员列表增加组织角色；本地账号支持显示名，明确实例和组织管理权限，创建后可直接加入组织 | 12、15.20 |
+| 2026-12-21 | 桌面客户端设置、自有穿透与安装帮助；runner 按平台生成一条 GitHub 拉取命令，异地注册与分享共用对外地址 | 13、14.2、14.5、14.9、14.10 |
+| 2026-12-20 | 项目增加 `coverUrl` 和封面读写接口；首页提供项目详情和组织项目页 | 4.2、14.8、15.20 |
 | 2026-12-20 | 修复 Windows 桌面端隐藏控制台的输出句柄，统一标注本地地址，增加返回首页入口。接口不变 | 13、14.9、15.15 |
 | 2026-12-20 | 异地 runner 用 WebSocket Ping 保持空闲连接，兼容原有主核心 | 7.1 |
 | 2026-12-20 | 管理员在实例设置和 Agent 页可查主核心及各在线 runner 的版本、Nightly 标记、构建时间和提交号。`/v1/setup`、`/v1/harnesses` 及首次 `hello` 增加可选的 `build` | 4.3、7.1、14.5 |
@@ -1468,12 +1501,11 @@ Agent 用一组 MCP 工具在创作室里做作者能做的事，读写项目，
 2. GitHub OAuth 和通用 OIDC 的真实登录还没验，需要部署者自己的 OAuth 应用。
 3. 验收时观察到一次：刚修改 Agent 设置后发出的计划任务以 `ACP prompt stopped: cancelled` 失败，几分钟后重发就成功了。推测是撞上了 Harness 重新探测 Agent，还需要复现确认。
 4. 主核心断开时 Harness 会退出，部署时需要由 systemd 等进程管理器拉起，并为它设置 `HOME`。
-5. 注册 runner（14.10）目前要先在那台机器上放好 `opengamebox-runner`。等有了固定的下载地址，再给「用命令注册 Harness」配一条 curl 命令，下载后直接带上 `--core` 和 `--token` 运行。
-6. 「Agent 自己挑」的资源库素材（14.12）仍由 Agent 用 curl 从 runner 的 `core` 地址下载。自带 runner 的 `core` 是 `127.0.0.1:<端口>`，Agent 在本机 Docker、gVisor 容器里时访问不到；游戏的服务器打开 `relay` 时，服务器也访问不到主核心。作者指定的素材已改由 Harness 下载，这一类怎么处理待定。
-7. 创作室工具在远程服务器上的容器里、以及 Windows、macOS 上 runner 的容器里还不能用（15.22），这两种运行方式下 build 和 target 因此无法提交。要支持，需要把对应平台的 runner 程序放进容器或服务器。
-8. 主核心启动时公开链接起不来（例如 trycloudflare 返回 429 限流）会直接退出。本地验收时遇到过一次。
+5. 「Agent 自己挑」的资源库素材（14.12）仍由 Agent 用 curl 从 runner 的 `core` 地址下载。自带 runner 的 `core` 是 `127.0.0.1:<端口>`，Agent 在本机 Docker、gVisor 容器里时访问不到；游戏的服务器打开 `relay` 时，服务器也访问不到主核心。作者指定的素材已改由 Harness 下载，这一类怎么处理待定。
+6. 创作室工具在远程服务器上的容器里、以及 Windows、macOS 上 runner 的容器里还不能用（15.22），这两种运行方式下 build 和 target 因此无法提交。要支持，需要把对应平台的 runner 程序放进容器或服务器。
 
 已解决：
+- runner 按目标平台提供一条下载、解压、注册并启动的命令，见 14.2。公开链接启动失败时保留主核心并显示具体原因，见 14.5。
 - 服务器访问不到主核心时（如桌面端只监听 `127.0.0.1`），在游戏的服务器设置里打开 `relay`，由 Harness 经 SSH 中转仓库，见 14.6。默认仍由服务器直接连主核心拉取和推送。
 - 游戏模板和首个 Agent 见第 14.4、14.8 节，四个模板都用 canvas 渲染。
 - Extism Go SDK v1.7.1 在 Go 1.27.4 下可以编译和运行。

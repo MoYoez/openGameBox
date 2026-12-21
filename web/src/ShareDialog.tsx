@@ -9,7 +9,7 @@ import { getProject } from './projects'
 import { Picker } from './Picker'
 import type { ProjectRole, ShareLink } from './api'
 import { Choice } from './controls'
-import { loopback } from './address'
+import { loopback, privateLinkHint, privateNetwork } from './address'
 import { TunnelPrompt } from './TunnelPrompt'
 
 export const roleLabel: Record<ProjectRole, string> = { viewer: '只读', editor: '编辑', admin: '管理员' }
@@ -37,10 +37,11 @@ export function ShareDialog({ dialog, projectId, base }: { dialog: RefObject<HTM
   })
   const error = create.error ?? revoke.error ?? setRole.error ?? remove.error ?? move.error
   const local = loopback(base)
+  const internal = privateNetwork(base)
   const close = () => dialog.current!.close()
   const copy = (token: string) => navigator.clipboard.writeText(`${base}/share/${token}`).then(() => { setCopied(token); setTimeout(() => setCopied(undefined), 1500) })
 
-  return <dialog ref={dialog} className="profile-dialog share-dialog" aria-labelledby="share-title" onClick={event => { if (event.target === event.currentTarget) close() }}>
+  return <dialog ref={dialog} data-atom="share" className="profile-dialog share-dialog" aria-labelledby="share-title" onClick={event => { if (event.target === event.currentTarget) close() }}>
     <div className="menu-head">
       <h2 id="share-title">分享与成员</h2>
       <button type="button" className="icon-button" aria-label="关闭" onClick={close}><md-ripple aria-hidden="true" /><span className="cross" /></button>
@@ -48,6 +49,7 @@ export function ShareDialog({ dialog, projectId, base }: { dialog: RefObject<HTM
     <div className="share-body">
       {access.isPending ? <p className="faint">正在读取…</p> : access.isError ? <p className="error">{access.error.message}</p> : <>
         {local && <TunnelPrompt />}
+        {internal && <p className="runner-note">{privateLinkHint}</p>}
         {admin && <section>
           <h3>分享链接</h3>
           {(['viewer', 'editor'] as const).map(role => {
@@ -56,7 +58,7 @@ export function ShareDialog({ dialog, projectId, base }: { dialog: RefObject<HTM
               <p><b>{linkLabel[role].title}</b><span className="faint">{linkLabel[role].detail}</span></p>
               {links.map(link => <div key={link.token} className="share-link-row">
                 <span className="mono">{`${base}/share/${link.token.slice(0, 8)}…`}</span>
-                {local && <span className="chip-scope">本地地址</span>}
+                {(local || internal) && <span className="chip-scope">{local ? '本地地址' : '内网地址'}</span>}
                 <button type="button" className="icon-action small" aria-label="复制" data-tip={copied === link.token ? '已复制' : '复制链接'} onClick={() => copy(link.token)}>
                   <md-ripple aria-hidden="true" /><Copy size={14} />
                 </button>

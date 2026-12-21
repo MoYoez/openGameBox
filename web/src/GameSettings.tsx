@@ -34,7 +34,7 @@ export function GameSettings({ dialog, game, readOnly, admin }: { dialog: RefObj
   const submit = (event: FormEvent) => { event.preventDefault(); save.mutate() }
   const edit = (change: Partial<Remote>) => setServer({ ...server, ...change })
 
-  return <dialog ref={dialog} className="profile-dialog share-dialog" aria-labelledby="game-settings-title" onClick={event => { if (event.target === event.currentTarget) close() }}>
+  return <dialog ref={dialog} data-atom="settings" className="profile-dialog share-dialog" aria-labelledby="game-settings-title" onClick={event => { if (event.target === event.currentTarget) close() }}>
     <div className="menu-head">
       <h2 id="game-settings-title">游戏设置</h2>
       <button type="button" className="icon-button" aria-label="关闭" onClick={close}><md-ripple aria-hidden="true" /><span className="cross" /></button>

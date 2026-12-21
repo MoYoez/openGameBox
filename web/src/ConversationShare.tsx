@@ -3,10 +3,12 @@ import '@material/web/ripple/ripple.js'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useParams } from '@tanstack/react-router'
 import { Check, Copy, Globe, Link2, Share2, Trash2 } from 'lucide-react'
-import { loopback } from './address'
+import { loopback, privateNetwork } from './address'
 import { conversationSharesKey, getSharedConversation, listConversationShares, shareConversation, unshareConversation } from './api'
 import { Markdown } from './Markdown'
 import { placeBelow } from './popover'
+
+const linkNote = (address: string) => loopback(address) ? '（本地地址，仅本机可用）' : privateNetwork(address) ? '（内网地址，外网可能无法访问）' : ''
 
 // ConversationShareButton shares a conversation: a link inside the project for its members, and public
 // read-only links anyone can open without an account, each of which can be revoked.
@@ -24,14 +26,14 @@ export function ConversationShareButton({ projectId, conversation, base }: { pro
   return <>
     <button type="button" className="icon-action small" popoverTarget={id} aria-label="分享对话" data-tip="分享这段对话"><md-ripple aria-hidden="true" /><Share2 size={15} /></button>
     <div id={id} className="conversation-share popover-surface" popover="auto" onToggle={event => { const shown = (event as unknown as ToggleEvent).newState === 'open'; setOpen(shown); if (shown) placeBelow(event.currentTarget) }}>
-      <p className="more-group-label">项目内链接{loopback(inside) && <span className="runner-note">（本地地址，仅本机可用）</span>}</p>
+      <p className="more-group-label">项目内链接<span className="runner-note">{linkNote(inside)}</span></p>
       <p className="faint">项目成员打开后直接看到这段对话。</p>
       <span className="share-field"><code className="mono">{inside}</code>
         <button type="button" className="icon-action small" aria-label="复制项目内链接" data-tip={copied === inside ? '已复制' : '复制'} onClick={() => copy(inside)}>
           <md-ripple aria-hidden="true" />{copied === inside ? <Check size={14} /> : <Copy size={14} />}
         </button>
       </span>
-      <p className="more-group-label">公开只读链接{loopback(base) && <span className="runner-note">（本地地址，仅本机可用）</span>}</p>
+      <p className="more-group-label">公开只读链接<span className="runner-note">{linkNote(base)}</span></p>
       <p className="faint">不需要账号就能看这段对话的全部消息，看不到项目的其他内容。</p>
       {shares.data?.map(share => {
         const link = `${base}/c/${share.token}`

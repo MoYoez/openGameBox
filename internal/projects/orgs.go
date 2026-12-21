@@ -71,7 +71,8 @@ func (h handler) registerOrgs(orgs *gin.RouterGroup) {
 func (h handler) listOrgs(c *gin.Context) {
 	author := auth.Current(c)
 	q := h.db.WithContext(c.Request.Context()).Table("orgs").
-		Select("orgs.id, orgs.name, COALESCE(mine.role, ?) AS role, (SELECT COUNT(*) FROM org_members WHERE org_members.org_id = orgs.id) AS members", RoleAdmin).
+		Select(`orgs.id, orgs.name, CASE WHEN ? THEN ? ELSE mine.role END AS role,
+			(SELECT COUNT(*) FROM org_members WHERE org_members.org_id = orgs.id) AS members`, author.Admin, RoleAdmin).
 		Joins("LEFT JOIN org_members mine ON mine.org_id = orgs.id AND mine.author_id = ?", author.ID).Order("orgs.name")
 	if !author.Admin {
 		q = q.Where("mine.author_id IS NOT NULL")
@@ -214,6 +215,13 @@ func (h handler) setOrgMember(c *gin.Context) {
 		var m OrgMember
 		err := tx.Take(&m, "org_id = ? AND author_id = ?", org.ID, author).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
+			err = tx.Select("id").Take(&auth.Author{}, "id = ?", author).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return api.Problem{Status: http.StatusNotFound, Message: "没有这个账号。"}
+			}
+			if err != nil {
+				return err
+			}
 			return tx.Create(&OrgMember{OrgID: org.ID, AuthorID: author, Role: in.Role}).Error
 		}
 		if err != nil {

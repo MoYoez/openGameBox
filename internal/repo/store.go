@@ -125,7 +125,7 @@ func New(dir, templateRoot string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, sub := range []string{"repos", "artifacts", "targets", "attachments", "terminals", "avatars", "keys"} {
+	for _, sub := range []string{"repos", "artifacts", "targets", "attachments", "terminals", "avatars", "covers", "keys"} {
 		if err = os.MkdirAll(filepath.Join(d, sub), 0755); err != nil {
 			return nil, err
 		}

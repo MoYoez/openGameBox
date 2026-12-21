@@ -4,15 +4,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/MoYoez/openGameBox/internal/auth"
-	"github.com/MoYoez/openGameBox/internal/secret"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
 	"github.com/MoYoez/openGameBox/internal/api"
 	"github.com/MoYoez/openGameBox/internal/attach"
+	"github.com/MoYoez/openGameBox/internal/auth"
 	"github.com/MoYoez/openGameBox/internal/repo"
+	"github.com/MoYoez/openGameBox/internal/secret"
 	"github.com/MoYoez/openGameBox/internal/wire"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -52,6 +53,8 @@ func RegisterRoutes(routes, templates, shares, orgs, play, published *gin.Router
 	project := routes.Group("/:id", h.load)
 	project.GET("", h.get)
 	project.PATCH("", h.rename)
+	project.GET("/cover", h.cover)
+	project.PUT("/cover", h.setCover)
 	project.GET("/access", h.access)
 	project.PUT("/members/:authorId", h.setMember)
 	project.DELETE("/members/:authorId", h.removeMember)
@@ -103,7 +106,12 @@ func (h handler) create(c *gin.Context) {
 	if !api.ReadJSON(c, &input) {
 		return
 	}
-	project := Project{Name: strings.TrimSpace(input.Name), Description: strings.TrimSpace(input.Description), Attachments: []wire.Attachment{}}
+	project := Project{
+		Name:        strings.TrimSpace(input.Name),
+		Description: strings.TrimSpace(input.Description),
+		CoverURL:    api.Prefix + "/templates/" + url.PathEscape(input.Template) + "/preview",
+		Attachments: []wire.Attachment{},
+	}
 	if project.Name == "" {
 		missingName.Send(c)
 		return

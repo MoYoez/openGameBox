@@ -55,7 +55,7 @@ export function GamePanel({ projectId, versionId, frame, disabled, onHandOff }: 
     const toggle = (event: Event) => {
       if ((event as ToggleEvent).newState !== 'open') return
       const box = trigger.current!.getBoundingClientRect()
-      element.style.top = `${box.bottom + 6}px`
+      element.style.top = `${Math.min(box.bottom + 6, innerHeight - element.offsetHeight - 8)}px`
       element.style.left = `${Math.max(8, box.right - element.offsetWidth)}px`
     }
     element.addEventListener('toggle', toggle)
@@ -86,7 +86,8 @@ export function GamePanel({ projectId, versionId, frame, disabled, onHandOff }: 
       data-tip={empty ? '让 AI 添加游戏属性和金手指' : changed.length ? `游戏属性：改了 ${changed.length} 项` : '游戏属性与金手指'} data-changed={changed.length > 0 || undefined}>
       <md-ripple aria-hidden="true" /><SlidersHorizontal size={18} />
     </button>
-    <div ref={panel} id={id} className="game-panel popover-surface" popover="auto" aria-label="游戏属性">
+    <div ref={panel} id={id} className="game-panel popover-surface" popover="auto" aria-label="游戏属性"
+      data-preview={`properties:${versionId}`} data-area={`properties:${versionId}`}>
       {empty && <section className="game-panel-empty">
         <p className="game-panel-title"><Sparkles size={13} />游戏属性与金手指</p>
         <p className="faint">这个游戏还没有声明可调的数值。让 AI 找出移动速度、跳跃高度这类关键数值做成滑条，再加几个无敌、直接过关之类的金手指，试玩时就能边玩边调。</p>
@@ -96,7 +97,7 @@ export function GamePanel({ projectId, versionId, frame, disabled, onHandOff }: 
         <p className="game-panel-title">游戏属性<span className="faint">拖动即时生效，刷新后保留</span></p>
         {properties.map(item => {
           const value = values[item.key] ?? item.default
-          return <div key={item.key} className="property-row">
+          return <div key={item.key} className="property-row" data-anchor={`property:${versionId}:${item.key}`}>
             <p className="property-head">
               <span>{item.name}<small className="mono">{item.key}</small></span>
               <b className="mono" data-changed={value !== item.default || undefined}>{value}</b>
@@ -111,7 +112,7 @@ export function GamePanel({ projectId, versionId, frame, disabled, onHandOff }: 
       </section>}
       {cheats.length > 0 && <section>
         <p className="game-panel-title"><Sparkles size={13} />金手指</p>
-        {cheats.map(item => <div key={item.id} className="cheat-row">
+        {cheats.map(item => <div key={item.id} className="cheat-row" data-anchor={`cheat:${versionId}:${item.id}`}>
           <span>{item.name}</span>
           {item.kind === 'toggle'
             ? <Switch label={item.name} checked={!!toggles[item.id]} onChange={on => { setToggles(all => ({ ...all, [item.id]: on })); post({ type: 'cheat', id: item.id, kind: 'toggle', value: on }) }} />

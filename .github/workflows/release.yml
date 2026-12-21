@@ -46,6 +46,7 @@ jobs:
       - name: Build browser
         env:
           VITE_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          VITE_RUNNER_RUN_ID: ${{ github.run_id }}
         run: |
           npm --prefix web ci
           npm --prefix web run build

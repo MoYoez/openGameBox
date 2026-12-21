@@ -3,18 +3,34 @@ import type { FormEvent } from 'react'
 import '@material/web/ripple/ripple.js'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Globe } from 'lucide-react'
-import { localLinkHint, loopback } from './address'
+import { coreOrigin, linkFields, localLinkHint, loopback, privateLinkHint, privateNetwork } from './address'
 import { getSetup, meKey, reconnectTunnel, saveSetup, setupKey, tunnelQuery } from './api'
 import type { Author, SetupSettings } from './api'
 import { Choice } from './controls'
+import { TunnelError, TunnelHelp } from './TunnelHelp'
 
 type Way = 'quick' | 'ngrok' | 'own'
+
+export function ForwardedAddress({ address, onChange, localCore }: {
+  address: string; onChange: (value: string) => void; localCore?: string
+}) {
+  const error = loopback(address) ? '这是本地地址，请填写其他设备能访问的对外地址。'
+    : address && !coreOrigin(address) ? '请输入完整的 HTTP 或 HTTPS 地址，可以带端口，不带路径、参数或片段。' : ''
+  return <>
+    <p className="faint">用 frp、SakuraFRP 或反向代理转发到 Studio 的本地地址 <code>{localCore}</code>，并启用 WebSocket 转发。Studio 只使用对外地址，不启动隧道程序。</p>
+    <label className="field"><span>对外地址</span>
+      <input type="url" required aria-invalid={!!error} value={address} placeholder="https://studio.example.com"
+        ref={input => { input?.setCustomValidity(error) }} onChange={event => onChange(event.target.value)} />
+    </label>
+    {error && <p className="runner-note" role="status">{error}</p>}
+    {!error && privateNetwork(address) && <p className="runner-note" role="status">{privateLinkHint}</p>}
+  </>
+}
 
 // TunnelPrompt shows when links point at this machine's loopback address, which nobody else can
 // open, and offers to switch to a public link: a temporary Cloudflare address, ngrok, or an address
 // the author forwards with a tool of their own, such as SakuraFRP or frp. A tunnel starts at once.
-// When the instance has a public link that is starting or not running, it says so instead, and offers
-// to start again one that is not running.
+// A stopped tunnel can be restarted or replaced by a working address.
 export function TunnelPrompt({ title = localLinkHint, purpose = '要发给别人' }: { title?: string; purpose?: string }) {
   const client = useQueryClient()
   // Only an instance admin can turn on the public link.
@@ -36,37 +52,36 @@ export function TunnelPrompt({ title = localLinkHint, purpose = '要发给别人
     const settings = setup.data!.settings
     save.mutate(way === 'quick' ? { ...settings, tunnel: { provider: 'quick' } }
       : way === 'ngrok' ? { ...settings, tunnel: { provider: 'ngrok', token: token.trim(), domain: domain.trim() } }
-        : { ...settings, shareUrl: address.trim().replace(/\/+$/, '') })
+        : { ...settings, ...linkFields({ provider: 'external', address }) })
   }
 
   return <section className="tunnel-prompt">
     <p><Globe size={14} /><b>{title}</b></p>
-    {!admin ? <p className="faint">{purpose}，请管理员开启公开链接。</p> : status.data?.note ? <>
-      <p className="faint">{status.data.note}</p>
-      {status.data.state === 'stopped' && <button type="button" className="tool-button" disabled={reconnect.isPending} onClick={() => reconnect.mutate()}>
-        <md-ripple aria-hidden="true" /><Globe size={14} />{reconnect.isPending ? '正在连接…' : '重新连接'}
-      </button>}
-    </> : <form onSubmit={submit}>
+    {!admin ? <p className="faint">{purpose}，请管理员开启公开链接。</p> : status.data?.state === 'starting'
+      ? <p className="faint">{status.data.note}</p> : <form onSubmit={submit}>
+      {status.data?.state === 'stopped' && <>
+        <TunnelError message={reconnect.error?.message ?? status.data.note!} provider={setup.data?.settings.tunnel?.provider} />
+        <button type="button" className="tool-button" disabled={reconnect.isPending} onClick={() => reconnect.mutate()}>
+          <md-ripple aria-hidden="true" /><Globe size={14} />{reconnect.isPending ? '正在连接…' : '重新连接'}
+        </button>
+      </>}
       <p className="faint">{purpose}，换成公开链接：</p>
       <Choice label="公开方式" value={way} onChange={next => { setWay(next); save.reset() }} options={[
         { value: 'quick', label: '临时链接', tip: 'Cloudflare 匿名临时地址，不用注册' },
         { value: 'ngrok', label: 'ngrok', tip: '用自己的 ngrok 账号' },
         { value: 'own', label: '自有穿透', tip: 'SakuraFRP、frp 等自己做的内网穿透' },
       ]} />
-      {way === 'quick' && <p className="faint">用 Cloudflare 的匿名地址（trycloudflare.com），不用注册，重启后地址会变。这台机器要装有 cloudflared。</p>}
+      {way === 'quick' && <div className="tunnel-message faint">Cloudflare 临时地址重启后会变。主核心需要 cloudflared。<TunnelHelp provider="quick" /></div>}
       {way === 'ngrok' && <>
-        <p className="faint">这台机器要装有 ngrok。Authtoken 在 ngrok 控制台的 Your Authtoken 页面。</p>
+        <div className="tunnel-message faint">主核心需要 ngrok。请在 ngrok 控制台复制 Authtoken。<TunnelHelp provider="ngrok" /></div>
         <input type="password" required value={token} aria-label="ngrok Authtoken" placeholder="Authtoken" onChange={event => setToken(event.target.value)} />
         <input value={domain} aria-label="固定域名" placeholder="固定域名（可选），不填则用随机地址" onChange={event => setDomain(event.target.value)} />
         {loopback(domain) && <p role="status">这是本地地址，请填写 ngrok 的对外域名。</p>}
+        {privateNetwork(domain) && <p role="status">{privateLinkHint}</p>}
       </>}
-      {way === 'own' && <>
-        <p className="faint">在穿透工具里把{loopback(location.origin) ? '本地地址' : '创作室地址'} <code>{location.host}</code> 映射出去，再把对外地址填在这里，分享和发布链接都会用它。</p>
-        <input type="url" required value={address} aria-label="对外地址" placeholder="https://example.natfrp.cloud" onChange={event => setAddress(event.target.value)} />
-        {loopback(address) && <p role="status">这是本地地址，请填写穿透工具提供的对外地址。</p>}
-      </>}
-      {save.isError && <p className="error">{save.error.message}</p>}
-      <button type="submit" className="tool-button" disabled={!setup.data || save.isPending}>
+      {way === 'own' && <ForwardedAddress address={address} onChange={setAddress} localCore={setup.data?.localCore} />}
+      {save.isError && <TunnelError message={save.error.message} provider={way === 'own' ? 'external' : way} />}
+      <button type="submit" className="tool-button" disabled={!setup.data || save.isPending || reconnect.isPending}>
         <md-ripple aria-hidden="true" /><Globe size={14} />{save.isPending ? '正在开启…' : way === 'own' ? '使用这个地址' : '开启公开链接'}
       </button>
     </form>}

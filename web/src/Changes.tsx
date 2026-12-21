@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import type { RefObject } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import '@material/web/button/filled-button.js'
@@ -8,6 +8,7 @@ import { assetsKey, compare, saveAssetFromVersion } from './api'
 import type { AssetScope } from './api'
 import { Choice } from './controls'
 import { DiffView } from './DiffView'
+import type { LiveView } from './live'
 
 interface ChangesDialogProps {
   dialog: RefObject<HTMLDialogElement | null>
@@ -16,16 +17,18 @@ interface ChangesDialogProps {
   head: string
   title: string
   open: boolean
+  selected?: string
+  onSelect: (path: string) => void
+  expanded: LiveView['expanded']
+  onExpand: (key: string) => void
   onAttach: (paths: string[]) => void
   onTarget: (path: string) => void
 }
 
-export function ChangesDialog({ dialog, projectId, base, head, title, open, onAttach, onTarget }: ChangesDialogProps) {
+export function ChangesDialog({ dialog, projectId, base, head, title, open, selected, onSelect, expanded, onExpand, onAttach, onTarget }: ChangesDialogProps) {
   const diff = useQuery({ queryKey: ['projects', projectId, 'compare', base, head], queryFn: () => compare(projectId, base, head), enabled: open })
-  const [selected, setSelected] = useState<string>()
   const files = diff.data?.files ?? []
-  const file = files.find(item => item.path === selected) ?? files[0]
-  useEffect(() => setSelected(undefined), [head])
+  const file = selected === undefined ? files[0] : files.find(item => item.path === selected)
   const close = () => dialog.current!.close()
 
   return <dialog ref={dialog} data-atom="changes" className="profile-dialog changes-dialog" aria-labelledby="changes-title"
@@ -37,8 +40,8 @@ export function ChangesDialog({ dialog, projectId, base, head, title, open, onAt
         <button type="button" className="icon-button" aria-label="关闭" onClick={close}><md-ripple aria-hidden="true" /><span className="cross" /></button>
       </div>
       {diff.isPending ? <p className="page-note faint">正在读取改动…</p> : diff.isError ? <p className="page-note error">{diff.error.message}</p> : <div className="changes-body">
-        <ul className="changes-files">{files.map(item => <li key={item.path}>
-          <button type="button" className="tree-row" aria-current={item.path === file?.path || undefined} onClick={() => setSelected(item.path)}>
+        <ul className="changes-files" data-area={`changes:${head}`}>{files.map(item => <li key={item.path}>
+          <button type="button" className="tree-row" data-anchor={`change:${head}:${item.path}`} aria-current={item.path === file?.path || undefined} onClick={() => onSelect(item.path)}>
             <md-ripple aria-hidden="true" /><span className="mono">{item.path}</span>
             <span className="diff"><ins>+{item.added}</ins> <del>−{item.removed}</del></span>
           </button>
@@ -54,7 +57,8 @@ export function ChangesDialog({ dialog, projectId, base, head, title, open, onAt
             </button>
           </div>
           {media.test(file.path) && !(file.added === 0 && file.removed > 0) && <SaveAsset key={file.path} projectId={projectId} versionId={head} path={file.path} />}
-          <DiffView key={file.path} projectId={projectId} versionId={head} path={file.path} patch={file.patch} removed={file.added === 0 && file.removed > 0} />
+          <DiffView key={file.path} projectId={projectId} versionId={head} path={file.path} patch={file.patch} removed={file.added === 0 && file.removed > 0}
+            expanded={expanded} onExpand={onExpand} />
         </div>}
       </div>}
       <div className="login-actions">

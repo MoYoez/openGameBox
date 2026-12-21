@@ -20,7 +20,7 @@ function FilePreview({ projectId, versionId, path }: { projectId: string; versio
     : <div className="attachment-code"><CodeEditor path={path} value={content.data} readOnly /></div>
 }
 
-export function AttachmentChip({ item, projectId, onRemove }: { item: Attachment | StoredAttachment; projectId: string; onRemove?: () => void }) {
+export function AttachmentChip({ item, projectId, anchor, onRemove }: { item: Attachment | StoredAttachment; projectId: string; anchor?: string; onRemove?: () => void }) {
   const id = useId()
   const chip = useRef<HTMLButtonElement>(null)
   const card = useRef<HTMLDivElement>(null)
@@ -30,21 +30,22 @@ export function AttachmentChip({ item, projectId, onRemove }: { item: Attachment
       if ((event as ToggleEvent).newState !== 'open') return
       const box = chip.current!.getBoundingClientRect()
       element.style.left = `${Math.max(8, Math.min(box.left, innerWidth - element.offsetWidth - 8))}px`
-      element.style.top = `${box.top - element.offsetHeight - 8 < 8 ? box.bottom + 8 : box.top - element.offsetHeight - 8}px`
+      const top = box.top - element.offsetHeight - 8
+      element.style.top = `${Math.max(8, Math.min(top < 8 ? box.bottom + 8 : top, innerHeight - element.offsetHeight - 8))}px`
     }
     element.addEventListener('toggle', toggle)
     return () => element.removeEventListener('toggle', toggle)
   }, [])
 
   return <span className="attachment-chip" data-kind={item.kind}>
-    <button ref={chip} type="button" className="chip-open" popoverTarget={id} data-tip="预览">
+    <button ref={chip} type="button" className="chip-open" data-anchor={anchor} popoverTarget={id} data-tip="预览">
       {item.kind === 'image' && <img src={imageSource(item)} alt="" />}
       {item.kind === 'skill' && <b className="mono">/{item.id}</b>}
       {(item.kind === 'file' || item.kind === 'upload') && <FileText size={13} />}
       <span>{labelOf(item)}</span>
     </button>
     {onRemove && <button type="button" className="icon-button" aria-label="移除" onClick={onRemove}><md-ripple aria-hidden="true" /><span className="cross" /></button>}
-    <div ref={card} id={id} className="target-card attachment-card popover-surface" popover="auto">
+    <div ref={card} id={id} data-preview={anchor} data-anchor={anchor && `card:${anchor}`} className="target-card attachment-card popover-surface" popover="auto">
       {item.kind === 'image' && <img className="attachment-image" src={imageSource(item)} alt={item.name} />}
       {item.kind === 'file' && <>
         <p className="target-card-head"><FileText size={14} /><span className="mono">{item.path}</span><span className="mono hash">{item.versionId.slice(0, 7)}</span></p>

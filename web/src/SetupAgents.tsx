@@ -2,13 +2,13 @@ import { useEffect, useRef, useState } from 'react'
 import type { ReactNode, RefObject } from 'react'
 import '@material/web/ripple/ripple.js'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bot, Check, ChevronDown, Copy, Download, KeyRound, Plus, Server, SquareTerminal, Trash2, X } from 'lucide-react'
+import { Bot, ChevronDown, Download, Info, KeyRound, Plus, Server, SquareTerminal, Trash2, X } from 'lucide-react'
 import { createDeployKey, createHarnessToken, getSetup, harnessesKey, installGVisor, setupKey, tunnelQuery } from './api'
 import { BuildDetails } from './BuildDetails'
-import { Choice } from './controls'
+import { Choice, CopyLine } from './controls'
 import { Picker } from './Picker'
 import { RemoteAccess } from './RemoteAccess'
-import { loopback } from './address'
+import { coreOrigin, loopback, privateNetwork, publicAddress } from './address'
 import { TunnelPrompt } from './TunnelPrompt'
 import type { AgentPreset, GVisorStatus, Harness, Sandbox, SetupAgent, SetupHarness } from './api'
 
@@ -40,17 +40,6 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return <div className="setting-row"><span className="setting-label">{label}</span>{children}</div>
-}
-
-function CopyLine({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false)
-  return <div className="copy-line">
-    <code>{text}</code>
-    <button type="button" className="icon-action small" aria-label="复制" data-tip={copied ? '已复制' : '复制'}
-      onClick={() => navigator.clipboard.writeText(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500) })}>
-      <md-ripple aria-hidden="true" />{copied ? <Check size={14} /> : <Copy size={14} />}
-    </button>
-  </div>
 }
 
 function DeployKey() {
@@ -232,88 +221,149 @@ function SandboxDialog({ dialog, sandbox, harnessId, gvisor }: { dialog: RefObje
 // How often the studio is asked whether the machine has registered yet.
 const registrationPoll = 2000
 
-const runnerPlatforms = [
-  { value: 'linux-amd64', label: 'Linux x64' }, { value: 'linux-arm64', label: 'Linux ARM64' },
-  { value: 'windows-amd64', label: 'Windows x64' }, { value: 'windows-arm64', label: 'Windows ARM64' },
-  { value: 'darwin-arm64', label: 'macOS Apple Silicon' }, { value: 'darwin-amd64', label: 'macOS Intel' },
+const runnerShells = [
+  { value: 'sh', label: 'macOS / Linux' }, { value: 'ps1', label: 'Windows (PowerShell)' },
 ]
 const runnerPresets = [
-  { value: '', label: '自动检测' }, { value: 'deepseek', label: 'DeepSeek' },
-  { value: 'codex', label: 'Codex' }, { value: 'claude-code', label: 'Claude Code' },
+  { value: '', label: '自动检测' },
+  ...(['deepseek', 'codex', 'claude-code'] as const).map(value => ({ value, label: presets[value].label })),
 ]
-const releases = 'https://github.com/MoYoez/openGameBox/releases'
+const runnerRepo = 'MoYoez/openGameBox'
+const releaseTag = import.meta.env.VITE_RELEASE_TAG
 const runner = 'opengamebox-runner'
 const localRunnerHint = '这是本地地址，指向运行命令的机器。只有 runner 和主核心在同一台机器上时才能用。'
+const privateRunnerHint = '这是内网地址，异地 runner 需要先接入该内网，或改用公开链接。'
+
+interface RunnerArtifact {
+  name: string
+  expired: boolean
+  workflow_run: { head_branch: string; head_sha: string }
+}
+
+async function github<T>(path: string): Promise<T> {
+  const response = await fetch(`https://api.github.com/repos/${runnerRepo}/${path}`)
+  if (!response.ok) throw new Error(`HTTP ${response.status}`)
+  return response.json()
+}
+
+async function runnerDownloads() {
+  if (releaseTag) {
+    const tag = encodeURIComponent(releaseTag)
+    const { assets } = await github<{ assets: { name: string }[] }>(`releases/tags/${tag}`)
+    return { source: `Release ${releaseTag}`, build: `--release ${tag}`, files: assets.map(({ name }) => ({ name, expired: false })) }
+  }
+
+  // Branch builds ship the runner from their own run. Local builds use the latest successful main build.
+  let runId: string | number = import.meta.env.VITE_RUNNER_RUN_ID
+  if (!runId) {
+    const { workflow_runs } = await github<{ workflow_runs: { id: number }[] }>(
+      'actions/workflows/release.yml/runs?branch=main&event=workflow_dispatch&status=success&per_page=1')
+    if (!workflow_runs.length) throw new Error('main 分支还没有成功的 Release 构建。')
+    runId = workflow_runs[0].id
+  }
+  const { artifacts } = await github<{ artifacts: RunnerArtifact[] }>(`actions/runs/${runId}/artifacts`)
+  if (!artifacts.length) throw new Error('本次 Actions 构建没有产物。')
+  const run = artifacts[0].workflow_run
+  return { source: `${run.head_branch} ${run.head_sha.slice(0, 8)}`, build: `--run ${runId}`, files: artifacts }
+}
+
+function packageError(shell: string, downloads: Awaited<ReturnType<typeof runnerDownloads>>) {
+  for (const os of shell === 'sh' ? ['darwin', 'linux'] : ['windows']) {
+    for (const arch of ['amd64', 'arm64']) {
+      const target = `${os}-${arch}`
+      const name = releaseTag ? `${runner}-${target}.${os === 'windows' ? 'zip' : 'tar.gz'}` : `runner-${target}`
+      const file = downloads.files.find(item => item.name === name)
+      if (!file) return `GitHub ${downloads.source} 未提供 ${name}。`
+      if (file.expired) return `GitHub Actions 上的 ${name} 已过期。`
+    }
+  }
+}
+
+// Only the runner receives the one-time token. The script and package URLs are public.
+function connectCommand(shell: string, core: string, token: string, preset: string, id?: string, build?: string) {
+  const quote = (value: string) => `'${value.replaceAll("'", shell === 'sh' ? "'\\''" : "''")}'`
+  const flags = `--core ${quote(core)} --token ${quote(token)}${id ? ` --id ${quote(id)}` : preset ? ` --agent ${preset}` : ''}`
+  if (!build) return shell === 'sh' ? `${runner} register ${flags} && ${runner} run`
+    : `${runner} register ${flags}; if ($LASTEXITCODE -eq 0) { ${runner} run }`
+  const script = quote(`${core}/install.${shell}`)
+  return shell === 'sh' ? `curl -fsSL ${script} | sh -s -- ${build} ${flags}`
+    : `& ([scriptblock]::Create((curl.exe -fsSL ${script} | Out-String))) ${build} ${flags}`
+}
 
 function RunnerStart() {
   const { data } = useQuery(tunnelQuery)
+  const setup = useQuery({ queryKey: setupKey, queryFn: getSetup })
+  const address = coreOrigin(publicAddress(data, setup.data?.settings) ?? '')
+  const [shell, setShell] = useState('sh')
+  const program = shell === 'sh' ? `~/.opengamebox/bin/${runner}` : shell === 'ps1' ? `& "$HOME\\.opengamebox\\bin\\${runner}.exe"` : runner
   return <div className="register-command">
     <span className="faint">已注册，在 runner 所在的机器上启动：</span>
-    <CopyLine text={`${runner} run`} />
-    {data?.publicUrl && <>
+    <Choice label="启动方式" value={shell} onChange={setShell} options={[...runnerShells, { value: 'path', label: '已在 PATH' }]} />
+    <CopyLine text={`${program} run`} />
+    {address && <>
       <span className="faint">如果公开地址变了，这次启动改用新地址，无需重新注册：</span>
-      {loopback(data.publicUrl) && <span className="runner-note">{localRunnerHint}</span>}
-      <CopyLine text={`${runner} run --core ${data.publicUrl}`} />
+      {loopback(address) && <span className="runner-note">{localRunnerHint}</span>}
+      {privateNetwork(address) && <span className="runner-note">{privateRunnerHint}</span>}
+      <CopyLine text={`${program} run --core ${address}`} />
     </>}
   </div>
-}
-
-function coreOrigin(address: string) {
-  const url = URL.parse(address)
-  if (!url || !['https:', 'http:'].includes(url.protocol) || url.pathname !== '/' || url.username || url.password || url.search || url.hash) return ''
-  return url.origin
 }
 
 function RunnerInstructions({ token, hint, id }: { token: string; hint: string; id?: string }) {
   const setup = useQuery({ queryKey: setupKey, queryFn: getSetup })
   const tunnel = useQuery(tunnelQuery)
-  const [platform, setPlatform] = useState(runnerPlatforms[0].value)
+  const [shell, setShell] = useState('sh')
+  const [installed, setInstalled] = useState(false)
+  const downloads = useQuery({ queryKey: ['runner-downloads'], queryFn: runnerDownloads, staleTime: Infinity, enabled: !installed })
   const [preset, setPreset] = useState('')
   const [where, setWhere] = useState<'same' | 'other'>(loopback(location.origin) ? 'same' : 'other')
   const [address, setAddress] = useState<string>()
-  const remote = setup.data?.settings.shareUrl || (!loopback(location.origin) && !location.hostname.endsWith('.trycloudflare.com') ? location.origin : '')
+  const published = publicAddress(tunnel.data, setup.data?.settings)
+  const remote = published || (!loopback(location.origin) && !location.hostname.endsWith('.trycloudflare.com') ? location.origin : '')
   const value = address ?? (where === 'same' ? setup.data?.localCore : remote) ?? ''
   const core = coreOrigin(value)
   const local = loopback(core || value)
   const valid = core && (where === 'same' || !local)
-  const file = `${runner}-${platform}.${platform.startsWith('windows') ? 'zip' : 'tar.gz'}`
-  const release = import.meta.env.VITE_RELEASE_TAG
-  const download = release ? `${releases}/download/${release}/${file}` : releases
+  const unavailable = downloads.isError ? `无法读取 GitHub 构建：${downloads.error.message}` : downloads.data && packageError(shell, downloads.data)
   return <>
-    <b>1. 下载 runner</b>
+    <b>连接机器</b>
     <div className="runner-options">
-      <Picker label="runner 平台" value={platform} groups={[{ options: runnerPlatforms }]} onChange={setPlatform}>
-        {runnerPlatforms.find(item => item.value === platform)!.label}
-      </Picker>
-      <a className="tool-button" href={download} target="_blank" rel="noreferrer"><Download size={14} />{release ? '下载' : '查看发行包'}</a>
+      <Choice label="runner 位置" value={where} onChange={value => { setWhere(value); setAddress(undefined) }} options={[
+        { value: 'same', label: '主核心所在机器' }, { value: 'other', label: '另一台机器' },
+      ]} />
+      {!id && <Picker label="注册 Agent" value={preset} groups={[{ options: runnerPresets }]} onChange={setPreset}>
+        {runnerPresets.find(item => item.value === preset)!.label}
+      </Picker>}
     </div>
-    <span className="faint">解压 <code>{file}</code>，把可执行文件放到 PATH，准备好 Git、Node.js 和 Agent。</span>
-    <b>2. 注册到主核心</b>
-    <span className="faint">{hint}</span>
-    <Choice label="runner 位置" value={where} onChange={value => { setWhere(value); setAddress(undefined) }} options={[
-      { value: 'same', label: '主核心所在机器' }, { value: 'other', label: '另一台机器' },
-    ]} />
     <input className="inline-input" aria-label="runner 连接地址" placeholder="https://studio.example.com"
       value={value} onChange={event => setAddress(event.target.value)} />
     {local && <span className="runner-note" role="status">{localRunnerHint}</span>}
+    {privateNetwork(core) && <span className="runner-note" role="status">{privateRunnerHint}</span>}
     {where === 'same' && <span className="faint">Docker 端口有映射时，请填宿主机上的实际地址。</span>}
-    {where === 'other' && tunnel.data?.publicUrl && core !== tunnel.data.publicUrl &&
-      <button type="button" className="tool-button" onClick={() => setAddress(tunnel.data!.publicUrl)}>使用公开链接</button>}
-    {where === 'other' && !valid && !tunnel.data?.publicUrl && (setup.data?.completed
+    {where === 'other' && published && !loopback(published) && core !== published &&
+      <button type="button" className="tool-button" onClick={() => setAddress(published)}>使用公开链接</button>}
+    {where === 'other' && !valid && (!published || loopback(published)) && (setup.data?.completed
       ? <TunnelPrompt title="这台机器还没有公开链接" purpose="要在别的机器上注册 runner" />
       : <span className="runner-note">{tunnel.data?.note ?? '可先到下一步开启公开链接，再回来注册。'}</span>)}
     {!core && <span className="runner-note">请填写 runner 能访问的 HTTP 或 HTTPS 地址，包含端口，不带路径。</span>}
     {core.endsWith('.trycloudflare.com') && <span className="runner-note">这是临时地址。隧道重启后用 run --core 指定新地址，常驻服务建议使用固定地址。</span>}
-    {!id && <div className="runner-options"><span>注册 Agent</span>
-      <Picker label="注册 Agent" value={preset} groups={[{ options: runnerPresets }]} onChange={setPreset}>
-        {runnerPresets.find(item => item.value === preset)!.label}
-      </Picker>
-    </div>}
     {preset === 'deepseek' && <span className="faint">在 runner 上安装 dsh，并在本机登录或设置 DEEPSEEK_API_KEY。不要把 Key 填进注册命令。</span>}
-    {valid && <CopyLine text={`${runner} register --core ${core} --token ${token}${id ? ` --id ${id}` : preset ? ` --agent ${preset}` : ''}`} />}
-    <b>3. 启动 runner</b>
-    <CopyLine text={`${runner} run`} />
-    {platform.startsWith('linux') && <span className="faint">Linux 常驻可用 <code>{runner} service install</code>，从本机文件加载变量时加 <code>--env-file 路径</code>。</span>}
+    {valid && <>
+      <div className="runner-options runner-platform">
+        <span>在目标机器上运行</span>
+        <Choice label="runner 平台" value={shell} onChange={setShell} options={runnerShells} />
+      </div>
+      {!installed && downloads.isPending ? <span className="faint" role="status">正在读取 GitHub 构建…</span>
+        : !installed && unavailable ? <span className="error" role="alert">{unavailable}</span>
+        : <>
+          <CopyLine key={`${shell}:${installed}:${core}:${preset}`} text={connectCommand(shell, core, token, preset, id, installed ? undefined : downloads.data!.build)} />
+          <span className="runner-scope"><Info size={14} />{hint}</span>
+          {!installed && <span className="faint">自动识别 x64 或 ARM64，从 GitHub 下载 <code>{downloads.data!.source}</code>，安装到 <code>~/.opengamebox/bin</code> 并在前台启动。请先准备 Git、Node.js 24 和 Agent{shell === 'sh' && (releaseTag ? '，以及 tar' : '，以及 tar 和 unzip')}。</span>}
+        </>}
+      <button type="button" className="file-link" onClick={() => setInstalled(!installed)}>
+        {installed ? '改为自动安装 runner' : '使用 PATH 中已有的 runner'}
+      </button>
+    </>}
   </>
 }
 
@@ -348,8 +398,8 @@ function RegisterCommand({ id, harnesses, onChange }: { id?: string; harnesses: 
   }, [setup.data])
   return <div className="register-command">
     {issue.data ? <RunnerInstructions id={id} token={issue.data.token} hint={id
-      ? '在原机器上执行一次，保留已配置的 Agent。'
-      : '在 Agent 所在的机器上运行一次。注册成功后，继续执行启动命令。'} />
+      ? '命令只能用一次。请在原机器上执行，保留已配置的 Agent。'
+      : '命令只能注册一台机器，注册的 runner 供整个实例使用。'} />
       : <button type="button" className="tool-button" disabled={issue.isPending} onClick={() => issue.mutate()}>
       <md-ripple aria-hidden="true" /><SquareTerminal size={14} />{issue.isPending ? '正在生成…' : id ? '生成注册命令' : '用命令注册 Harness'}
     </button>}

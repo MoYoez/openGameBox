@@ -244,15 +244,38 @@ func ProfileOf(author Author, identities []IdentityRef) Profile {
 	}
 	return Profile{author, avatarURL, identities}
 }
+
+type membership struct {
+	AuthorID uint64 `json:"-"`
+	OrgID    uint64 `json:"orgId"`
+	Name     string `json:"name"`
+	Role     string `json:"role"`
+}
+
+type listedAuthor struct {
+	Profile
+	Memberships []membership `json:"memberships,omitempty"`
+}
+
 func (s *Service) listAuthors(c *gin.Context) {
 	db := s.DB.WithContext(c.Request.Context())
 	var authors []Author
 	var identities []Identity
+	var memberships []membership
 	err := db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Order("id").Find(&authors).Error; err != nil {
 			return err
 		}
-		return tx.Order("id").Find(&identities).Error
+		if err := tx.Order("id").Find(&identities).Error; err != nil {
+			return err
+		}
+		if !Current(c).Admin {
+			return nil
+		}
+		return tx.Table("org_members").
+			Select("org_members.author_id, org_members.org_id, orgs.name, org_members.role").
+			Joins("JOIN orgs ON orgs.id = org_members.org_id").
+			Order("orgs.name, orgs.id").Scan(&memberships).Error
 	}, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		api.Abort(c, err)
@@ -262,9 +285,13 @@ func (s *Service) listAuthors(c *gin.Context) {
 	for _, i := range identities {
 		byAuthor[i.AuthorID] = append(byAuthor[i.AuthorID], IdentityRef{i.Provider, i.Subject})
 	}
-	profiles := make([]Profile, 0, len(authors))
+	groups := make(map[uint64][]membership)
+	for _, m := range memberships {
+		groups[m.AuthorID] = append(groups[m.AuthorID], m)
+	}
+	profiles := make([]listedAuthor, 0, len(authors))
 	for _, a := range authors {
-		profiles = append(profiles, ProfileOf(a, byAuthor[a.ID]))
+		profiles = append(profiles, listedAuthor{ProfileOf(a, byAuthor[a.ID]), groups[a.ID]})
 	}
 	api.Success(c, http.StatusOK, profiles)
 }

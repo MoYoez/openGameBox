@@ -12,19 +12,44 @@ export interface Column {
   panes: Pane[]
 }
 
+export interface Layout {
+  columns: Column[]
+  dock: AtomId[]
+}
+
+export interface WorkspaceState {
+  layout: Layout
+  atom: AtomId
+  sidebar?: 'files' | 'conversations' | AtomId
+  // On a phone the tree/list and the selected content share one screen.
+  browsing?: boolean
+  maximized?: boolean
+}
+
 export const atomOrder: AtomId[] = ['talk', 'play', 'file', 'history', 'terminal', 'logs']
 export const maxPanes = 3
 const minShare = 0.15
 const edgeShare = 0.25
 
-export const defaultLayout: Column[] = [
-  { size: 0.6, panes: [{ tabs: ['talk', 'terminal'], active: 'talk', size: 1 }] },
-  { size: 0.4, panes: [{ tabs: ['play', 'file', 'history', 'logs'], active: 'play', size: 1 }] },
-]
+export const layoutKey = 'opengamebox.layout.v7'
+export const defaultLayout: Layout = {
+  columns: [
+    { size: 0.6, panes: [{ tabs: ['talk', 'terminal'], active: 'talk', size: 1 }] },
+    { size: 0.4, panes: [{ tabs: ['play', 'file', 'history', 'logs'], active: 'play', size: 1 }] },
+  ],
+  dock: [],
+}
 
 // withFile adds the file tab, next to play, to a layout saved before files opened in a pane.
-export const withFile = (columns: Column[]) => columns.some(column => column.panes.some(pane => pane.tabs.includes('file'))) ? columns
+const withFile = (columns: Column[]) => columns.some(column => column.panes.some(pane => pane.tabs.includes('file'))) ? columns
   : columns.map(column => ({ ...column, panes: column.panes.map(pane => pane.tabs.includes('play') ? { ...pane, tabs: [...pane.tabs, 'file' as AtomId] } : pane) }))
+
+export function loadWorkspace(): WorkspaceState {
+  const saved = localStorage.getItem(layoutKey)
+  const previous = localStorage.getItem('opengamebox.layout.v6')
+  const layout: Layout = saved ? JSON.parse(saved) : previous ? { columns: withFile(JSON.parse(previous)), dock: [] } : defaultLayout
+  return { layout, atom: layout.columns[0].panes[0].active }
+}
 
 export const paneCount = (columns: Column[]) => columns.reduce((count, column) => count + column.panes.length, 0)
 
@@ -41,11 +66,24 @@ function prune(columns: Column[]) {
     .filter(column => column.panes.length > 0))
 }
 
-export function activate(columns: Column[], atom: AtomId) {
-  return columns.map(column => ({
+export function activate(state: WorkspaceState, atom: AtomId): WorkspaceState {
+  if (state.layout.dock.includes(atom)) return { ...state, atom, sidebar: atom, browsing: false, maximized: false }
+  const columns = state.layout.columns.map(column => ({
     ...column,
     panes: column.panes.map(pane => pane.tabs.includes(atom) ? { ...pane, active: atom } : pane),
   }))
+  return { ...state, atom, layout: { ...state.layout, columns }, browsing: false }
+}
+
+function removeTabs(pane: Pane, tabs: AtomId[]) {
+  pane.tabs = pane.tabs.filter(tab => !tabs.includes(tab))
+  if (tabs.includes(pane.active)) pane.active = pane.tabs[0]
+}
+
+export function dockTabs(layout: Layout, tabs: AtomId[]): WorkspaceState {
+  const columns = clone(layout.columns)
+  for (const column of columns) for (const pane of column.panes) removeTabs(pane, tabs)
+  return { layout: { columns: prune(columns), dock: [...layout.dock, ...tabs] }, atom: tabs[0], sidebar: tabs[0] }
 }
 
 export function zoneAt(event: { clientX: number; clientY: number }, element: HTMLElement): Zone {
@@ -58,21 +96,20 @@ export function zoneAt(event: { clientX: number; clientY: number }, element: HTM
 }
 
 export function canSplit(columns: Column[], atom: AtomId) {
-  const source = columns.flatMap(column => column.panes).find(pane => pane.tabs.includes(atom))!
-  return paneCount(columns) + (source.tabs.length === 1 ? 0 : 1) <= maxPanes
+  const source = columns.flatMap(column => column.panes).find(pane => pane.tabs.includes(atom))
+  return paneCount(columns) < maxPanes || source?.tabs.length === 1
 }
+
+export const insertionIndex = (tabs: AtomId[], atom: AtomId, index: number) =>
+  tabs.slice(0, index).filter(tab => tab !== atom).length
 
 export function place(columns: Column[], atom: AtomId, col: number, row: number, zone: Zone, index?: number) {
   const next = clone(columns)
-  const source = next.flatMap(column => column.panes).find(pane => pane.tabs.includes(atom))!
+  const source = next.flatMap(column => column.panes).find(pane => pane.tabs.includes(atom))
   const target = next[col].panes[row]
   if (zone === 'center') {
-    const at = index ?? target.tabs.length
-    const before = target.tabs.slice(0, at).filter(tab => tab !== atom).length
-    if (source !== target) {
-      source.tabs = source.tabs.filter(tab => tab !== atom)
-      source.active = source.tabs[0] ?? source.active
-    }
+    const before = insertionIndex(target.tabs, atom, index ?? target.tabs.length)
+    if (source && source !== target) removeTabs(source, [atom])
     target.tabs = target.tabs.filter(tab => tab !== atom)
     target.tabs.splice(before, 0, atom)
     target.active = atom
@@ -90,8 +127,7 @@ export function place(columns: Column[], atom: AtomId, col: number, row: number,
     fresh.size = target.size
     column.panes.splice(zone === 'top' ? row : row + 1, 0, fresh)
   }
-  source.tabs = source.tabs.filter(tab => tab !== atom)
-  source.active = source.tabs.includes(source.active) ? source.active : source.tabs[0] ?? source.active
+  if (source) removeTabs(source, [atom])
   return prune(next)
 }
 

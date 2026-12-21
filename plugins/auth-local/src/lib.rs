@@ -102,7 +102,9 @@ pub fn create_user(Json(req): Json<Request>) -> FnResult<Response> {
     if let Some(rejected) = new_account(&email, password)? {
         return Ok(rejected);
     }
-    let name = email.split('@').next().unwrap_or_default();
+    let name = field(&form, "name")
+        .map(str::trim)
+        .unwrap_or_else(|| email.split('@').next().unwrap_or_default());
     host::create_author("local", &email, name, &email)?;
     Ok(host::response(201, "账号已创建。"))
 }

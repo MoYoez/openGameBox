@@ -28,6 +28,7 @@ export function planDocument(plan: Plan) {
 
 interface PlanReviewProps {
   dialog: RefObject<HTMLDialogElement | null>
+  message?: number
   plan?: Plan
   agent: string
   pending: boolean
@@ -38,7 +39,7 @@ interface PlanReviewProps {
   onFeedback: (text: string) => void
 }
 
-export function PlanReview({ dialog, plan, agent, pending, error, onRun, onSave, onFeedback }: PlanReviewProps) {
+export function PlanReview({ dialog, message, plan, agent, pending, error, onRun, onSave, onFeedback }: PlanReviewProps) {
   const [draft, setDraft] = useState<string>()
   const save = useMutation({ mutationFn: onSave, onSuccess: () => setDraft(undefined) })
   const [feedback, setFeedback] = useState('')
@@ -56,8 +57,8 @@ export function PlanReview({ dialog, plan, agent, pending, error, onRun, onSave,
         </button>}
         <button type="button" className="icon-button" aria-label="关闭" onClick={close}><md-ripple aria-hidden="true" /><span className="cross" /></button>
       </div>
-      <div className="plan-document">
-        {draft === undefined ? <Markdown text={document} /> : <CodeEditor path="plan.md" value={draft} readOnly={false} onChange={setDraft} />}
+      <div className="plan-document" data-area={`plan:${message}`}>
+        {draft === undefined ? <Markdown anchor={`plan:${message}`} text={document} /> : <CodeEditor path="plan.md" value={draft} readOnly={false} onChange={setDraft} />}
       </div>
       {(error || save.isError) && <p className="error">{error ?? save.error?.message}</p>}
       {draft === undefined ? <>

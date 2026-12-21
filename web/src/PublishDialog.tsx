@@ -6,7 +6,7 @@ import { Copy, Download, FolderOutput, Rocket, RefreshCw, Trash2 } from 'lucide-
 import { buildUrl, createPublication, exportUrl, listPublications, publicationsKey, removePublication, updatePublication } from './api'
 import type { Publication } from './api'
 import { Switch } from './controls'
-import { loopback } from './address'
+import { loopback, privateLinkHint, privateNetwork } from './address'
 import { TunnelPrompt } from './TunnelPrompt'
 
 const short = (id: string) => id.slice(0, 7)
@@ -29,11 +29,12 @@ export function PublishDialog({ dialog, projectId, versionId, playable, admin, b
   })
   const error = list.error ?? create.error ?? update.error ?? remove.error
   const local = loopback(base)
+  const internal = privateNetwork(base)
   const link = (token: string) => `${base}/p/${token}/`
   const copy = (token: string) => navigator.clipboard.writeText(link(token)).then(() => { setCopied(token); setTimeout(() => setCopied(undefined), 1500) })
   const close = () => dialog.current!.close()
 
-  return <dialog ref={dialog} className="profile-dialog share-dialog" aria-labelledby="publish-title" onClick={event => { if (event.target === event.currentTarget) close() }}>
+  return <dialog ref={dialog} data-atom="publish" className="profile-dialog share-dialog" aria-labelledby="publish-title" onClick={event => { if (event.target === event.currentTarget) close() }}>
     <div className="menu-head">
       <h2 id="publish-title">发布给别人玩</h2>
       <button type="button" className="icon-button" aria-label="关闭" onClick={close}><md-ripple aria-hidden="true" /><span className="cross" /></button>
@@ -41,6 +42,7 @@ export function PublishDialog({ dialog, projectId, versionId, playable, admin, b
     <div className="share-body">
       <p className="faint share-note">玩家打开发布链接就能玩，不需要账号，也看不到项目。撤回后链接立即失效。</p>
       {local && <TunnelPrompt />}
+      {internal && <p className="runner-note">{privateLinkHint}</p>}
       {admin && <section>
         <h3>发布当前版本 {short(versionId)}</h3>
         <div className="share-link">
@@ -64,7 +66,7 @@ export function PublishDialog({ dialog, projectId, versionId, playable, admin, b
           {list.data?.map(item => <li key={item.token} className="share-link publication">
             <div className="share-link-row">
             <span className="mono">{`${base}/p/${item.token.slice(0, 8)}…`}</span>
-            {local && <span className="chip-scope">本地地址</span>}
+            {(local || internal) && <span className="chip-scope">{local ? '本地地址' : '内网地址'}</span>}
             <button type="button" className="icon-action small" aria-label="复制" data-tip={copied === item.token ? '已复制' : '复制链接'} onClick={() => copy(item.token)}>
               <md-ripple aria-hidden="true" /><Copy size={14} />
             </button>

@@ -5,13 +5,13 @@ import type { FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import '@material/web/button/filled-button.js'
 import '@material/web/ripple/ripple.js'
-import { Camera, Trash2 } from 'lucide-react'
+import { Camera } from 'lucide-react'
 import { shareHint } from './address'
 import { BuildDetails } from './BuildDetails'
 import { Choice, Switch } from './controls'
 import { defaultThinkingWords, sendKey, setSendKey } from './GameIdea'
 import type { SendKey } from './GameIdea'
-import { getSetup, saveSetup, setupKey, authorsKey, changePassword, createUser, listAuthors, listEntries, meKey, updateMe, uploadAvatar, setAuthorAdmin, deleteAuthor } from './api'
+import { getSetup, saveSetup, setupKey, changePassword, listEntries, meKey, updateMe, uploadAvatar } from './api'
 import type { Author } from './api'
 
 const avatarLimit = 2 * 1024 * 1024
@@ -96,62 +96,6 @@ export function ProfileDialog({ me, dialog }: { me: Author; dialog: React.RefObj
   </dialog>
 }
 
-// AuthorRow lets an instance admin make an account an admin, or delete it after a second click.
-function AuthorRow({ author }: { author: Author }) {
-  const client = useQueryClient()
-  const me = client.getQueryData<Author | null>(meKey)
-  const [confirming, setConfirming] = useState(false)
-  const put = (next: Author[]) => client.setQueryData(authorsKey, next)
-  const admin = useMutation({ mutationFn: (on: boolean) => setAuthorAdmin(author.id, on), onSuccess: put })
-  const remove = useMutation({ mutationFn: () => deleteAuthor(author.id), onSuccess: put })
-  const error = admin.error ?? remove.error
-  return <li className="author-row" onMouseLeave={() => setConfirming(false)}>
-    <Avatar author={author} />
-    <span className="member-name">{author.name}<small className="mono faint" data-tip={author.uuid}>{author.email ?? author.uuid.slice(0, 8)}</small></span>
-    <span className="author-admin"><span className="faint">实例管理员</span><Switch label={`${author.name} 是实例管理员`} checked={author.admin} disabled={admin.isPending} onChange={on => admin.mutate(on)} /></span>
-    {author.id !== me?.id && (confirming
-      ? <button type="button" className="danger-chip" disabled={remove.isPending} onClick={() => remove.mutate()}>确认删除</button>
-      : <button type="button" className="icon-action small" aria-label="删除账号" data-tip="删除这个账号，他写过的消息会保留" onClick={() => setConfirming(true)}>
-        <md-ripple aria-hidden="true" /><Trash2 size={14} />
-      </button>)}
-    {error && <p className="error author-error">{error.message}</p>}
-  </li>
-}
-
-export function MembersPanel() {
-  const client = useQueryClient()
-  const entries = useQuery({ queryKey: ['auth', 'entries'], queryFn: listEntries })
-  const authors = useQuery({ queryKey: authorsKey, queryFn: listAuthors })
-  const local = entries.data?.find(entry => entry.kind === 'password')
-  const [username, setUsername] = useState('')
-  const [password, setPassword] = useState('')
-  const user = useMutation({
-    mutationFn: () => createUser(local!.createUrl!, username.trim(), password),
-    onSuccess: () => { setUsername(''); setPassword(''); client.invalidateQueries({ queryKey: authorsKey }) },
-  })
-  const submit = (action: () => void) => (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); action() }
-  return <section className="admin-card" aria-labelledby="members-title">
-    <div className="profile-sheet">
-      <div className="menu-head">
-        <h2 id="members-title">成员</h2>
-      </div>
-      <Section title={authors.data ? `${authors.data.length} 位作者` : '作者'}>
-        {authors.isPending ? <p className="faint">正在读取…</p> : authors.isError ? <p className="error">{authors.error.message}</p>
-          : <ul className="member-list">{authors.data.map(author => <AuthorRow key={author.id} author={author} />)}</ul>}
-      </Section>
-      {local?.createUrl && <Section title="添加本地账号">
-        <form className="profile-form" onSubmit={submit(() => user.mutate())}>
-          <label className="field"><span>邮箱</span><input type="email" value={username} required autoComplete="off" onChange={event => setUsername(event.target.value)} /></label>
-          <label className="field"><span>初始密码</span><input type="password" value={password} required autoComplete="new-password" onChange={event => setPassword(event.target.value)} /></label>
-          {user.isError && <p className="error">{user.error.message}</p>}
-          {user.isSuccess && <p className="profile-ok">账号已创建，对方可以用它登录</p>}
-          <md-filled-button className="action-button" type="submit" disabled={!username.trim() || !password || user.isPending}>创建</md-filled-button>
-        </form>
-      </Section>}
-    </div>
-  </section>
-}
-
 export function InstancePanel() {
   const client = useQueryClient()
   const setup = useQuery({ queryKey: setupKey, queryFn: getSetup })
@@ -184,12 +128,12 @@ export function InstancePanel() {
         </section>}
         <section className="instance-section">
           <h3>Agent 工作提示</h3>
-          <p className="faint">Agent 干活时轮流显示的小字，每行一个，对所有作者生效。清空就恢复默认。</p>
+          <p className="faint">Agent 工作时轮流显示，每行一条。所有作者共用，清空后恢复默认。</p>
           <textarea className="words-input" rows={5} value={value} aria-label="Agent 工作提示" placeholder={defaultThinkingWords.join('\n')} onChange={event => setWords(event.target.value)} />
         </section>
         <section className="instance-section">
           <h3>分享地址</h3>
-          <p className="faint">别人打开试玩和分享链接时用的地址。部署在服务器上就填服务器的访问地址；开了公开链接时以公开链接为准。</p>
+          <p className="faint">与「自有穿透」共用，供分享、发布和异地 runner 连接。若 Studio 正在运行隧道，优先使用隧道地址。</p>
           <span className="share-field">
             <input value={shareUrl} aria-label="分享地址" placeholder={location.origin} onChange={event => setShare(event.target.value)} />
             <button type="button" className="tool-button" onClick={() => setShare(location.origin)}><md-ripple aria-hidden="true" />用当前地址</button>
@@ -198,7 +142,7 @@ export function InstancePanel() {
         </section>
         <section className="instance-section">
           <div className="setting-item">
-            <div><b>开放注册</b><small>关闭后登录页不再显示注册入口，新账号只能由管理员在成员里添加。保存后重启实例生效。</small></div>
+            <div><b>开放注册</b><small>关闭后只能由管理员在「成员」里添加账号。保存后重启实例生效。</small></div>
             <Switch checked={registration} label="开放注册" onChange={setOpen} />
           </div>
         </section>

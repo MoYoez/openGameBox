@@ -130,7 +130,16 @@ export interface SetupState {
 }
 
 export const setupKey = ['setup'] as const
-export const getSetup = () => request<SetupState>('/v1/setup')
+const studioCheckTimeout = 5000
+export async function getSetup() {
+  const state = await request<SetupState>('/v1/setup', window.openGameBoxRemote
+    ? { cache: 'no-store', signal: AbortSignal.timeout(studioCheckTimeout) } : undefined)
+  if (typeof state?.completed !== 'boolean' || typeof state.hasAdmin !== 'boolean' || !state.localCore ||
+      !Array.isArray(state.settings?.harnesses) || !state.settings.plugins) {
+    throw new Error('这个地址没有返回有效的 openGameBox Studio 实例信息。')
+  }
+  return state
+}
 export const createAdmin = (body: { name: string; email: string; password: string }) => request<Author>('/v1/setup/admin', sendJSON('POST', body))
 export const saveSetup = (settings: SetupSettings, probe = false) => request<SetupState>(probe ? '/v1/setup?probe=1' : '/v1/setup', sendJSON('PUT', settings))
 // getDeployKey is the public key the Harness logs in to servers with; the first call creates the key.
@@ -142,7 +151,10 @@ export const createScopedToken = (path: string) => request<{ token: string }>(pa
 export const installGVisor = (harnessId: string) => request<null>(`/v1/setup/harnesses/${encodeURIComponent(harnessId)}/gvisor`, { method: 'POST' })
 export const finishSetup = () => request<SetupState>('/v1/setup/complete', { method: 'POST' })
 export const authorsKey = ['authors'] as const
-export const listAuthors = () => request<Author[]>('/v1/authors')
+export interface ListedAuthor extends Author {
+  memberships?: { orgId: number; name: string; role: ProjectRole }[]
+}
+export const listAuthors = () => request<ListedAuthor[]>('/v1/authors')
 export const updateMe = (body: { name: string; email: string }) => request<Author>('/v1/auth/me', sendJSON('PATCH', body))
 export const uploadAvatar = (mime: string, data: string) => request<Author>('/v1/auth/me/avatar', sendJSON('PUT', { mime, data }))
 
@@ -151,7 +163,7 @@ async function submitForm(url: string, fields: Record<string, string>) {
   if (!response.ok) throw new ApiError(response.status, (await response.json() as ApiResponse<null>).message)
 }
 export const changePassword = (url: string, current: string, next: string) => submitForm(url, { current, next })
-export const createUser = (url: string, email: string, password: string) => submitForm(url, { email, password })
+export const createUser = (url: string, name: string, email: string, password: string) => submitForm(url, { name, email, password })
 
 export async function submitPassword(url: string, fields: Record<string, string>) {
   const response = await fetch(url, { method: 'POST', body: new URLSearchParams(fields) })
@@ -484,8 +496,8 @@ export const listOrgMembers = (org: number) => request<ProjectMember[]>('/v1/org
 export const setOrgMember = (org: number, author: number, role: ProjectRole) => request<ProjectMember[]>('/v1/orgs/' + org + '/members/' + author, sendJSON('PUT', { role }))
 export const removeOrgMember = (org: number, author: number) => request<ProjectMember[]>('/v1/orgs/' + org + '/members/' + author, { method: 'DELETE' })
 export const setProjectOrg = (id: string, orgId: number | null) => request<Project>(project(id) + '/org', sendJSON('PUT', { orgId }))
-export const setAuthorAdmin = (author: number, admin: boolean) => request<Author[]>('/v1/authors/' + author + '/admin', sendJSON('PUT', { admin }))
-export const deleteAuthor = (author: number) => request<Author[]>('/v1/authors/' + author, { method: 'DELETE' })
+export const setAuthorAdmin = (author: number, admin: boolean) => request<ListedAuthor[]>('/v1/authors/' + author + '/admin', sendJSON('PUT', { admin }))
+export const deleteAuthor = (author: number) => request<ListedAuthor[]>('/v1/authors/' + author, { method: 'DELETE' })
 export const savePlanDocument = (id: string, messageId: number, document: string) =>
   request<Message>(project(id) + '/messages/' + messageId + '/plan-document', sendJSON('PUT', { document }))
 export const stopTask = (id: string, taskId: number) => request<Task>(project(id) + '/tasks/' + taskId + '/stop', { method: 'POST' })

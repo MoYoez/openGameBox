@@ -2,12 +2,12 @@ import { useContext, useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import '@material/web/ripple/ripple.js'
-import { ChevronRight, ClipboardPaste, Copy, Crosshair, Eye, Link2, Pencil, Save, Scissors, FileText, FilePlus, FolderPlus, FolderTree, MessageSquarePlus, MessagesSquare, PanelLeftClose, Pin, PinOff, SquareTerminal, Trash2, Upload } from 'lucide-react'
+import { ChevronRight, ClipboardPaste, Copy, Crosshair, Eye, Link2, Pencil, Save, Scissors, FileText, FilePlus, FolderPlus, MessageSquarePlus, PanelLeftClose, Pin, PinOff, SquareTerminal, Trash2, Upload } from 'lucide-react'
 import { changeFiles, dragAttachment, fileContent, listFiles, rawFileUrl, saveFile } from './api'
 import type { FileOperation } from './api'
 import { CodeEditor } from './Editor'
 import { LiveContext, ReadOnlyContext } from './LiveContext'
-import type { SharedDoc } from './live'
+import type { LiveView, SharedDoc } from './live'
 import type { Conversation } from './api'
 
 interface Folder {
@@ -34,6 +34,7 @@ const keepFile = '.gitkeep'
 
 interface TreeProps {
   folder: Folder
+  expanded: LiveView['expanded']
   at: string
   depth: number
   versionId: string
@@ -44,15 +45,16 @@ interface TreeProps {
 }
 
 // FolderView lists a folder; files drag onto the composer as attachments, and a right click opens their actions.
-function FolderView({ folder, at, depth, versionId, open, onOpen, onMenu, onKey }: TreeProps) {
+function FolderView({ folder, expanded, at, depth, versionId, open, onOpen, onMenu, onKey }: TreeProps) {
   return <>
-    {[...folder.folders].sort(([a], [b]) => a.localeCompare(b)).map(([name, child]) => <details key={name}>
+    {[...folder.folders].sort(([a], [b]) => a.localeCompare(b)).map(([name, child]) => <details key={name}
+      data-anchor={`folder:${at + name}`} open={!!expanded[`folder:${at + name}`]}>
       <summary className="tree-row" style={{ paddingLeft: 8 + depth * 14 }} onContextMenu={event => onMenu(event, at + name, true)} onKeyDown={event => onKey(event, at + name, true)}>
         <ChevronRight size={14} className="tree-caret" />{name}
       </summary>
-      <FolderView folder={child} at={at + name + '/'} depth={depth + 1} versionId={versionId} open={open} onOpen={onOpen} onMenu={onMenu} onKey={onKey} />
+      <FolderView folder={child} expanded={expanded} at={at + name + '/'} depth={depth + 1} versionId={versionId} open={open} onOpen={onOpen} onMenu={onMenu} onKey={onKey} />
     </details>)}
-    {[...folder.files].filter(path => path.split('/').at(-1) !== keepFile).sort().map(path => <button key={path} type="button" className="tree-row file"
+    {[...folder.files].filter(path => path.split('/').at(-1) !== keepFile).sort().map(path => <button key={path} type="button" className="tree-row file" data-anchor={`file:${versionId}:${path}`}
       aria-current={open === path || undefined} style={{ paddingLeft: 22 + depth * 14 }} draggable
       onDragStart={event => dragAttachment(event, { kind: 'file', versionId, path })} onClick={() => onOpen(path)} onContextMenu={event => onMenu(event, path, false)} onKeyDown={event => onKey(event, path, false)}>
       <md-ripple aria-hidden="true" /><FileText size={14} />{path.split('/').at(-1)}
@@ -95,14 +97,16 @@ export function TreeMenu({ at, title, actions, onClose }: { at: { x: number; y: 
 
 // FileTree is the version's files with what the author can do to them: new files and folders, uploads,
 // deletions and the executable bit. Each action is one commit on top of the version, and onChanged shows it.
-function FileTree({ projectId, versionId, files, open, onOpen, onChanged }: {
+function FileTree({ projectId, versionId, files, expanded, open, onOpen, onChanged }: {
   projectId: string
   versionId: string
   files: string[]
+  expanded: LiveView['expanded']
   open?: string
   onOpen: (path: string) => void
   onChanged: (versionId: string) => void
 }) {
+  const readOnly = useContext(ReadOnlyContext)
   const [menu, setMenu] = useState<{ x: number; y: number; path: string; folder: boolean }>()
   // naming is the inline name row: a new file or folder in at, or a new name for the file or folder renaming.
   const [naming, setNaming] = useState<{ kind: 'file' | 'folder' | 'rename'; at: string; name: string; renaming?: string }>()
@@ -140,6 +144,7 @@ function FileTree({ projectId, versionId, files, open, onOpen, onChanged }: {
   ]
   // The usual keys work on the focused file or folder: F2 renames, Delete deletes, Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste.
   function key(event: ReactKeyboardEvent, path: string, folder: boolean) {
+    if (readOnly) return
     const command = event.ctrlKey || event.metaKey
     const run = (action: () => void) => { event.preventDefault(); action() }
     if (event.key === 'F2') run(() => shared(path)[0].run())
@@ -175,7 +180,7 @@ function FileTree({ projectId, versionId, files, open, onOpen, onChanged }: {
     else commit({ op: 'put', path: path + '/' + keepFile, data: '' }, `新建文件夹 ${path}/`)
   }
   return <>
-    <div className="tree-tools">
+    {!readOnly && <div className="tree-tools">
       <button type="button" className="icon-action small" aria-label="新建文件" data-tip="新建文件" onClick={() => name('file', '')}><md-ripple aria-hidden="true" /><FilePlus size={15} /></button>
       <button type="button" className="icon-action small" aria-label="新建文件夹" data-tip="新建文件夹" onClick={() => name('folder', '')}><md-ripple aria-hidden="true" /><FolderPlus size={15} /></button>
       <button type="button" className="icon-action small" aria-label="上传文件" data-tip="上传文件" onClick={() => pickUpload('')}><md-ripple aria-hidden="true" /><Upload size={15} /></button>
@@ -183,7 +188,7 @@ function FileTree({ projectId, versionId, files, open, onOpen, onChanged }: {
         <md-ripple aria-hidden="true" /><ClipboardPaste size={15} />
       </button>}
       <span className="faint">{clipboard ? `已${clipboard.cut ? '剪切' : '复制'} ${base(clipboard.path)}，右键文件夹粘贴` : '右键文件或文件夹有更多操作'}</span>
-    </div>
+    </div>}
     <input ref={upload} type="file" multiple hidden onChange={event => { const list = [...event.target.files!]; event.target.value = ''; uploaded(list) }} />
     {naming && <form className="tree-new" onSubmit={event => { event.preventDefault(); created() }}>
       {naming.kind === 'rename' ? <Pencil size={14} /> : naming.kind === 'file' ? <FilePlus size={14} /> : <FolderPlus size={14} />}
@@ -194,13 +199,16 @@ function FileTree({ projectId, versionId, files, open, onOpen, onChanged }: {
     </form>}
     {change.isPending && <p className="faint">正在提交…</p>}
     {change.isError && <p className="error">{change.error.message}</p>}
-    <FolderView folder={tree(files)} at="" depth={0} versionId={versionId} open={open} onOpen={onOpen}
-      onMenu={(event, path, folder) => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY, path, folder }) }} onKey={key} />
+    <FolderView folder={tree(files)} expanded={expanded} at="" depth={0} versionId={versionId} open={open} onOpen={onOpen}
+      onMenu={(event, path, folder) => { event.preventDefault(); if (!readOnly) setMenu({ x: event.clientX, y: event.clientY, path, folder }) }} onKey={key} />
     {menu && <TreeMenu at={menu} title={menu.folder ? menu.path + '/' : menu.path} actions={actions} onClose={() => setMenu(undefined)} />}
   </>
 }
 
 interface SidebarProps {
+  section: 'files' | 'conversations'
+  expanded: LiveView['expanded']
+  onClose: () => void
   projectId: string
   versionId: string
   openFile?: string
@@ -227,7 +235,7 @@ function ConversationRow({ item, current, working, onSelect, onPin, onDelete }: 
 }) {
   const [confirming, setConfirming] = useState(false)
   const remove = useMutation({ mutationFn: onDelete })
-  return <div className="conversation-row" aria-current={current || undefined} onMouseLeave={() => setConfirming(false)}>
+  return <div className="conversation-row" data-anchor={`conversation:${item.id}`} aria-current={current || undefined} onMouseLeave={() => setConfirming(false)}>
     <button type="button" className="tree-row conversation" aria-current={current || undefined} onClick={onSelect}>
       <md-ripple aria-hidden="true" />
       {item.pinned && <Pin size={12} className="conversation-pin" />}
@@ -246,40 +254,28 @@ function ConversationRow({ item, current, working, onSelect, onPin, onDelete }: 
   </div>
 }
 
-export function Sidebar({ projectId, versionId, openFile, onOpenFile, onFilesChanged, conversations, conversation, onConversation, onNewConversation, working, onPin, onDelete }: SidebarProps) {
-  const [section, setSection] = useState<'files' | 'conversations'>()
+export function Sidebar({ section, expanded, onClose, projectId, versionId, openFile, onOpenFile, onFilesChanged, conversations, conversation, onConversation, onNewConversation, working, onPin, onDelete }: SidebarProps) {
   const files = useQuery({ queryKey: ['projects', projectId, 'files', versionId], queryFn: () => listFiles(projectId, versionId), enabled: section === 'files' })
-  const toggle = (next: 'files' | 'conversations') => setSection(section === next ? undefined : next)
 
-  return <aside className="sidebar" data-open={section !== undefined || undefined}>
-    <nav className="sidebar-rail" aria-label="工作区">
-      <button type="button" className="icon-action" aria-pressed={section === 'files'} aria-label="文件" data-tip="文件" onClick={() => toggle('files')}>
-        <md-ripple aria-hidden="true" /><FolderTree size={18} />
+  return <div className="sidebar-panel" data-atom={section}>
+    <div className="sidebar-head">
+      <h2>{section === 'files' ? '文件' : '对话'}</h2>
+      {section === 'files' && <span className="mono hash">{versionId.slice(0, 7)}</span>}
+      {section === 'conversations' && <button type="button" className="icon-action small" aria-label="新对话" data-tip="新对话" onClick={onNewConversation}>
+        <md-ripple aria-hidden="true" /><MessageSquarePlus size={16} />
+      </button>}
+      <button type="button" className="icon-action small" aria-label="收起" data-tip="收起侧边栏" onClick={onClose}>
+        <md-ripple aria-hidden="true" /><PanelLeftClose size={16} />
       </button>
-      <button type="button" className="icon-action" aria-pressed={section === 'conversations'} aria-label="对话" data-tip="对话" onClick={() => toggle('conversations')}>
-        <md-ripple aria-hidden="true" /><MessagesSquare size={18} />
-      </button>
-    </nav>
-    {section && <div className="sidebar-panel">
-      <div className="sidebar-head">
-        <h2>{section === 'files' ? '文件' : '对话'}</h2>
-        {section === 'files' && <span className="mono hash">{versionId.slice(0, 7)}</span>}
-        {section === 'conversations' && <button type="button" className="icon-action small" aria-label="新对话" data-tip="新对话" onClick={onNewConversation}>
-          <md-ripple aria-hidden="true" /><MessageSquarePlus size={16} />
-        </button>}
-        <button type="button" className="icon-action small" aria-label="收起" data-tip="收起侧边栏" onClick={() => setSection(undefined)}>
-          <md-ripple aria-hidden="true" /><PanelLeftClose size={16} />
-        </button>
-      </div>
-      <div className="sidebar-body">
-        {section === 'files' && (files.isPending ? <p className="faint">正在读取文件…</p>
-          : files.isError ? <p className="error">{files.error.message}</p>
-            : <FileTree projectId={projectId} versionId={versionId} files={files.data} open={openFile} onOpen={onOpenFile} onChanged={onFilesChanged} />)}
-        {section === 'conversations' && conversations.map(item => <ConversationRow key={item.id} item={item} current={item.id === conversation}
-          working={working.has(item.id)} onSelect={() => onConversation(item.id)} onPin={pinned => onPin(item.id, pinned)} onDelete={() => onDelete(item.id)} />)}
-      </div>
-    </div>}
-  </aside>
+    </div>
+    <div className="sidebar-body" data-area={section}>
+      {section === 'files' && (files.isPending ? <p className="faint">正在读取文件…</p>
+        : files.isLoadingError ? <p className="error">{files.error.message}</p>
+          : <FileTree projectId={projectId} versionId={versionId} files={files.data} expanded={expanded} open={openFile} onOpen={onOpenFile} onChanged={onFilesChanged} />)}
+      {section === 'conversations' && conversations.map(item => <ConversationRow key={item.id} item={item} current={item.id === conversation}
+        working={working.has(item.id)} onSelect={() => onConversation(item.id)} onPin={pinned => onPin(item.id, pinned)} onDelete={() => onDelete(item.id)} />)}
+    </div>
+  </div>
 }
 
 // mediaKinds are the files the pane shows or plays instead of reading as text, by extension.
@@ -297,7 +293,7 @@ export function FileView({ projectId, versionId, path, active, onTarget, onSaved
   onTarget: (path: string) => void
   onSaved: (versionId: string) => void
   onDirty: (dirty: boolean) => void
-  onClose: () => void
+  onClose?: () => void
 }) {
   const client = useQueryClient()
   const live = useContext(LiveContext)
@@ -340,7 +336,7 @@ export function FileView({ projectId, versionId, path, active, onTarget, onSaved
   const reportDirty = useEffectEvent(onDirty)
   useEffect(() => { reportDirty(changed) }, [changed])
   if (media && !active) return null
-  return <div className="file-view" hidden={!active}>
+  return <div className="file-view" data-anchor={`document:${key}`} hidden={!active}>
     <div className="file-head">
       <span className="file-path"><span className="mono">{path}</span><span className="mono version-chip" data-tip="所在提交">{versionId.slice(0, 7)}</span></span>
       {readOnly || media ? null : !editing ? <button type="button" className="icon-action small" aria-label="编辑" data-tip={changed ? '有人改过还没保存，点这里一起编辑' : '编辑这个文件，其他人能实时看到'} disabled={!shared}
@@ -356,14 +352,14 @@ export function FileView({ projectId, versionId, path, active, onTarget, onSaved
           <button type="button" className="icon-action small primary" aria-label="保存" data-tip="保存为一次提交，所有人一起切到新版本" disabled={save.isPending || !changed}
             onClick={() => save.mutate()}><md-ripple aria-hidden="true" /><Save size={14} /></button>
         </span>}
-      {asking ? <span className="ask">
+      {!readOnly && (asking ? <span className="ask">
         把这个文件加为修改目标？
         <button type="button" className="file-link" onClick={() => { onTarget(path); setAsking(false) }}>添加</button>
         <button type="button" className="file-link faint" onClick={() => setAsking(false)}>取消</button>
       </span> : <button type="button" className="icon-action small" aria-label="只改这个文件" data-tip="只改这个文件" onClick={() => setAsking(true)}>
         <md-ripple aria-hidden="true" /><Crosshair size={16} />
-      </button>}
-      <button type="button" className="icon-button" aria-label="关闭" data-tip="关闭文件" onClick={onClose}><md-ripple aria-hidden="true" /><span className="cross" /></button>
+      </button>)}
+      {onClose && <button type="button" className="icon-button" aria-label="关闭" data-tip="关闭文件" onClick={onClose}><md-ripple aria-hidden="true" /><span className="cross" /></button>}
     </div>
     {save.isError && <p className="error file-error">{save.error.message}</p>}
     {media ? <div className="file-media">
@@ -371,10 +367,10 @@ export function FileView({ projectId, versionId, path, active, onTarget, onSaved
         : media === 'audio' ? <audio controls src={rawFileUrl(projectId, versionId, path)} />
           : <video controls src={rawFileUrl(projectId, versionId, path)} />}
       <a className="file-link" href={rawFileUrl(projectId, versionId, path)} download={path.split('/').at(-1)}>下载</a>
-    </div> : content.isError ? <div className="file-media">
+    </div> : content.isLoadingError ? <div className="file-media">
       <p className="faint">{content.error.message}</p>
       <a className="file-link" href={rawFileUrl(projectId, versionId, path)} download={path.split('/').at(-1)}>下载这个文件</a>
     </div> : content.isPending || !shared ? <p className="faint">正在读取…</p>
-      : <CodeEditor key={key} path={path} value={text ?? ''} readOnly={!editing} shared={shared} onSave={() => { if (editing && changed && !save.isPending) save.mutate() }} />}
+      : <CodeEditor key={key} anchor={`editor:${key}`} path={path} value={text ?? ''} readOnly={!editing} shared={shared} onSave={() => { if (editing && changed && !save.isPending) save.mutate() }} />}
   </div>
 }

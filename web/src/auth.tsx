@@ -8,6 +8,13 @@ import type { Author, AuthEntry } from './api'
 import { Avatar, ProfileDialog } from './Profile'
 import { useNavigate } from '@tanstack/react-router'
 
+declare global {
+  interface Window {
+    openGameBoxClientSettings?: () => void
+    openGameBoxRemote?: boolean
+  }
+}
+
 function PasswordEntry({ entry }: { entry: AuthEntry }) {
   const client = useQueryClient()
   const [mode, setMode] = useState<'login' | 'register'>('login')
@@ -97,6 +104,9 @@ export function AccountMenu({ me }: { me: Author }) {
       <button type="button" className="tool-button logout" onClick={() => { document.getElementById("account-menu")!.hidePopover(); profile.current!.showModal() }}>
         <md-ripple aria-hidden="true" />资料与账号
       </button>
+      {window.openGameBoxClientSettings && <button type="button" className="tool-button logout" popoverTarget="account-menu" popoverTargetAction="hide" onClick={window.openGameBoxClientSettings}>
+        <md-ripple aria-hidden="true" />客户端设置
+      </button>}
       {me.admin && <button type="button" className="tool-button logout" onClick={() => { document.getElementById("account-menu")!.hidePopover(); navigate({ to: '/admin' }) }}>
         <md-ripple aria-hidden="true" />管理后台
       </button>}

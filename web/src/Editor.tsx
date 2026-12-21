@@ -33,6 +33,7 @@ const theme = EditorView.theme({
 
 interface CodeEditorProps {
   path: string
+  anchor?: string
   value: string
   readOnly: boolean
   onChange?: (value: string) => void
@@ -41,7 +42,7 @@ interface CodeEditorProps {
   shared?: SharedDoc
 }
 
-export function CodeEditor({ path, value, readOnly, onChange, onSave, shared }: CodeEditorProps) {
+export function CodeEditor({ path, anchor, value, readOnly, onChange, onSave, shared }: CodeEditorProps) {
   const host = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
   const handlers = useRef({ onChange, onSave })
@@ -71,5 +72,5 @@ export function CodeEditor({ path, value, readOnly, onChange, onSave, shared }: 
     if (current !== value) view.current!.dispatch({ changes: { from: 0, to: current.length, insert: value } })
   }, [value])
 
-  return <div ref={host} className="code-editor" data-editing={!readOnly || undefined} />
+  return <div ref={host} className="code-editor" data-area={anchor} data-anchor={anchor} data-editing={!readOnly || undefined} />
 }

@@ -2,17 +2,49 @@ import * as Y from 'yjs'
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from 'y-protocols/awareness'
 import { fromBase64, toBase64 } from 'lib0/buffer'
 import { withShare } from './api'
+import type { DeviceId } from './Device'
+import type { WorkspaceState } from './layout'
 
 export interface Peer { id: number; name: string; uuid: string; color: string; avatarUrl: string | null }
 
-// Pointer positions are fractions of an anchor: a workspace pane, or the game screen ('game').
-export interface Pointer { atom: string; x: number; y: number }
+// An offset identifies a character in the same text even when it wraps onto a different line.
+export interface Pointer {
+  atom: string
+  anchor?: string
+  control?: string
+  offset?: number
+  x: number
+  y: number
+}
+export interface ScrollPoint {
+  area: string
+  anchor?: string
+  offset?: number
+  top: number
+  left: number
+  bottom?: boolean
+}
 export interface Region { x: number; y: number; width: number; height: number }
 
+export interface LiveView extends WorkspaceState {
+  versionId: string
+  conversation: number
+  files: { path: string; versionId: string }[]
+  file?: string
+  terminal?: number
+  device: DeviceId
+  landscape: boolean
+  expanded: Record<string, boolean>
+  overlay?: 'changes' | 'plan' | 'settings' | 'share' | 'publish'
+  changeFile?: string
+  plan?: number
+  preview?: string
+}
+
 export interface Presence {
-  // overlay is the dialog open on top of the page: a file, the changes, or a plan under review.
-  view?: { atom: string; versionId: string; file?: string; overlay?: 'file' | 'changes' | 'plan'; plan?: number }
+  view?: LiveView
   pointer?: Pointer | null
+  scroll?: ScrollPoint[]
   region?: Region | null
 }
 

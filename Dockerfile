@@ -22,7 +22,7 @@ RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
 COPY config/sandbox ./config/sandbox
-COPY web/embed.go ./web/
+COPY web/embed.go web/install.sh web/install.ps1 ./web/
 COPY --from=browser /src/web/dist ./web/dist
 ARG TARGETARCH
 ARG BUILD_VERSION=dev

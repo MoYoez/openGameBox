@@ -5,6 +5,7 @@ import { ShareOpen } from './ShareDialog'
 import { createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router'
 import { StudioShell } from './StudioShell'
 import { GameIdea } from './GameIdea'
+import { OrgProjects } from './GameLibrary'
 import { GameDetails } from './GameDetails'
 import { SharedConversation } from './ConversationShare'
 import { ErrorView } from './ErrorView'
@@ -26,10 +27,11 @@ const queryClient: QueryClient = new QueryClient({
 const rootRoute = createRootRoute({ component: StudioShell })
 const home = createRoute({ getParentRoute: () => rootRoute, path: '/', component: GameIdea })
 const game = createRoute({ getParentRoute: () => rootRoute, path: '/projects/$projectId', component: GameDetails })
+const org = createRoute({ getParentRoute: () => rootRoute, path: '/orgs/$orgId', component: OrgProjects })
 const admin = createRoute({ getParentRoute: () => rootRoute, path: '/admin', component: AdminPage })
 const share = createRoute({ getParentRoute: () => rootRoute, path: '/share/$token', component: ShareOpen })
 const sharedConversation = createRoute({ getParentRoute: () => rootRoute, path: '/c/$token', component: SharedConversation })
-const router = createRouter({ routeTree: rootRoute.addChildren([home, game, admin, share, sharedConversation]), defaultErrorComponent: ErrorView })
+const router = createRouter({ routeTree: rootRoute.addChildren([home, game, org, admin, share, sharedConversation]), defaultErrorComponent: ErrorView })
 
 declare module '@tanstack/react-router' {
   interface Register { router: typeof router }
