@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef } from 'react'
 import type { TargetNote } from './api'
 import { ImagePreview } from './ImagePreview'
-import { TargetSummary, targetDetail } from './pick'
+import { ObjectCode, TargetSummary, targetDetail } from './pick'
 
 // TargetView is a sent target: a chip that opens a read-only card with the screenshot, the target and the comment.
 export function TargetView({ note, index, anchor }: { note: TargetNote; index: number; anchor: string }) {
@@ -34,6 +34,7 @@ export function TargetView({ note, index, anchor }: { note: TargetNote; index: n
       {note.screenshotUrl && <ImagePreview src={note.screenshotUrl} alt="目标截图" className="card-shot" />}
       <p className="target-card-head"><b className="chip-badge">{index + 1}</b><span>{targetDetail(target)}</span></p>
       {target.kind === 'element' && <pre className="target-code">{target.element.selector}{'\n'}{target.element.html}</pre>}
+      {target.kind === 'object3d' && <ObjectCode object={target.object} />}
       {target.kind === 'region' && <ul className="target-elements">{target.elements.map(element => <li key={element.selector} className="mono">{element.selector}</li>)}</ul>}
       {target.kind === 'file' && <p className="mono target-code">{target.path}</p>}
       {note.comment && <p className="target-comment">{note.comment}</p>}

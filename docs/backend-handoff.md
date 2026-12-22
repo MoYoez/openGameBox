@@ -175,9 +175,10 @@ type PlanEntry struct {
 }
 
 type Target struct {
-	Kind      string        `json:"kind"` // element | region | file
+	Kind      string        `json:"kind"` // element | object3d | region | file
 	VersionID string        `json:"versionId"`
 	Element   *ElementInfo  `json:"element,omitempty"`  // kind=element
+	Object    *Object3D     `json:"object,omitempty"`   // kind=object3d，见 15.25
 	Region    *Box          `json:"region,omitempty"`   // kind=region
 	Elements  []ElementInfo `json:"elements,omitempty"` // kind=region：区域内的元素，最多 20 个
 	Path      string        `json:"path,omitempty"`     // kind=file：仓库内相对路径
@@ -211,6 +212,7 @@ type ElementInfo struct { // 前端从试玩 iframe 的 DOM 里读出
 	Text     string `json:"text"` // textContent 前 200 字
 	HTML     string `json:"html"` // outerHTML 前 2000 字
 	Box      Box    `json:"box"`
+	Point    *Point `json:"point,omitempty"` // 点中 canvas 时的位置 {x, y}，百分比，相对试玩 iframe 的视口
 }
 
 type Task struct {
@@ -328,7 +330,7 @@ type PermissionOption struct {
 | kind | 请求体 | 说明 |
 | --- | --- | --- |
 | `build` | `{"kind":"build","messageId":19,"baseVersionId":"…"}` | 确认一条方案。`messageId` 必须是 `plan.state=ready` 的 Agent 消息，Harness 和 Agent 沿用这条消息的。同一条方案只能确认一次，重复确认返回 409 `这份方案已经开始制作。`。 |
-| `target` | `{"kind":"target","text":"","harnessId":"…","agentId":"…","targets":[{"target":{…},"comment":"这块平台挪高一点","screenshot":"<base64 PNG>"}],"attachments":[]}` | 指哪改哪，一次可以指定多处，每处带一条批注。`text` 是整体补充，可以为空，但 `text` 和所有 `comment` 不能同时为空（400 `请写下要怎么改。`）。各处的 `target.versionId` 必须相同。主核心写入一条带 `targets` 的作者消息（`mode=agent`）和一条 Agent 回复消息（`plan.state=ready`，条目由 Harness 运行时推送）。直接发送时以 `target.versionId` 为起点。待发队列可另传 `baseVersionId` 作为制作起点，截图和文件引用仍指向原版本。`element` 和 `region` 目标的 `screenshot` 是前端从游戏 canvas 裁出的目标区域；目标区域里没有 canvas 时省略。每处的截图存到 `{dataDir}/targets/{taskId}-{序号}.png`，消息里的 `targets[]` 保存为 `{"target","comment","screenshotUrl"}`。`kind=file` 时 `path` 必须存在于该提交中，否则 404。 |
+| `target` | `{"kind":"target","text":"","harnessId":"…","agentId":"…","targets":[{"target":{…},"comment":"这块平台挪高一点","screenshot":"<base64 PNG>"}],"attachments":[]}` | 指哪改哪，一次可以指定多处，每处带一条批注。`text` 是整体补充，可以为空，但 `text` 和所有 `comment` 不能同时为空（400 `请写下要怎么改。`）。各处的 `target.versionId` 必须相同。主核心写入一条带 `targets` 的作者消息（`mode=agent`）和一条 Agent 回复消息（`plan.state=ready`，条目由 Harness 运行时推送）。直接发送时以 `target.versionId` 为起点。待发队列可另传 `baseVersionId` 作为制作起点，截图和文件引用仍指向原版本。`element`、`object3d` 和 `region` 目标的 `screenshot` 是前端从游戏 canvas 裁出的目标区域；目标区域里没有 canvas 时省略。每处的截图存到 `{dataDir}/targets/{taskId}-{序号}.png`，消息里的 `targets[]` 保存为 `{"target","comment","screenshotUrl"}`。`kind=file` 时 `path` 必须存在于该提交中，否则 404。 |
 | `git` | `{"kind":"git","operation":"rebase","subjectId":"…","baseVersionId":"…","harnessId":"…","agentId":"…"}` | 不经过 AI 的 git 操作，Agent 只在出现冲突时使用。前置条件见下表，不满足时返回 409 并给出原因。 |
 
 | operation | 前置条件 |
@@ -1390,11 +1392,45 @@ Agent 用一组 MCP 工具在创作室里做作者能做的事，读写项目，
 
 把某个版本交给别人：成品拿去直接玩，工程在另一个创作室里接着做。
 
-- `GET /v1/projects/{id}/versions/{versionId}/build`，项目成员（含只读），返回这一版试玩产物的 zip，文件名为「游戏名-短提交号-成品.zip」。`index.html` 注入和试玩时相同的 bridge，所以游戏里的 `properties()`、`cheat()` 离开创作室也能运行，取声明的默认值。解压后用任意静态服务器打开 `index.html` 即可。没有试玩产物时返回 409 `这一版还没有试玩构建，构建完成后才能下载成品。`。前端在提交菜单「下载这一版的成品」和发布对话框「下载成品」。
+- `GET /v1/projects/{id}/versions/{versionId}/build`，项目成员（含只读），返回这一版试玩产物的 zip，文件名为「游戏名-短提交号-成品.zip」。`index.html` 注入和试玩时相同的 bridge（不含 15.25 的点选脚本），包里不带 `.js.map`、`.css.map`，所以游戏里的 `properties()`、`cheat()` 离开创作室也能运行，取声明的默认值。解压后用任意静态服务器打开 `index.html` 即可。没有试玩产物时返回 409 `这一版还没有试玩构建，构建完成后才能下载成品。`。前端在提交菜单「下载这一版的成品」和发布对话框「下载成品」。
 
 - `GET /v1/projects/{id}/versions/{versionId}/export`，项目成员（含只读），返回这一版全部文件的 zip（`git archive --format=zip`），文件名为「游戏名-短提交号.zip」。前端在版本列表的提交菜单里「导出这一版的工程」，发布对话框里「导出工程」。
 - `POST /v1/projects/import`，登录作者，multipart：`file` 为 zip，`name` 可选。zip 的根目录或唯一的顶层文件夹里要有 `opengamebox.yaml`，不能带 `.git`，路径必须在工程内，否则 400。新游戏的首个提交「导入的工程」即 zip 里的文件。如果包含 `output/index.html`，用 `output` 目录作为试玩产物。只含源码的工程也能导入，首版 `playable=false`，在试玩区点「重新构建」生成产物（见 15.17）。游戏名依次取表单的 `name`、zip 文件名（去掉导出时加的「-短提交号」）、`opengamebox.yaml` 的 `name`，构想取 `description`。导入者成为管理员，返回 201 和 `Detail`。前端在首页模板下方和「我的游戏」标题旁「导入工程」。
 - 对话、方案、素材库和成员不随工程导出，只有版本里的文件。
+
+### 15.25 点选 Three.js 对象
+
+「指哪改哪」点到 Three.js 画面时，目标是被点中的 3D 对象，带着创建它的源码位置。游戏代码不需要为此改动。
+
+- **点选脚本**：主核心只在 `/play/{projectId}/{versionId}/` 的 `index.html` 里注入（`internal/repo/bridge.go` 的 `pickScript`）。它经 `__THREE_DEVTOOLS__` 得到渲染器和加载器，记下最近一帧画了哪些场景、用哪个相机；在 `Object3D` 构造函数给 `isObject3D` 赋值时记下调用栈；加载模型时记下文件地址。
+- **截图**：点选脚本让 WebGL 画布一律以 `preserveDrawingBuffer: true` 创建；WebGPU 没有这个选项，读图前先重画最近一帧（`openGameBoxPick.redraw`）。指哪改哪和 `inspect_game` 都用它，游戏暂停时也能截到画面，游戏代码不用设置。
+- **发布页和成品**：不注入点选脚本，也不提供 sourcemap（`/p/{token}/game/` 下的 `.js.map`、`.css.map` 返回 404），因为里面有完整源码。
+- **前端**：`web/src/object3d.ts` 用射线找到最前面的可见对象，再用 sourcemap 把调用栈换算成源码位置，去掉 `node_modules` 里的部分。
+
+```go
+type Object3D struct {
+	Name, Type string
+	Geometry   string             // 几何体类型
+	Parameters map[string]float64 // 几何参数
+	Color, Texture, Model string  // 没有时省略；model 是模型文件
+	Instance   *int               // InstancedMesh、BatchedMesh 里的第几个
+	Position, Point [3]float64    // 世界坐标：对象的位置、点中的位置
+	Box        Box
+	Chain      []ObjectNode       // 从点中的对象到最外层父级，至少一项
+}
+type ObjectNode struct { Name, Type string; Created, Added []SourceLine } // 从最内层调用排到外层
+type SourceLine struct { Path string; Line, Column int; Code string; Built bool } // built：位置在构建产物里
+```
+
+`object.type` 为空或 `chain` 为空时返回 400。
+
+以下目标算作未适配。照常提交，Harness 在提示词里写明缺什么，让 Agent 先完成作者的要求，并允许为这些目标做适配改造：
+
+| 情况 | 怎么判断 | 给 Agent 的说明 |
+| --- | --- | --- |
+| 构建没有 sourcemap | `chain` 里有 `built` 的位置 | 按名称、几何参数、颜色和截图找源码，并让构建输出外链 sourcemap |
+| 对象由库代码创建，例如来自模型文件 | `chain[0].created` 为空 | 按 `model` 和节点名处理，从加载完成后的代码里取出它再改 |
+| 不是 Three.js 画面，或点在空白背景上 | `element.tag` 是 `canvas` | 按 `element.point`、截图和绘制代码找到作者指的内容 |
 
 ## 16. 变更记录
 
@@ -1402,6 +1438,7 @@ Agent 用一组 MCP 工具在创作室里做作者能做的事，读写项目，
 
 | 日期 | 变更 | 涉及章节 |
 | --- | --- | --- |
+| 2026-12-23 | 指哪改哪可以点选 Three.js 对象：`Target` 增加 `kind=object3d` 和 `object`，`ElementInfo` 增加 `point`；试玩页注入点选脚本，发布页和成品不带 sourcemap；未适配的目标由 Agent 处理并允许适配改造 | 3、4.5、15.24、15.25 |
 | 2026-12-21 | 新增 `GET /install.sh`、`GET /install.ps1`，runner 一条命令安装、注册并启动。远程客户端通过 `GET /v1/setup` 验证实例并检测掉线，重连保留编辑现场。跟随改为点击头像切换，文件标签用黄圈标出未保存改动 | 14.2、14.5、14.9、14.10、15.16 |
 | 2026-12-21 | 工作区支持侧栏停靠；扩展 `/live` 的 `presence`，按内容同步标签、对话、文件、展开项、弹窗、滚动和光标。主核心仍只转发。对外链接和客户端设置区分本地与内网地址 | 14.9、15.15、15.16、15.20 |
 | 2026-12-21 | 成员列表增加组织角色；本地账号支持显示名，明确实例和组织管理权限，创建后可直接加入组织 | 12、15.20 |

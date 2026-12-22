@@ -166,7 +166,8 @@ func (t *execution) taskPrompt(ctx context.Context) ([]acp.ContentBlock, error) 
 		if len(notes) == 0 {
 			return nil, errors.New("missing targets")
 		}
-		blocks := []acp.ContentBlock{acp.TextBlock("只修改作者标注的目标。\n" + in.Text + reportPrompt(nil))}
+		scope := "只修改作者标注的目标。\n"
+		var blocks []acp.ContentBlock
 		for i, note := range notes {
 			blocks = append(blocks, acp.TextBlock(fmt.Sprintf("目标 %d\n%s", i+1, note.Comment)))
 			part, err := t.targetBlocks(ctx, note)
@@ -174,8 +175,11 @@ func (t *execution) taskPrompt(ctx context.Context) ([]acp.ContentBlock, error) 
 				return nil, err
 			}
 			blocks = append(blocks, part...)
+			if needsAdapting(note.Target) {
+				scope = "只修改作者标注的目标。\n" + adaptPrompt
+			}
 		}
-		return blocks, nil
+		return slices.Insert(blocks, 0, acp.TextBlock(scope+in.Text+reportPrompt(nil))), nil
 	}
 	return nil, fmt.Errorf("unsupported prompt for %q", t.task.Kind)
 }
@@ -201,7 +205,9 @@ const gameConfigPrompt = "按职责把代码拆成多个模块文件，例如 sr
 	"代码里用 const config = openGameBox.properties({key: 默认值}) 读取，并且每帧从 config 取值。" +
 	"便于测试的金手指在 cheats 里声明 {id, name, kind: toggle 或 action}，代码里用 openGameBox.cheat(id, 处理函数) 注册，toggle 的处理函数收到 true 或 false。" +
 	"用 openGameBox.inspect(() => ({...})) 公开关键的运行状态（玩家位置、分数、关卡、当前场景等可以转成 JSON 的值），inspect_game 能看到它。" +
-	"游戏按固定画面尺寸设计时（例如像素风或 16:9 的画布），在 opengamebox.yaml 写 viewport: {width, height}，试玩页会按这个尺寸等比缩放显示；画面随窗口自适应时不写。\n"
+	"游戏按固定画面尺寸设计时（例如像素风或 16:9 的画布），在 opengamebox.yaml 写 viewport: {width, height}，试玩页会按这个尺寸等比缩放显示；画面随窗口自适应时不写。\n" +
+	"3D 游戏用 Three.js 时，作者可以在试玩画面里点选对象，创作室据此找到创建它的代码：构建要输出外链 sourcemap（Vite 设 build.sourcemap: true，bun build 加 --sourcemap=linked），" +
+	"主要对象设置能看出用途的 name。\n"
 
 const jsonPlanPrompt = `和作者制定游戏制作方案。本轮只读，不要修改任何文件。
 先结合前面的对话判断这一轮要不要出方案：作者只是提问、讨论，或者信息还不够时，不要输出 JSON，直接用文字回答，或者问清楚还缺什么。
@@ -247,6 +253,57 @@ func buildPrompt(in wire.Input) string {
 	b.WriteString(reportPrompt(in.Plan.Entries))
 	return b.String()
 }
+
+// adaptPrompt widens a target task to the changes that let the studio point at the code next time.
+const adaptPrompt = "有的目标还没有适配点选，创作室没能指到它的源码，每个目标下面写了缺什么。先完成作者的要求，并允许为这些目标做适配改造；改造后游戏的画面和玩法保持不变，在汇报里写明改了什么。\n" +
+	"可以做的改造：给对象设置能看出用途的 name；构建输出外链 sourcemap；把整块画出来的内容拆成独立的 Object3D；" +
+	"顶点由着色器移动、点选位置对不上画面的对象，实现和画面一致的 raycast；挡住点选的辅助对象，把 raycast 设为空函数。" +
+	"只做这个目标用得上的。\n"
+
+const objectGuide = "作者点选了一个 Three.js 对象。chain 从点中的对象排到最外层父级，created 是创建它的代码位置，added 是把它加入父级的位置，都从最内层调用排到外层，行号对应 versionId 这一版。" +
+	"position 是它的世界坐标，point 是点中的位置，instance 是批量绘制对象里的第几个；同一行代码循环创建多个对象时，用它们分清作者指的是哪一个。\n"
+
+const builtGuide = "未适配：这一版的构建没有 sourcemap，标了 built 的位置在构建产物里，不是源码。按名称、类型、几何参数、颜色、坐标、父级和截图在源码里找到对应的代码。" +
+	"工程有打包步骤时，让构建输出外链 sourcemap（Vite 设 build.sourcemap: true，bun build 加 --sourcemap=linked）；没有打包步骤时产物就是源码，不用改。\n"
+
+const libraryGuide = "未适配：点中的对象由库代码创建，没有对应的源码行，常见于从模型文件加载。model 是模型文件，name 是模型里的节点名，chain 里有位置的父级是它进入场景的地方。" +
+	"要单独改这个部件时，在加载完成后的代码里按 name 取出它再改。\n"
+
+const canvasGuide = "未适配：作者点中的是整块画布，创作室认不出里面画的是什么，也可能点在 3D 场景的空白背景上。point 是点中的位置，是占试玩画面宽高的百分比；结合截图和绘制代码找到作者指的内容。\n"
+
+// hasBuiltLines reports whether some place of the object is in the build instead of the source.
+func hasBuiltLines(object *wire.Object3D) bool {
+	return slices.ContainsFunc(object.Chain, func(node wire.ObjectNode) bool {
+		return slices.ContainsFunc(slices.Concat(node.Created, node.Added), func(line wire.SourceLine) bool { return line.Built })
+	})
+}
+
+// needsAdapting reports whether the studio could not point at the source of a picked target.
+func needsAdapting(target *wire.Target) bool {
+	switch target.Kind {
+	case "object3d":
+		return hasBuiltLines(target.Object) || len(target.Object.Chain[0].Created) == 0
+	case "element":
+		return target.Element.Tag == "canvas"
+	}
+	return false
+}
+
+// targetGuide explains a picked target to the Agent, with what the studio could not find out about it.
+func targetGuide(target *wire.Target) string {
+	switch {
+	case target.Kind == "element" && target.Element.Tag == "canvas":
+		return canvasGuide
+	case target.Kind != "object3d":
+		return ""
+	case hasBuiltLines(target.Object):
+		return objectGuide + builtGuide
+	case len(target.Object.Chain[0].Created) == 0:
+		return objectGuide + libraryGuide
+	}
+	return objectGuide
+}
+
 func (t *execution) targetBlocks(ctx context.Context, note wire.TargetNote) ([]acp.ContentBlock, error) {
 	target := note.Target
 	if target == nil {
@@ -265,12 +322,12 @@ func (t *execution) targetBlocks(ctx context.Context, note wire.TargetNote) ([]a
 			return nil, errors.New("missing screen coordinates")
 		}
 		blocks = append(blocks, acp.TextBlock(fmt.Sprintf("画面坐标 x=%d%%, y=%d%%", *target.X, *target.Y)))
-	case "element", "region":
+	case "element", "region", "object3d":
 		metadata, e := sonic.MarshalString(target)
 		if e != nil {
 			return nil, e
 		}
-		blocks = append(blocks, acp.TextBlock(metadata))
+		blocks = append(blocks, acp.TextBlock(targetGuide(target)+metadata))
 	default:
 		return nil, fmt.Errorf("unsupported target %q", target.Kind)
 	}

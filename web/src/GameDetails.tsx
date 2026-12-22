@@ -1365,7 +1365,7 @@ function ProjectStudio({ game }: { game: Project }) {
           { name: 'compact', description: '压缩上下文，把较早的消息整理成摘要', run: () => compact.mutate() },
           { name: 'agent', description: '切到 Agent 模式', run: () => chooseMode('agent') },
           { name: 'plan', description: '切到计划模式', run: () => chooseMode('plan') },
-          { name: 'pick', description: '指哪改哪：在试玩画面里选元素或圈区域', run: () => { focus('play'); setPicking(true) } },
+          { name: 'pick', description: '指哪改哪：在试玩画面里选元素、3D 对象或圈区域', run: () => { focus('play'); setPicking(true) } },
           { name: 'changes', description: '查看当前分支相对 main 的改动', run: () => changesDialog.current!.showModal() },
           { name: 'play', description: '回到试玩画面并重新载入', run: () => { focus('play'); setRun(run + 1) } },
           { name: 'history', description: '查看版本记录', run: () => focus('history') },
@@ -1434,7 +1434,7 @@ function ProjectStudio({ game }: { game: Project }) {
         {current.playable && <GamePanel key={headId} projectId={id} versionId={headId} frame={frame} disabled={!!building}
           onHandOff={text => { focus('talk'); setDraft({ id: Date.now(), text, append: true }) }} />}
         <button type="button" className="icon-action" aria-pressed={picking} disabled={!current.playable || !!building}
-          aria-label="指哪改哪" data-tip="指哪改哪：点选元素或圈出区域" onClick={() => setPicking(!picking)}><md-ripple aria-hidden="true" /><Crosshair size={18} /></button>
+          aria-label="指哪改哪" data-tip="指哪改哪：点选元素、3D 对象或圈出区域" onClick={() => setPicking(!picking)}><md-ripple aria-hidden="true" /><Crosshair size={18} /></button>
         <button type="button" className="icon-action" disabled={!current.playable || !!building} aria-label="重载" data-tip="重新载入"
           onClick={() => { setRun(run + 1); record(`重新载入 ${short(headId)}`) }}><md-ripple aria-hidden="true" /><RotateCw size={18} /></button>
         <button type="button" className="icon-action overflowable" disabled={!current.playable || !!building} aria-label="全屏" data-tip="全屏试玩"

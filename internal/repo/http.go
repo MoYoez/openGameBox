@@ -135,8 +135,22 @@ func (s *Store) Register(router *gin.Engine) error {
 	return nil
 }
 
-// ServeArtifact answers one file of the build of commit sha. index.html gets the bridge to the play page.
-func (s *Store) ServeArtifact(c *gin.Context, id uint64, sha, file string) {
+// ServePlay answers one file of the build of commit sha to the studio, whose play page can pick 3D objects.
+func (s *Store) ServePlay(c *gin.Context, id uint64, sha, file string) {
+	s.serveArtifact(c, id, sha, file, bridgeScript+pickScript)
+}
+
+// ServePublished answers one file of the build of commit sha to players, without its source maps.
+func (s *Store) ServePublished(c *gin.Context, id uint64, sha, file string) {
+	if sourceMap.MatchString(file) {
+		api.Abort(c, Missing)
+		return
+	}
+	s.serveArtifact(c, id, sha, file, bridgeScript)
+}
+
+// serveArtifact answers one file of the build of commit sha. index.html gets scripts, the bridge to the play page.
+func (s *Store) serveArtifact(c *gin.Context, id uint64, sha, file, scripts string) {
 	name := strings.TrimPrefix(file, "/")
 	if name == "" {
 		name = "index.html"
@@ -167,5 +181,5 @@ func (s *Store) ServeArtifact(c *gin.Context, id uint64, sha, file string) {
 	}
 	// The page carries the bridge of this build of the core, so it is never answered from a cache.
 	c.Header("Cache-Control", "no-cache")
-	http.ServeContent(c.Writer, c.Request, stat.Name(), time.Time{}, bytes.NewReader(withBridge(page)))
+	http.ServeContent(c.Writer, c.Request, stat.Name(), time.Time{}, bytes.NewReader(withBridge(page, scripts)))
 }

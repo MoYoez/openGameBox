@@ -64,6 +64,7 @@ const bridgeScript = `<script>
       try { shared = state ? JSON.parse(JSON.stringify(state())) : null } catch (error) { shared = { error: String(error) } }
       const canvas = document.querySelector('canvas')
       let screenshot = ''
+      if (canvas) openGameBoxPick.redraw(canvas)
       try { screenshot = canvas ? canvas.toDataURL('image/png').split(',')[1] : '' } catch {}
       parent.postMessage({ source: 'opengamebox-game', type: 'inspection', id: data.id, inspection: {
         title: document.title, size: { width: innerWidth, height: innerHeight },
@@ -77,13 +78,99 @@ const bridgeScript = `<script>
 </script>
 `
 
+// pickScript lets the studio read the game's picture at any time and pick Three.js objects. WebGL canvases keep
+// their picture; WebGPU has no such option, so redraw repeats the draws of the latest frame before a read. The script keeps where each object was created and added,
+// which model file it came from, and the scenes and cameras drawn in the latest frame. Only the studio's play page
+// carries it. Three.js announces renderers and loaders to __THREE_DEVTOOLS__, and every Object3D
+// constructor assigns isObject3D, which the accessor below catches with the calling stack.
+const pickScript = `<script>
+(() => {
+  const created = new WeakMap()
+  const added = new WeakMap()
+  const models = new WeakMap()
+  const renderers = []
+  const getContext = HTMLCanvasElement.prototype.getContext
+  HTMLCanvasElement.prototype.getContext = function (type, options) {
+    return getContext.call(this, type, type.startsWith('webgl') ? { ...options, preserveDrawingBuffer: true } : options)
+  }
+  // redraw puts the latest frame of a WebGPU canvas back, readable until the current task ends.
+  const redraw = canvas => {
+    const source = renderers.find(item => item.renderer.domElement === canvas)
+    if (!source || !source.renderer.isWebGPURenderer) return
+    const { renderer } = source
+    const draws = [...source.draws.values()]
+    const latest = Math.max(...draws.map(draw => draw.at))
+    const { toneMapping, outputColorSpace, autoClear } = renderer
+    for (const { scene, camera, at, settings } of draws) {
+      if (at !== latest) continue
+      Object.assign(renderer, settings)
+      // Post-processing draws a QuadMesh, whose own render sets up its material.
+      if (scene.isQuadMesh) scene.render(renderer)
+      else renderer.render(scene, camera)
+    }
+    Object.assign(renderer, { toneMapping, outputColorSpace, autoClear })
+  }
+  Object.defineProperty(Object.prototype, 'isObject3D', {
+    configurable: true,
+    get() { return undefined },
+    set(value) {
+      Object.defineProperty(this, 'isObject3D', { value, writable: true, enumerable: true, configurable: true })
+      // Object.assign can put the flag on a plain object, which is not in any scene.
+      if (!this.addEventListener) return
+      created.set(this, new Error())
+      this.addEventListener('added', () => added.set(this, new Error()))
+    },
+  })
+  window.__THREE_DEVTOOLS__ = new EventTarget()
+  __THREE_DEVTOOLS__.addEventListener('observe', ({ detail }) => {
+    if (detail.isWebGLRenderer || detail.isWebGPURenderer) {
+      const views = new Map()
+      const render = detail.render
+      const draws = new Map()
+      renderers.push({ renderer: detail, views, draws })
+      // A view is kept after its render, so the scene's own camera wins over the ones of mirrors drawn inside it.
+      detail.render = function (scene, camera) {
+        const { toneMapping, outputColorSpace, autoClear } = detail
+        const onCanvas = detail.getRenderTarget() === null
+        const result = render.apply(this, arguments)
+        const at = document.timeline.currentTime
+        if (scene.isScene) {
+          views.delete(scene)
+          views.set(scene, { camera, at })
+        }
+        if (onCanvas) {
+          draws.delete(camera)
+          draws.set(camera, { scene, camera, at, settings: { toneMapping, outputColorSpace, autoClear } })
+        }
+        return result
+      }
+    }
+    if (detail.load) {
+      const load = detail.load
+      detail.load = function (url, done, ...rest) {
+        return load.call(this, url, result => {
+          const model = result.scene || result
+          if (model.isObject3D) models.set(model, String(url))
+          if (done) done(result)
+        }, ...rest)
+      }
+    }
+  })
+  window.openGameBoxPick = { created, added, models, renderers, redraw }
+})()
+</script>
+`
+
 var headTag = regexp.MustCompile(`(?i)<head[^>]*>`)
 
-// withBridge puts the bridge first in the document head, so it runs before the game's scripts.
-func withBridge(page []byte) []byte {
+// sourceMap matches the source maps of a build. They hold the game's source, so only the studio's play page serves them.
+var sourceMap = regexp.MustCompile(`\.(m?js|css)\.map$`)
+
+// withBridge puts scripts first in the document head, so they run before the game's scripts.
+func withBridge(page []byte, scripts string) []byte {
 	at := 0
 	if loc := headTag.FindIndex(page); loc != nil {
 		at = loc[1]
 	}
-	return bytes.Join([][]byte{page[:at], []byte(bridgeScript), page[at:]}, nil)
+	return bytes.Join([][]byte{page[:at], []byte(scripts), page[at:]}, nil)
 }

@@ -50,7 +50,7 @@ func (h handler) play(c *gin.Context) {
 		c.SetSameSite(http.SameSiteLaxMode)
 		c.SetCookie(shareCookie, token, 0, "/play/"+strconv.FormatUint(project, 10)+"/", "", false, true)
 	}
-	h.repos.ServeArtifact(c, project, sha, c.Param("file"))
+	h.repos.ServePlay(c, project, sha, c.Param("file"))
 }
 
 func (h handler) listPublications(c *gin.Context) {
@@ -157,7 +157,7 @@ func (h handler) published(c *gin.Context) {
 	}
 	file := c.Param("file")
 	if rest, ok := strings.CutPrefix(file, "/game/"); ok {
-		h.repos.ServeArtifact(c, p.ProjectID, p.VersionID, rest)
+		h.repos.ServePublished(c, p.ProjectID, p.VersionID, rest)
 		return
 	}
 	if file != "/" {

@@ -11,7 +11,7 @@ import { scopeLabel } from './Skills'
 import { Bot, Check, ListChecks, Music, Plus, SendHorizontal, Square } from 'lucide-react'
 
 export const assetScopeLabel: Record<AssetScope, string> = { personal: '个人', project: '项目', org: '组织' }
-import { TargetSummary, targetDetail } from './pick'
+import { ObjectCode, TargetSummary, targetDetail } from './pick'
 import { ImagePreview } from './ImagePreview'
 import { AttachmentChip } from './Attachment'
 import { ContextMeter } from './ContextMeter'
@@ -113,6 +113,7 @@ function TargetChip({ item, index, open, onOpened, onComment, onRemove }: Target
       {shot && <ImagePreview src={shot} alt="目标截图" className="card-shot" />}
       <p className="target-card-head"><b className="chip-badge">{index + 1}</b><span>{targetDetail(target)}</span></p>
       {target.kind === 'element' && <pre className="target-code">{target.element.selector}{'\n'}{target.element.html}</pre>}
+      {target.kind === 'object3d' && <ObjectCode object={target.object} />}
       {target.kind === 'region' && <ul className="target-elements">{target.elements.map(element => <li key={element.selector} className="mono">{element.selector}</li>)}</ul>}
       {target.kind === 'file' && <p className="mono target-code">{target.path}</p>}
       <textarea value={item.comment} rows={3} placeholder="这一处要怎么改？" onChange={event => onComment(event.target.value)} />

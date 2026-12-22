@@ -188,6 +188,10 @@ func (s *Service) validateTarget(ctx context.Context, id uint64, in targetInput)
 		if v.Element == nil || !validElement(*v.Element) {
 			return "", badTarget
 		}
+	case "object3d":
+		if v.Object == nil || v.Object.Type == "" || len(v.Object.Chain) == 0 {
+			return "", badTarget
+		}
 	case "region":
 		if v.Region == nil || v.Region.Width <= 0 || v.Region.Height <= 0 || v.Elements == nil || len(*v.Elements) > 20 {
 			return "", badTarget

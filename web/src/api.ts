@@ -256,10 +256,34 @@ export interface ElementInfo {
   text: string
   html: string
   box: Box
+  // Where a canvas was clicked, in percent of the game screen.
+  point?: { x: number; y: number }
+}
+
+// A place in the game's code. built marks one in the build, which has no source map.
+export interface SourceLine { path: string; line: number; column: number; code: string; built?: boolean }
+export interface ObjectNode { name: string; type: string; created: SourceLine[]; added: SourceLine[] }
+export type Point3 = [number, number, number]
+
+// A Three.js object picked in the play page; chain runs from it up to the scene's child.
+export interface Object3DInfo {
+  name: string
+  type: string
+  geometry: string
+  parameters: Record<string, number>
+  color?: string
+  texture?: string
+  model?: string
+  instance?: number
+  position: Point3
+  point: Point3
+  box: Box
+  chain: ObjectNode[]
 }
 
 export type Target =
   | { kind: 'element'; versionId: string; element: ElementInfo }
+  | { kind: 'object3d'; versionId: string; object: Object3DInfo }
   | { kind: 'region'; versionId: string; region: Box; elements: ElementInfo[] }
   | { kind: 'file'; versionId: string; path: string }
 

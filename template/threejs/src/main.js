@@ -19,13 +19,17 @@ sun.position.set(8, 14, 6)
 scene.add(sun)
 
 const ground = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshStandardMaterial({ color: '#7d9277' }))
+ground.name = '地面'
 ground.rotation.x = -Math.PI / 2
 scene.add(ground)
 
 const tower = new THREE.Group()
+tower.name = '灯塔'
 const body = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 1.3, 6, 24), new THREE.MeshStandardMaterial({ color: '#eae4d6' }))
+body.name = '塔身'
 body.position.y = 3
 const lamp = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1, 1.4), new THREE.MeshStandardMaterial({ color: '#a7482e', emissive: '#5a1d10' }))
+lamp.name = '灯室'
 lamp.position.y = 6.5
 tower.add(body, lamp)
 scene.add(tower)
@@ -36,6 +40,7 @@ for (let i = 0; i < 24; i++) {
   const distance = 8 + (i % 5) * 4
   const size = 0.6 + (i % 3) * 0.5
   const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(size), rockMaterial)
+  rock.name = `石头 ${i + 1}`
   rock.position.set(Math.cos(angle) * distance, size * 0.6, Math.sin(angle) * distance)
   scene.add(rock)
 }

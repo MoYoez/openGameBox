@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import type { PointerEvent, RefObject } from 'react'
-import { Camera, FileCode, MousePointerClick, SquareDashed } from 'lucide-react'
-import type { Box, ElementInfo, Target } from './api'
+import { Box as BoxIcon, Camera, FileCode, MousePointerClick, SquareDashed } from 'lucide-react'
+import type { Box, ElementInfo, Object3DInfo, Target } from './api'
+import { describeObject, hitObject, hookOf } from './object3d'
 
 const dragThreshold = 4
 const regionLimit = 20
@@ -48,12 +49,20 @@ function describe(element: Element, view: Window): ElementInfo {
 }
 
 const tagLabel = (info: ElementInfo) => `<${info.tag}>` + (info.selector.startsWith('#') ? ` ${info.selector.split(' ')[0]}` : '')
+const objectLabel = (object: { name: string; type: string }) => object.name || object.type
 const round = (value: number) => Math.round(value)
+
+// objectPlace is the source line an object was created at, or added at when library code created it.
+function objectPlace({ chain: [node] }: Object3DInfo) {
+  const line = [...node.created, ...node.added].find(item => !item.built)
+  return line && `${line.path.split('/').at(-1)}:${line.line}`
+}
 
 export const targetLabel = (target: Target) => {
   const version = target.versionId.slice(0, 7)
   if (target.kind === 'file') return `${version} ${target.path}`
   if (target.kind === 'element') return `${version} ${tagLabel(target.element)}`
+  if (target.kind === 'object3d') return `${version} ${objectLabel(target.object)} ${objectPlace(target.object) ?? ''}`
   const { region, elements } = target
   return `${version} 区域 (${round(region.x)}%, ${round(region.y)}%) ${round(region.width)}×${round(region.height)}%，${elements.length} 个元素`
 }
@@ -70,6 +79,7 @@ function capture(doc: Document, area: DOMRect) {
   out.height = Math.round(area.height * scale)
   const context = out.getContext('2d')!
   for (const canvas of canvases) {
+    hookOf(doc.defaultView!).redraw(canvas)
     const box = canvas.getBoundingClientRect()
     const left = Math.max(box.left, area.left), top = Math.max(box.top, area.top)
     const right = Math.min(box.right, area.right), bottom = Math.min(box.bottom, area.bottom)
@@ -91,7 +101,9 @@ interface PickLayerProps {
 
 export function PickLayer({ frame, versionId, onPick, onCancel, onRegion }: PickLayerProps) {
   const layer = useRef<HTMLDivElement>(null)
-  const [hover, setHover] = useState<ElementInfo>()
+  const [hover, setHover] = useState<{ box: Box; label: string }>()
+  const [reading, setReading] = useState(false)
+  const [failure, setFailure] = useState<string>()
   const start = useRef<{ x: number; y: number }>(undefined)
   const dragging = useRef(false)
   const [region, setRegion] = useState<Box>()
@@ -124,17 +136,36 @@ export function PickLayer({ frame, versionId, onPick, onCancel, onRegion }: Pick
     }
     if (from) return
     const element = view().document.elementFromPoint(point.x, point.y)
-    setHover(element && !skipped.has(element.tagName) ? describe(element, view()) : undefined)
+    if (!element || skipped.has(element.tagName)) return setHover(undefined)
+    const hit = hitObject(view(), element, point)
+    if (hit) return setHover({ box: percent(hit.area, view()), label: objectLabel(hit.object) })
+    const info = describe(element, view())
+    setHover({ box: info.box, label: tagLabel(info) })
   }
   function down(event: PointerEvent<HTMLDivElement>) {
+    if (reading) return
     event.currentTarget.setPointerCapture(event.pointerId)
     start.current = local(event)
     dragging.current = false
   }
+  // finish reports the target with its picture; the layer takes no other pick until then.
+  async function finish(area: DOMRect, target: Target | Promise<Target>) {
+    setReading(true)
+    setFailure(undefined)
+    try {
+      // The game keeps running while its source map loads, so the picture is taken first.
+      const screenshot = capture(view().document, area)
+      onPick({ target: await target, screenshot })
+    } catch (error) {
+      setFailure((error as Error).message)
+    }
+    setReading(false)
+  }
   function up(event: PointerEvent<HTMLDivElement>) {
     const doc = view().document
     const point = local(event)
-    const from = start.current!
+    const from = start.current
+    if (!from) return
     start.current = undefined
     if (dragging.current) {
       const area = new DOMRect(Math.min(from.x, point.x), Math.min(from.y, point.y), Math.abs(from.x - point.x), Math.abs(from.y - point.y))
@@ -145,18 +176,26 @@ export function PickLayer({ frame, versionId, onPick, onCancel, onRegion }: Pick
       }).slice(0, regionLimit).map(element => describe(element, view()))
       setRegion(undefined)
       onRegion?.(undefined)
-      onPick({ target: { kind: 'region', versionId, region: toBox(from, point), elements }, screenshot: capture(doc, area) })
+      finish(area, { kind: 'region', versionId, region: toBox(from, point), elements })
       return
     }
     const element = doc.elementFromPoint(point.x, point.y)
     if (!element || skipped.has(element.tagName)) return
-    onPick({ target: { kind: 'element', versionId, element: describe(element, view()) }, screenshot: capture(doc, element.getBoundingClientRect()) })
+    const hit = hitObject(view(), element, point)
+    if (hit) {
+      const box = percent(hit.area, view())
+      finish(hit.area, describeObject(view(), hit).then(object => ({ kind: 'object3d', versionId, object: { ...object, box } })))
+      return
+    }
+    const info = describe(element, view())
+    if (info.tag === 'canvas') info.point = { x: point.x / view().innerWidth * 100, y: point.y / view().innerHeight * 100 }
+    finish(element.getBoundingClientRect(), { kind: 'element', versionId, element: info })
   }
 
   return <div ref={layer} className="pick-layer" onPointerMove={move} onPointerDown={down} onPointerUp={up} onPointerLeave={() => setHover(undefined)}>
-    {hover && <TargetBox box={hover.box} label={tagLabel(hover)} />}
+    {hover && <TargetBox box={hover.box} label={hover.label} />}
     {region && <TargetBox box={region} label={`${round(region.width)}×${round(region.height)}%`} dashed />}
-    <small className="pick-hint">点选元素，或拖动圈出区域，Esc 取消</small>
+    <small className="pick-hint" role="status">{failure ?? (reading ? '正在查找源码…' : '点选元素或 3D 对象，或拖动圈出区域，Esc 取消')}</small>
   </div>
 }
 
@@ -167,21 +206,34 @@ export function TargetBox({ box, label, dashed }: { box: Box; label?: string; da
   </i>
 }
 
+// ObjectCode lists where a picked 3D object and its parents come from, or what the Agent does when that is unknown.
+export function ObjectCode({ object }: { object: Object3DInfo }) {
+  const lines = object.chain.flatMap(node => [...node.created, ...node.added])
+  return <>
+    {lines.some(line => line.built) ? <p className="target-comment">这一版没有 sourcemap，Agent 会自己找到源码，并补上适配。</p>
+      : object.chain[0].created.length === 0 && <p className="target-comment">这个对象由库代码创建{object.model && `，来自 ${object.model}`}，Agent 会按名称和父级处理。</p>}
+    <ul className="target-elements">{object.chain.map((node, index) => <li key={index} className="mono">
+      {objectLabel(node)}{[...node.created, ...node.added].filter(line => !line.built).slice(0, 1).map(line => ` ${line.path}:${line.line}`)}
+    </li>)}</ul>
+  </>
+}
+
 export function targetDetail(target: Target) {
-  const main = target.kind === 'element' ? tagLabel(target.element)
+  const main = target.kind === 'element' ? tagLabel(target.element) : target.kind === 'object3d' ? objectLabel(target.object)
     : target.kind === 'region' ? `区域 ${round(target.region.width)}×${round(target.region.height)}%，${target.elements.length} 个元素` : target.path
   return `${main}，版本 ${target.versionId.slice(0, 7)}`
 }
 
 export function TargetSummary({ target, screenshot, compact }: { target: Target; screenshot?: boolean; compact?: boolean }) {
-  const icon = target.kind === 'element' ? <MousePointerClick size={14} /> : target.kind === 'region' ? <SquareDashed size={14} /> : <FileCode size={14} />
-  if (compact) return <>{icon}<b className="target-main">{target.kind === 'element' ? tagLabel(target.element) : target.kind === 'region' ? '区域' : target.path.split('/').at(-1)}</b></>
-  const main = target.kind === 'element' ? tagLabel(target.element)
+  const icon = target.kind === 'element' ? <MousePointerClick size={14} /> : target.kind === 'object3d' ? <BoxIcon size={14} /> : target.kind === 'region' ? <SquareDashed size={14} /> : <FileCode size={14} />
+  if (compact) return <>{icon}<b className="target-main">{target.kind === 'element' ? tagLabel(target.element) : target.kind === 'object3d' ? objectLabel(target.object) : target.kind === 'region' ? '区域' : target.path.split('/').at(-1)}</b></>
+  const main = target.kind === 'element' ? tagLabel(target.element) : target.kind === 'object3d' ? objectLabel(target.object)
     : target.kind === 'region' ? `区域 ${round(target.region.width)}×${round(target.region.height)}%` : target.path
   return <>
     {icon}
     <b className="target-main">{main}</b>
     {target.kind === 'region' && <small>{target.elements.length} 个元素</small>}
+    {target.kind === 'object3d' && <small className="mono">{objectPlace(target.object)}</small>}
     {screenshot && <small className="target-shot"><Camera size={12} />截图</small>}
     <small className="mono target-version">{target.versionId.slice(0, 7)}</small>
   </>
@@ -189,6 +241,7 @@ export function TargetSummary({ target, screenshot, compact }: { target: Target;
 
 export function targetBox(target: Target) {
   if (target.kind === 'element') return target.element.box
+  if (target.kind === 'object3d') return target.object.box
   if (target.kind === 'region') return target.region
   return undefined
 }

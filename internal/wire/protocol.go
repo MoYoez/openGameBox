@@ -169,6 +169,40 @@ type ElementInfo struct {
 	Text     string `json:"text"`
 	HTML     string `json:"html"`
 	Box      Box    `json:"box"`
+	Point    *Point `json:"point,omitempty"` // where a canvas was clicked, in percent of the game screen
+}
+type Point struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+}
+
+// Object3D is a Three.js object picked in the play page.
+type Object3D struct {
+	Name       string             `json:"name"`
+	Type       string             `json:"type"`
+	Geometry   string             `json:"geometry,omitempty"`
+	Parameters map[string]float64 `json:"parameters,omitempty"`
+	Color      string             `json:"color,omitempty"`
+	Texture    string             `json:"texture,omitempty"`
+	Model      string             `json:"model,omitempty"`    // the model file it was loaded from
+	Instance   *int               `json:"instance,omitempty"` // which one of an InstancedMesh or BatchedMesh
+	Position   [3]float64         `json:"position"`           // in the world
+	Point      [3]float64         `json:"point"`              // where the click hit it, in the world
+	Box        Box                `json:"box"`
+	Chain      []ObjectNode       `json:"chain"` // from the object up to the scene's child
+}
+type ObjectNode struct {
+	Name    string       `json:"name"`
+	Type    string       `json:"type"`
+	Created []SourceLine `json:"created"` // innermost call first; empty when only library code made it
+	Added   []SourceLine `json:"added"`
+}
+type SourceLine struct {
+	Path   string `json:"path"`
+	Line   int    `json:"line"`
+	Column int    `json:"column"`
+	Code   string `json:"code"`
+	Built  bool   `json:"built,omitempty"` // a place in the build, which has no source map
 }
 type Attachment struct {
 	Kind      string `json:"kind"`
@@ -201,6 +235,7 @@ type Target struct {
 	VersionID string         `json:"versionId"`
 	Element   *ElementInfo   `json:"element,omitempty"`
 	Elements  *[]ElementInfo `json:"elements,omitempty"`
+	Object    *Object3D      `json:"object,omitempty"`
 	Region    *Box           `json:"region,omitempty"`
 	X         *int           `json:"x,omitempty"`
 	Y         *int           `json:"y,omitempty"`
