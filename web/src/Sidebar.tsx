@@ -8,6 +8,7 @@ import type { FileOperation } from './api'
 import { CodeEditor } from './Editor'
 import { LiveContext, ReadOnlyContext } from './LiveContext'
 import type { LiveView, SharedDoc } from './live'
+import { useSay, useSimple } from './simple'
 import type { Conversation } from './api'
 
 interface Folder {
@@ -31,6 +32,9 @@ function tree(paths: string[]) {
 
 // A folder that only holds this file still shows in the tree; Git keeps no empty folders.
 const keepFile = '.gitkeep'
+
+// setupFile matches the files at the root that only the build reads; simple mode leaves them out of the tree.
+const setupFile = /^(\.[^/]+|package(-lock)?\.json|(vite\.config|tsconfig)[^/]*|opengamebox\.yaml)$/
 
 interface TreeProps {
   folder: Folder
@@ -107,21 +111,24 @@ function FileTree({ projectId, versionId, files, expanded, open, onOpen, onChang
   onChanged: (versionId: string) => void
 }) {
   const readOnly = useContext(ReadOnlyContext)
+  const simple = useSimple()
   const [menu, setMenu] = useState<{ x: number; y: number; path: string; folder: boolean }>()
   // naming is the inline name row: a new file or folder in at, or a new name for the file or folder renaming.
-  const [naming, setNaming] = useState<{ kind: 'file' | 'folder' | 'rename'; at: string; name: string; renaming?: string }>()
+  // id tells one naming from the next, so each gets a fresh, focused input.
+  const [naming, setNaming] = useState<{ id: number; kind: 'file' | 'folder' | 'rename'; at: string; name: string; renaming?: string }>()
   // clipboard is what copy or cut picked, pasted into a folder later.
   const [clipboard, setClipboard] = useState<{ path: string; cut: boolean }>()
   const [uploadTo, setUploadTo] = useState('')
   const upload = useRef<HTMLInputElement>(null)
   const change = useMutation({
-    mutationFn: (input: { changes: FileOperation[]; message: string }) => changeFiles(projectId, versionId, input.changes, input.message),
-    onSuccess: result => { setNaming(undefined); onChanged(result.versionId) },
+    mutationFn: (input: { changes: FileOperation[]; message: string; named?: typeof naming }) => changeFiles(projectId, versionId, input.changes, input.message),
+    // The name row closes unless the author has already moved on to naming something else.
+    onSuccess: (result, input) => { setNaming(now => now === input.named ? undefined : now); onChanged(result.versionId) },
   })
   const inside = (at: string) => at ? at + '/' : ''
-  const name = (kind: 'file' | 'folder', at: string) => { change.reset(); setNaming({ kind, at, name: '' }) }
+  const name = (kind: 'file' | 'folder', at: string) => { change.reset(); setNaming({ id: Date.now(), kind, at, name: '' }) }
   const pickUpload = (at: string) => { setUploadTo(at); upload.current!.click() }
-  const commit = (operation: FileOperation, message: string) => change.mutate({ changes: [operation], message })
+  const commit = (operation: FileOperation, message: string) => change.mutate({ changes: [operation], message, named: naming })
   const parent = (path: string) => path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
   const base = (path: string) => path.split('/').at(-1)!
   // paste puts what the clipboard holds into folder; a copy into its own folder gets a new name.
@@ -137,7 +144,7 @@ function FileTree({ projectId, versionId, files, expanded, open, onOpen, onChang
     if (cut) setClipboard(undefined)
   }
   const shared = (path: string): TreeAction[] => [
-    { label: '重命名', icon: <Pencil size={15} />, run: () => { change.reset(); setNaming({ kind: 'rename', at: parent(path), name: base(path), renaming: path }) } },
+    { label: '重命名', icon: <Pencil size={15} />, run: () => { change.reset(); setNaming({ id: Date.now(), kind: 'rename', at: parent(path), name: base(path), renaming: path }) } },
     { label: '复制', icon: <Copy size={15} />, run: () => setClipboard({ path, cut: false }) },
     { label: '剪切', icon: <Scissors size={15} />, run: () => setClipboard({ path, cut: true }) },
     { label: '复制路径', icon: <Link2 size={15} />, run: () => navigator.clipboard.writeText(path) },
@@ -163,8 +170,10 @@ function FileTree({ projectId, versionId, files, expanded, open, onOpen, onChang
     { label: '删除文件夹', icon: <Trash2 size={15} />, run: () => commit({ op: 'delete', path: menu.path }, `删除 ${menu.path}/`) },
   ] : [
     ...shared(menu.path),
-    { label: '设为可执行', icon: <SquareTerminal size={15} />, run: () => commit({ op: 'mode', path: menu.path, executable: true }, `把 ${menu.path} 设为可执行`) },
-    { label: '取消可执行', icon: <SquareTerminal size={15} />, run: () => commit({ op: 'mode', path: menu.path, executable: false }, `取消 ${menu.path} 的可执行权限`) },
+    ...simple ? [] : [
+      { label: '设为可执行', icon: <SquareTerminal size={15} />, run: () => commit({ op: 'mode', path: menu.path, executable: true }, `把 ${menu.path} 设为可执行`) },
+      { label: '取消可执行', icon: <SquareTerminal size={15} />, run: () => commit({ op: 'mode', path: menu.path, executable: false }, `取消 ${menu.path} 的可执行权限`) },
+    ],
     { label: '删除文件', icon: <Trash2 size={15} />, run: () => commit({ op: 'delete', path: menu.path }, `删除 ${menu.path}`) },
   ]
   async function uploaded(list: File[]) {
@@ -190,14 +199,20 @@ function FileTree({ projectId, versionId, files, expanded, open, onOpen, onChang
       <span className="faint">{clipboard ? `已${clipboard.cut ? '剪切' : '复制'} ${base(clipboard.path)}，右键文件夹粘贴` : '右键文件或文件夹有更多操作'}</span>
     </div>}
     <input ref={upload} type="file" multiple hidden onChange={event => { const list = [...event.target.files!]; event.target.value = ''; uploaded(list) }} />
-    {naming && <form className="tree-new" onSubmit={event => { event.preventDefault(); created() }}>
+    {naming && <form className="tree-new" onSubmit={event => { event.preventDefault(); if (!change.isPending) created() }}>
       {naming.kind === 'rename' ? <Pencil size={14} /> : naming.kind === 'file' ? <FilePlus size={14} /> : <FolderPlus size={14} />}
       {naming.at && <span className="faint mono">{inside(naming.at)}</span>}
-      <input autoFocus required value={naming.name} aria-label={naming.kind === 'rename' ? '新名字' : naming.kind === 'file' ? '文件名' : '文件夹名'}
+      <input key={naming.id} autoFocus required value={naming.name} readOnly={change.isPending} aria-label={naming.kind === 'rename' ? '新名字' : naming.kind === 'file' ? '文件名' : '文件夹名'}
         placeholder={naming.kind === 'rename' ? '新名字' : naming.kind === 'file' ? '文件名，例如 level.ts' : '文件夹名'}
+        onBlur={event => {
+          // Clicking elsewhere saves the name; switching to another window leaves it as it is.
+          if (!document.hasFocus()) return
+          if (naming.name.trim()) event.currentTarget.form!.requestSubmit()
+          else setNaming(undefined)
+        }}
         onKeyDown={event => { if (event.key === 'Escape') setNaming(undefined) }} onChange={event => setNaming({ ...naming, name: event.target.value })} />
     </form>}
-    {change.isPending && <p className="faint">正在提交…</p>}
+    {change.isPending && <p className="faint">正在保存…</p>}
     {change.isError && <p className="error">{change.error.message}</p>}
     <FolderView folder={tree(files)} expanded={expanded} at="" depth={0} versionId={versionId} open={open} onOpen={onOpen}
       onMenu={(event, path, folder) => { event.preventDefault(); if (!readOnly) setMenu({ x: event.clientX, y: event.clientY, path, folder }) }} onKey={key} />
@@ -255,12 +270,14 @@ function ConversationRow({ item, current, working, onSelect, onPin, onDelete }: 
 }
 
 export function Sidebar({ section, expanded, onClose, projectId, versionId, openFile, onOpenFile, onFilesChanged, conversations, conversation, onConversation, onNewConversation, working, onPin, onDelete }: SidebarProps) {
-  const files = useQuery({ queryKey: ['projects', projectId, 'files', versionId], queryFn: () => listFiles(projectId, versionId), enabled: section === 'files' })
+  const simple = useSimple()
+  // The tree stays up while the next version loads, so a name being typed survives the save before it.
+  const files = useQuery({ queryKey: ['projects', projectId, 'files', versionId], queryFn: () => listFiles(projectId, versionId), enabled: section === 'files', placeholderData: previous => previous })
 
   return <div className="sidebar-panel" data-atom={section}>
     <div className="sidebar-head">
       <h2>{section === 'files' ? '文件' : '对话'}</h2>
-      {section === 'files' && <span className="mono hash">{versionId.slice(0, 7)}</span>}
+      {section === 'files' && !simple && <span className="mono hash">{versionId.slice(0, 7)}</span>}
       {section === 'conversations' && <button type="button" className="icon-action small" aria-label="新对话" data-tip="新对话" onClick={onNewConversation}>
         <md-ripple aria-hidden="true" /><MessageSquarePlus size={16} />
       </button>}
@@ -271,7 +288,7 @@ export function Sidebar({ section, expanded, onClose, projectId, versionId, open
     <div className="sidebar-body" data-area={section}>
       {section === 'files' && (files.isPending ? <p className="faint">正在读取文件…</p>
         : files.isLoadingError ? <p className="error">{files.error.message}</p>
-          : <FileTree projectId={projectId} versionId={versionId} files={files.data} expanded={expanded} open={openFile} onOpen={onOpenFile} onChanged={onFilesChanged} />)}
+          : <FileTree projectId={projectId} versionId={versionId} files={simple ? files.data.filter(path => !setupFile.test(path)) : files.data} expanded={expanded} open={openFile} onOpen={onOpenFile} onChanged={onFilesChanged} />)}
       {section === 'conversations' && conversations.map(item => <ConversationRow key={item.id} item={item} current={item.id === conversation}
         working={working.has(item.id)} onSelect={() => onConversation(item.id)} onPin={pinned => onPin(item.id, pinned)} onDelete={() => onDelete(item.id)} />)}
     </div>
@@ -298,6 +315,8 @@ export function FileView({ projectId, versionId, path, active, onTarget, onSaved
   const client = useQueryClient()
   const live = useContext(LiveContext)
   const readOnly = useContext(ReadOnlyContext)
+  const simple = useSimple()
+  const say = useSay()
   const [asking, setAsking] = useState(false)
   const [editing, setEditing] = useState(false)
   const [message, setMessage] = useState('')
@@ -338,18 +357,18 @@ export function FileView({ projectId, versionId, path, active, onTarget, onSaved
   if (media && !active) return null
   return <div className="file-view" data-anchor={`document:${key}`} hidden={!active}>
     <div className="file-head">
-      <span className="file-path"><span className="mono">{path}</span><span className="mono version-chip" data-tip="所在提交">{versionId.slice(0, 7)}</span></span>
+      <span className="file-path"><span className="mono">{path}</span>{!simple && <span className="mono version-chip" data-tip="所在提交">{versionId.slice(0, 7)}</span>}</span>
       {readOnly || media ? null : !editing ? <button type="button" className="icon-action small" aria-label="编辑" data-tip={changed ? '有人改过还没保存，点这里一起编辑' : '编辑这个文件，其他人能实时看到'} disabled={!shared}
         onClick={() => setEditing(true)}><md-ripple aria-hidden="true" /><Pencil size={15} /></button>
         : <span className="file-save">
           <label className="commit-note-field">
-            <span>提交说明</span>
+            <span>{say('提交说明', '修改说明')}</span>
             <input className="inline-input" value={message} placeholder="这次改了什么（可不填）" data-tip={`不填时写成「编辑 ${path}」`} onChange={event => setMessage(event.target.value)} />
           </label>
           <button type="button" className="icon-action small" aria-label="退出编辑" data-tip="退出编辑，没保存的改动留在共享草稿里" onClick={() => setEditing(false)}>
             <md-ripple aria-hidden="true" /><Eye size={15} />
           </button>
-          <button type="button" className="icon-action small primary" aria-label="保存" data-tip="保存为一次提交，所有人一起切到新版本" disabled={save.isPending || !changed}
+          <button type="button" className="icon-action small primary" aria-label="保存" data-tip={say('保存为一次提交，所有人一起切到新版本', '保存，所有人都会看到新内容')} disabled={save.isPending || !changed}
             onClick={() => save.mutate()}><md-ripple aria-hidden="true" /><Save size={14} /></button>
         </span>}
       {!readOnly && (asking ? <span className="ask">

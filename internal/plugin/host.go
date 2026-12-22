@@ -19,7 +19,6 @@ import (
 	extism "github.com/extism/go-sdk"
 	"github.com/gin-gonic/gin"
 	"github.com/tetratelabs/wazero"
-	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -48,10 +47,8 @@ type instance struct {
 	mu       sync.Mutex
 }
 type routeKey struct{}
-type dbKey struct{}
 type Host struct {
 	Close func()
-	local *instance
 }
 
 func Load(ctx context.Context, cfg settings.Config, svc *auth.Service, v1 *gin.RouterGroup) (*Host, error) {
@@ -93,9 +90,6 @@ func Load(ctx context.Context, cfg settings.Config, svc *auth.Service, v1 *gin.R
 			return nil, fmt.Errorf("load %s: %w", n, e)
 		}
 		loaded = append(loaded, p)
-		if n == "auth-local" {
-			host.local = p
-		}
 		_, e = p.call(ctx, "apply", nil)
 		p.applying = false
 		if e != nil {
@@ -118,8 +112,6 @@ func Load(ctx context.Context, cfg settings.Config, svc *auth.Service, v1 *gin.R
 			path := "/plugins/" + p.name + r.Path
 			if register[api.Prefix+path] {
 				v1.Handle(r.Method, path, svc.RequireSetupDone, p.handler(r))
-			} else if p.name == "auth-local" && r.Export == "create_user" {
-				v1.Handle(r.Method, path, svc.Require, auth.RequireAccountAdmin, p.handler(r))
 			} else if r.Authenticated {
 				v1.Handle(r.Method, path, svc.Require, p.handler(r))
 			} else {
@@ -131,29 +123,9 @@ func Load(ctx context.Context, cfg settings.Config, svc *auth.Service, v1 *gin.R
 	return host, nil
 }
 
-// Prepare the same credential the local plugin uses for its login route.
-func (h *Host) LocalCredential(ctx context.Context, email, password string) (PluginData, error) {
-	if h.local == nil {
-		return PluginData{}, errors.New("auth-local is required to create the administrator")
-	}
-	hash, err := h.local.call(ctx, "hash_password", []byte(password))
-	return PluginData{Plugin: "auth-local", Key: "user:" + email, Value: hash}, err
-}
 func (p *instance) call(ctx context.Context, name string, input []byte) ([]byte, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.name == "auth-local" && name == "create_user" {
-		var out []byte
-		err := p.auth.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			var err error
-			out, err = p.callModule(context.WithValue(ctx, dbKey{}, tx), name, input)
-			return err
-		})
-		return out, err
-	}
-	return p.callModule(ctx, name, input)
-}
-func (p *instance) callModule(ctx context.Context, name string, input []byte) ([]byte, error) {
 	rc, out, e := p.module.CallWithContext(ctx, name, input)
 	if e != nil {
 		return nil, fmt.Errorf("plugin %s.%s: %w", p.name, name, e)
@@ -219,7 +191,7 @@ func (p *instance) handler(r route) gin.HandlerFunc {
 }
 func (p *instance) functions() []extism.HostFunction {
 	var fs []extism.HostFunction
-	for _, name := range []string{"ctx_inject", "ctx_route", "ctx_login_entry", "store_get", "store_put", "store_delete", "auth_sign_in", "auth_current", "auth_create_author"} {
+	for _, name := range []string{"ctx_inject", "ctx_route", "ctx_login_entry", "store_get", "store_put", "store_delete", "auth_sign_in", "auth_current"} {
 		var results []extism.ValueType
 		if name == "store_get" || name == "auth_sign_in" || name == "auth_current" {
 			results = []extism.ValueType{extism.ValueTypePTR}
@@ -252,10 +224,6 @@ func (p *instance) invoke(ctx context.Context, name string, in []byte) (any, err
 	if strings.HasPrefix(name, "ctx_") && !p.applying {
 		return nil, errors.New("plugin registration outside apply")
 	}
-	db, transactional := ctx.Value(dbKey{}).(*gorm.DB)
-	if !transactional {
-		db = p.auth.DB.WithContext(ctx)
-	}
 	switch name {
 	case "ctx_inject":
 		return nil, sonic.Unmarshal(in, &p.deps)
@@ -275,7 +243,7 @@ func (p *instance) invoke(ctx context.Context, name string, in []byte) (any, err
 		p.routes = append(p.routes, r)
 		return nil, nil
 	case "ctx_login_entry":
-		var entry struct{ ID, Label, Kind, Path, RegisterPath, PasswordPath, CreatePath string }
+		var entry struct{ ID, Label, Kind, Path, RegisterPath, PasswordPath string }
 		if e := sonic.Unmarshal(in, &entry); e != nil {
 			return nil, e
 		}
@@ -287,7 +255,7 @@ func (p *instance) invoke(ctx context.Context, name string, in []byte) (any, err
 		for _, item := range []struct {
 			path string
 			url  *string
-		}{{entry.RegisterPath, &login.RegisterURL}, {entry.PasswordPath, &login.PasswordURL}, {entry.CreatePath, &login.CreateURL}} {
+		}{{entry.RegisterPath, &login.RegisterURL}, {entry.PasswordPath, &login.PasswordURL}} {
 			if item.path == "" {
 				continue
 			}
@@ -317,16 +285,6 @@ func (p *instance) invoke(ctx context.Context, name string, in []byte) (any, err
 		}
 		id, e := p.auth.SignIn(ctx, c, v.Provider, v.Subject, v.Name, v.Email)
 		return map[string]uint64{"authorId": id}, e
-	case "auth_create_author":
-		var v struct{ Provider, Subject, Name, Email string }
-		if err := sonic.Unmarshal(in, &v); err != nil {
-			return nil, err
-		}
-		if !transactional {
-			return nil, errors.New("auth_create_author requires an account transaction")
-		}
-		_, err := auth.CreateAuthor(db, v.Provider, v.Subject, v.Name, v.Email, false)
-		return nil, err
 	}
 	var item struct {
 		Key   string
@@ -335,6 +293,7 @@ func (p *instance) invoke(ctx context.Context, name string, in []byte) (any, err
 	if e := sonic.Unmarshal(in, &item); e != nil {
 		return nil, e
 	}
+	db := p.auth.DB.WithContext(ctx)
 	q := db.Where("plugin = ? AND key = ?", p.name, item.Key)
 	switch name {
 	case "store_get":

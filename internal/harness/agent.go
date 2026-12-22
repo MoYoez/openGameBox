@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/MoYoez/openGameBox/internal/wire"
 	"github.com/bytedance/sonic"
@@ -45,8 +46,9 @@ type execution struct {
 	input           io.WriteCloser
 	client          *acp.ClientSideConnection
 	session         acp.SessionId
-	studio          *studio     // the studio tools served to the Agent; nil when the turn has none
-	report          *workReport // made with report_work, guarded by outputMu
+	studio          *studio        // the studio tools served to the Agent; nil when the turn has none
+	report          *workReport    // made with report_work, guarded by outputMu
+	question        *wire.Question // asked with ask_author and not yet put to the author, guarded by outputMu
 }
 
 var errStopped = errors.New("stopped by the author")
@@ -186,9 +188,15 @@ func (t *execution) taskPrompt(ctx context.Context) ([]acp.ContentBlock, error) 
 
 const agentPrompt = "与作者一起制作游戏。作者要求改动时直接修改工程；只是提问或讨论时直接回答，不要改动文件。\n" + studioPrompt + proposalPrompt + gameConfigPrompt
 
+// plainPrompt is for an author in simple mode, whose whole idea served as the game's first name.
+const plainPrompt = "作者不会编程。写给作者看的文字都用大白话，简短地说做好了什么、怎么玩，再提一两个可以接着改的地方。" +
+	"不要写文件名、代码、命令、技术名词，也不要讲工程结构和检查过程。\n" +
+	"游戏名如果还是作者描述想法的一整句话，就用 rename_game 改成简短好记的名字，不用在回复里提。\n"
+
 // studioPrompt points the Agent at the studio tools, which act for the author in the studio itself.
 const studioPrompt = "创作室的事情用 " + studioName + " 工具完成：读版本、文件、对比、对话、素材和 Skill，查看作者正在试玩的游戏内部（inspect_game），" +
-	"以及作者要求时改游戏名、对话标题、合并到 main、存取素材、发布等。工程文件仍在工作目录里直接修改。\n"
+	"以及作者要求时改游戏名、对话标题、合并到 main、存取素材、发布等。工程文件仍在工作目录里直接修改。\n" +
+	"差作者的一两个选择才能动手时，用 " + askTool + " 问作者，不要把问题写在回复里；能自己定的事直接定，不要问。\n"
 
 // proposalPrompt lets the Agent stop at a plan when the author should confirm the direction first; the core turns that reply into a plan to review.
 const proposalPrompt = "作者要你先出方案、计划，或者需求较大、方向不明确时，不要修改文件：用 ACP plan 列出完整步骤，回复里写清思路，最后一行单独写 " + wire.ProposalMarker + "，作者确认后再执行。\n"
@@ -199,7 +207,7 @@ const titlePrompt = "下面 <对话> 标签里是作者在一段对话里发的�
 
 // gameConfigPrompt tells the Agent how to lay out a game and how it exposes tunable numbers and cheats to the play page.
 const gameConfigPrompt = "按职责把代码拆成多个模块文件，例如 src/main.ts、src/player.ts、src/level.ts、src/render.ts，不要把所有代码堆在一个文件里。" +
-	"优先用 TypeScript 写，保证类型安全，走编译流程。JavaScript 运行环境优先用 Bun：依赖用 bun install，opengamebox.yaml 的 build 写 bun run build（用 bun build 打包 TypeScript 到 output 目录），工程里写好 package.json 和 tsconfig.json。" +
+	"优先用 TypeScript 写，保证类型安全，走编译流程。JavaScript 运行环境优先用 Bun：依赖用 bun install，opengamebox.yaml 的 build 写 bun run build（用 bun build 打包 TypeScript 到 output 目录），工程里写好 package.json 和 tsconfig.json。没有装 Bun 时改用 npm，不要自己安装 Bun。" +
 	"现有工程是单个 JavaScript 文件时，等作者要求较大改动时再顺带迁移，迁移后行为保持不变。\n" +
 	"手感、难度这类作者可能想调的数值写成游戏属性：在 opengamebox.yaml 的 properties 里声明 {key, name, min, max, step, default}，" +
 	"代码里用 const config = openGameBox.properties({key: 默认值}) 读取，并且每帧从 config 取值。" +
@@ -340,6 +348,22 @@ func (t *execution) targetBlocks(ctx context.Context, note wire.TargetNote) ([]a
 	}
 	return blocks, nil
 }
+
+// agentExitGrace is how long an Agent may take to save its session and exit once its input closes.
+const agentExitGrace = 5 * time.Second
+
+// endAgent closes an Agent's input and waits for it to exit. ACP does not ask an Agent to exit then, and
+// some, such as CodeBuddy, keep running; those are ended after the grace.
+func endAgent(process *exec.Cmd, input io.Closer) error {
+	_ = input.Close()
+	end := time.AfterFunc(agentExitGrace, func() { _ = process.Cancel() })
+	err := process.Wait()
+	if !end.Stop() {
+		return nil
+	}
+	return err
+}
+
 func (t *execution) close(ctx context.Context) error {
 	t.closeTerminals()
 	var err error
@@ -347,8 +371,7 @@ func (t *execution) close(ctx context.Context) error {
 		err = t.reviewer.close()
 	}
 	if t.process != nil {
-		_ = t.input.Close()
-		err = errors.Join(err, t.process.Wait())
+		err = errors.Join(err, endAgent(t.process, t.input))
 	}
 	if t.container != "" {
 		err = errors.Join(err, t.r.removeContainer(context.WithoutCancel(ctx), t.container))
@@ -367,6 +390,18 @@ func (t *execution) close(ctx context.Context) error {
 // activeWriter is the reason Codex gives when another Codex client holds the session being loaded.
 const activeWriter = "thread_active_writer"
 const heldSessionMessage = "这段对话的 Codex 会话正被其他 Codex 客户端占用（Codex 桌面版、CLI 或 IDE 插件）。在那边关掉这个会话或完全退出该客户端（Windows 上也要从托盘退出），然后重新发送这条消息重试。"
+
+// authRequired is the ACP error code of an Agent that needs a login first.
+const authRequired = -32000
+const signedOutMessage = "这个 Agent 还没有登录。请在 runner 所在的机器上登录它，再重新检查。"
+
+func sessionError(method string, err error) error {
+	var refused *acp.RequestError
+	if errors.As(err, &refused) && refused.Code == authRequired {
+		return errors.New(signedOutMessage)
+	}
+	return fmt.Errorf("ACP %s: %w", method, err)
+}
 
 func (t *execution) chosenOptions() map[string]string {
 	chosen := map[string]string{}
@@ -422,7 +457,7 @@ func (t *execution) startAgent(ctx context.Context, stderr io.Writer) error {
 			if errors.As(e, &held) && strings.Contains(string(held.Data), activeWriter) {
 				return errors.New(heldSessionMessage)
 			}
-			return fmt.Errorf("ACP session/load: %w", e)
+			return sessionError("session/load", e)
 		}
 		if t.task.Kind != "compact" {
 			t.task.Input.History = nil
@@ -430,7 +465,7 @@ func (t *execution) startAgent(ctx context.Context, stderr io.Writer) error {
 	} else {
 		fresh, e := c.NewSession(ctx, acp.NewSessionRequest{Cwd: t.visibleDir, McpServers: servers})
 		if e != nil {
-			return fmt.Errorf("ACP session/new: %w", e)
+			return sessionError("session/new", e)
 		}
 		session, options = fresh.SessionId, fresh.ConfigOptions
 		if t.probe != nil {
@@ -499,23 +534,33 @@ func (t *execution) agentPrompt(ctx context.Context, blocks []acp.ContentBlock) 
 	if e != nil {
 		return e
 	}
-	t.r.mu.Lock()
-	t.prompting = true
-	t.r.mu.Unlock()
-	result, e := t.client.Prompt(ctx, acp.PromptRequest{SessionId: t.session, Prompt: blocks})
-	t.r.mu.Lock()
-	t.prompting = false
-	t.r.mu.Unlock()
-	if t.r.stopRequested(t.task.ID) {
-		return errStopped
+	for {
+		t.r.mu.Lock()
+		t.prompting = true
+		t.r.mu.Unlock()
+		result, e := t.client.Prompt(ctx, acp.PromptRequest{SessionId: t.session, Prompt: blocks})
+		t.r.mu.Lock()
+		t.prompting = false
+		t.r.mu.Unlock()
+		if t.r.stopRequested(t.task.ID) {
+			return errStopped
+		}
+		if e != nil {
+			return fmt.Errorf("ACP session/prompt: %w", e)
+		}
+		if result.StopReason != acp.StopReasonEndTurn {
+			return fmt.Errorf("ACP prompt stopped: %s", result.StopReason)
+		}
+		question := t.takeQuestion()
+		if question == nil {
+			return nil
+		}
+		answers, e := t.askQuestion(ctx, question)
+		if e != nil {
+			return e
+		}
+		blocks = []acp.ContentBlock{acp.TextBlock(answers)}
 	}
-	if e != nil {
-		return fmt.Errorf("ACP session/prompt: %w", e)
-	}
-	if result.StopReason != acp.StopReasonEndTurn {
-		return fmt.Errorf("ACP prompt stopped: %s", result.StopReason)
-	}
-	return nil
 }
 func (t *execution) SessionUpdate(_ context.Context, n acp.SessionNotification) error {
 	if t.probe != nil {

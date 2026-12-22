@@ -26,7 +26,7 @@ func (s *Service) registerAdmin(v1 *gin.RouterGroup) {
 	v1.DELETE("/authors/:authorId", s.Require, RequireAccountAdmin, s.deleteAuthor)
 }
 
-// RequireAccountAdmin applies the same rule to the local plugin and instance account management.
+// RequireAccountAdmin lets only instance administrators manage accounts.
 func RequireAccountAdmin(c *gin.Context) {
 	if !Current(c).Admin {
 		api.Abort(c, instanceAdminOnly)

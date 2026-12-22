@@ -1,5 +1,5 @@
 name: 2D 游戏
-description: Canvas 渲染的平台跳跃示例，带键盘操作
+description: 平面小游戏，自带一个跳台示例，用键盘操作
 build: [node, --check, game/game.js]
 output: game
 viewport: { width: 960, height: 540 }

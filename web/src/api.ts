@@ -1,4 +1,5 @@
 import type { Project } from './projects'
+import { say } from './simple'
 
 interface ApiResponse<T> {
   status: number
@@ -105,6 +106,7 @@ export interface OwnTunnel {
 }
 
 export interface SetupSettings {
+  registration: boolean
   // localRunner is the Harness the studio runs itself, which the settings cannot remove.
   localRunner: string
   plugins: Record<string, { enabled: boolean; config: Record<string, string | boolean> }>
@@ -197,10 +199,10 @@ export interface Harness {
 }
 
 export function harnessStatus(harness: Harness) {
-  if (!harness.registered) return '未注册'
-  if (!harness.online) return '已注册，离线'
-  if (harness.probing) return '探测中'
-  return harness.agents.length ? '已就绪' : '在线，暂无可用 Agent'
+  if (!harness.registered) return say('未注册', '未连接')
+  if (!harness.online) return say('已注册，离线', '未连接')
+  if (harness.probing) return say('探测中', '检查中')
+  return harness.agents.length ? '已就绪' : say('在线，暂无可用 Agent', '暂无可用的 AI')
 }
 
 // GVisorStatus is the gVisor precheck of a Harness machine and the state of its one-click install.
@@ -402,6 +404,12 @@ export interface ToolCall {
   rawInput?: { command?: string | string[] }
 }
 
+// Question is what the Agent asks the author before it goes on.
+export interface Question {
+  requestId: string
+  questions: { question: string; multiple?: boolean; options: { label: string; description?: string }[] }[]
+}
+
 export interface Task {
   id: number
   kind: 'discuss' | 'plan' | 'build' | 'target' | 'git' | 'compact' | 'title' | 'rebuild'
@@ -420,6 +428,7 @@ export interface Task {
   resultVersionId?: string
   errorMessage?: string
   permission: { requestId: string; toolCall: ToolCall; options: PermissionOption[]; reason?: string } | null
+  question: Question | null
   createdAt: string
   updatedAt: string
 }
@@ -451,6 +460,8 @@ export interface AgentChoice {
   agentId: string
   options?: Record<string, string>
   permissionMode?: PermissionMode
+  // plain asks the Agent to answer in everyday words, for authors in simple mode.
+  plain?: boolean
 }
 
 export type TaskInput =
@@ -525,6 +536,9 @@ export const deleteAuthor = (author: number) => request<ListedAuthor[]>('/v1/aut
 export const savePlanDocument = (id: string, messageId: number, document: string) =>
   request<Message>(project(id) + '/messages/' + messageId + '/plan-document', sendJSON('PUT', { document }))
 export const stopTask = (id: string, taskId: number) => request<Task>(project(id) + '/tasks/' + taskId + '/stop', { method: 'POST' })
+// answers holds one text for each question, empty where the choice is left to the Agent.
+export const answerQuestion = (id: string, requestId: string, answers: string[]) =>
+  request<Task>(project(id) + '/questions/' + encodeURIComponent(requestId), sendJSON('POST', { answers }))
 export const answerPermission = (id: string, requestId: string, optionId: string) =>
   request<Task>(project(id) + '/permissions/' + encodeURIComponent(requestId), sendJSON('POST', { optionId }))
 // postInspection answers the core's look inside the game this page plays, for an Agent's inspect_game.

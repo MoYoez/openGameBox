@@ -7,8 +7,9 @@ harnesses:
   - { id: local-dev, name: 本机 Harness }
 # 主核心自己在本进程里跑这个 runner，第一次启动时自动注册。
 localRunner: local-dev
+# 账号密码登录始终可用。registration 为 false 时，新账号只能由管理员添加。
+registration: true
 plugins:
-  auth-local: { config: { registration: true } }
   ~auth-github:
     allowedHosts: [github.com, api.github.com]
     config: {}

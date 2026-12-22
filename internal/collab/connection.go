@@ -316,6 +316,16 @@ func (s *Service) receive(ctx context.Context, id string, p *peer, f wire.Frame)
 		}
 		s.publish(t.ProjectID, "task.updated", t)
 		return nil
+	case "question.request":
+		if t.Question != nil || r.Question == nil || r.Question.RequestID == "" || len(r.Question.Questions) == 0 {
+			return noQuestion
+		}
+		t.Question = r.Question
+		if e := db.Save(&t).Error; e != nil {
+			return e
+		}
+		s.publish(t.ProjectID, "task.updated", t)
+		return nil
 	default:
 		return fmt.Errorf("unknown Harness frame %q", f.Type)
 	}

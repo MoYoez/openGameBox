@@ -26,8 +26,10 @@ type Config struct {
 	ProjectTemplate string                  `yaml:"projectTemplate"`
 	Harnesses       []HarnessConfig         `yaml:"harnesses"`
 	Plugins         map[string]PluginConfig `yaml:"plugins"`
-	Tunnel          *TunnelConfig           `yaml:"tunnel"`
-	ThinkingWords   []string                `yaml:"thinkingWords,omitempty"`
+	// Registration lets visitors create a password account themselves; without it only administrators add accounts.
+	Registration  *bool         `yaml:"registration"`
+	Tunnel        *TunnelConfig `yaml:"tunnel"`
+	ThinkingWords []string      `yaml:"thinkingWords,omitempty"`
 	// ShareURL is the address others use to reach this instance, the base of shared play links.
 	ShareURL string `yaml:"shareUrl,omitempty"`
 	// LocalRunner is the Harness the studio runs in its own process, registered on its first start.
@@ -122,8 +124,8 @@ func decode(document []byte) (Config, error) {
 	if cfg.CompactAfter <= 0 {
 		return cfg, errors.New("compactAfter must be a positive number of characters")
 	}
-	if cfg.Listen == "" || cfg.DataDir == "" || cfg.PluginDir == "" || cfg.ProjectTemplate == "" || cfg.Harnesses == nil || cfg.Plugins == nil {
-		return cfg, errors.New("studio YAML requires listen, dataDir, pluginDir, projectTemplate, harnesses and plugins")
+	if cfg.Listen == "" || cfg.DataDir == "" || cfg.PluginDir == "" || cfg.ProjectTemplate == "" || cfg.Harnesses == nil || cfg.Registration == nil || cfg.Plugins == nil {
+		return cfg, errors.New("studio YAML requires listen, dataDir, pluginDir, projectTemplate, harnesses, registration and plugins")
 	}
 	if _, err := net.ResolveTCPAddr("tcp", cfg.Listen); err != nil {
 		return cfg, fmt.Errorf("studio listen: %w", err)

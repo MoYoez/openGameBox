@@ -213,7 +213,7 @@ func run(ctx context.Context, cfg Config, key []byte) error {
 				return e
 			}
 			r.stopTask(stop.TaskID)
-		case "permission.answer":
+		case "permission.answer", "question.answer":
 			var a wire.Answer
 			if e = sonic.Unmarshal(f.Data, &a); e != nil {
 				return e
@@ -222,7 +222,7 @@ func run(ctx context.Context, cfg Config, key []byte) error {
 			ch := r.wait[a.RequestID]
 			r.mu.Unlock()
 			if ch == nil {
-				return errors.New("unknown permission answer")
+				return fmt.Errorf("unknown %s", f.Type)
 			}
 			select {
 			case ch <- a:

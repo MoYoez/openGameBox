@@ -31,23 +31,28 @@ export const maxPanes = 3
 const minShare = 0.15
 const edgeShare = 0.25
 
-export const layoutKey = 'opengamebox.layout.v7'
-export const defaultLayout: Layout = {
+// Simple mode has a layout of its own, without the terminal and the log.
+export const layoutKey = (simple: boolean) => simple ? 'opengamebox.layout.simple' : 'opengamebox.layout.v7'
+export const defaultLayout = (simple: boolean): Layout => ({
   columns: [
-    { size: 0.6, panes: [{ tabs: ['talk', 'terminal'], active: 'talk', size: 1 }] },
-    { size: 0.4, panes: [{ tabs: ['play', 'file', 'history', 'logs'], active: 'play', size: 1 }] },
+    { size: 0.6, panes: [{ tabs: simple ? ['talk'] : ['talk', 'terminal'], active: 'talk', size: 1 }] },
+    { size: 0.4, panes: [{ tabs: simple ? ['play', 'file', 'history'] : ['play', 'file', 'history', 'logs'], active: 'play', size: 1 }] },
   ],
   dock: [],
-}
+})
+
+// placedAtoms are the atoms a layout holds, in their usual order.
+export const placedAtoms = ({ columns, dock }: Layout) =>
+  atomOrder.filter(atom => dock.includes(atom) || columns.some(column => column.panes.some(pane => pane.tabs.includes(atom))))
 
 // withFile adds the file tab, next to play, to a layout saved before files opened in a pane.
 const withFile = (columns: Column[]) => columns.some(column => column.panes.some(pane => pane.tabs.includes('file'))) ? columns
   : columns.map(column => ({ ...column, panes: column.panes.map(pane => pane.tabs.includes('play') ? { ...pane, tabs: [...pane.tabs, 'file' as AtomId] } : pane) }))
 
-export function loadWorkspace(): WorkspaceState {
-  const saved = localStorage.getItem(layoutKey)
-  const previous = localStorage.getItem('opengamebox.layout.v6')
-  const layout: Layout = saved ? JSON.parse(saved) : previous ? { columns: withFile(JSON.parse(previous)), dock: [] } : defaultLayout
+export function loadWorkspace(simple: boolean): WorkspaceState {
+  const saved = localStorage.getItem(layoutKey(simple))
+  const previous = simple ? null : localStorage.getItem('opengamebox.layout.v6')
+  const layout: Layout = saved ? JSON.parse(saved) : previous ? { columns: withFile(JSON.parse(previous)), dock: [] } : defaultLayout(simple)
   return { layout, atom: layout.columns[0].panes[0].active }
 }
 
@@ -67,6 +72,8 @@ function prune(columns: Column[]) {
 }
 
 export function activate(state: WorkspaceState, atom: AtomId): WorkspaceState {
+  // Following someone in professional mode can point at a terminal this layout does not have.
+  if (!placedAtoms(state.layout).includes(atom)) return state
   if (state.layout.dock.includes(atom)) return { ...state, atom, sidebar: atom, browsing: false, maximized: false }
   const columns = state.layout.columns.map(column => ({
     ...column,

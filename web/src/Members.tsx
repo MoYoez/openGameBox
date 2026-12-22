@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import '@material/web/button/filled-button.js'
 import '@material/web/ripple/ripple.js'
 import { Building2, Search, Trash2, UserPlus, X } from 'lucide-react'
 import { authorsKey, createUser, deleteAuthor, listAuthors, listEntries, listOrgs, meKey, orgMembersKey, orgsKey, setAuthorAdmin, setOrgMember } from './api'
 import type { Author, ListedAuthor, Org, ProjectRole } from './api'
-import { Choice, Switch } from './controls'
+import { Choice, Switch, SubmitButton } from './controls'
 import { Picker } from './Picker'
 import { Avatar } from './Profile'
 import { roleLabel } from './ShareDialog'
@@ -39,24 +38,26 @@ export function MemberDialog({ org, candidates = [], onClose }: {
   const member = candidates.find(item => item.id === Number(account))
   const target = org ?? orgs.data?.find(item => item.id === Number(orgId))
   const creating = mode === 'new' && !created
+  // What the account signs in with: its email, or its name without one. The core keeps emails in lower case.
+  const typed = email.trim() || name.trim()
+  const login = typed.includes('@') ? typed.toLowerCase() : typed
   const mismatch = !!confirmation && password !== confirmation
   useEffect(() => { dialog.current!.showModal() }, [])
 
   const save = useMutation({
     mutationFn: async () => {
-      const address = email.trim().toLowerCase()
       if (creating) {
-        await createUser(createUrl!, name.trim(), address, password)
+        await createUser(createUrl!, name.trim(), email.trim(), password)
         setCreated(true)
         setPassword('')
         setConfirmation('')
-        if (!target) return `已创建本地账号 ${address}。`
+        if (!target) return `已创建本地账号 ${login}。`
       }
       // Creation and membership are separate operations. A failed join must not create the account again.
       let author = member
       if (mode === 'new') {
         const authors = await listAuthors()
-        author = authors.find(item => item.identities.some(id => id.provider === 'local' && id.subject === address))
+        author = authors.find(item => item.identities.some(id => id.provider === 'local' && id.subject === login))
       }
       if (!author) throw new Error('找不到这个账号，请重新选择。')
       const members = await setOrgMember(target!.id, author.id, role)
@@ -67,7 +68,7 @@ export function MemberDialog({ org, candidates = [], onClose }: {
     onSuccess: message => dialog.current!.close(message),
     onSettled: () => client.invalidateQueries({ queryKey: authorsKey }),
   })
-  const disabled = creating ? !createUrl || !email.trim() || !password || password !== confirmation
+  const disabled = creating ? !createUrl || !name.trim() || !password || password !== confirmation
     : !target || (!created && !member)
   const close = () => dialog.current!.close()
 
@@ -94,16 +95,16 @@ export function MemberDialog({ org, candidates = [], onClose }: {
       </div>}
       {creating && (entries.isPending ? <p>正在读取登录方式…</p> : entries.isError ? <p className="error">{entries.error.message}</p>
         : !createUrl ? <p className="error">当前实例不支持创建本地账号。</p> : <>
-          <label className="field"><span>显示名称（选填）</span><input maxLength={40} autoComplete="off" value={name} placeholder="留空使用邮箱前缀" onChange={event => setName(event.target.value)} /></label>
-          <label className="field"><span>登录邮箱</span><input type="email" required autoComplete="off" value={email} placeholder="name@example.com" onChange={event => setEmail(event.target.value)} /></label>
+          <label className="field"><span>名称</span><input required maxLength={40} autoComplete="off" value={name} onChange={event => setName(event.target.value)} /></label>
+          <label className="field"><span>邮箱（选填）</span><input type="email" autoComplete="off" value={email} placeholder="name@example.com" onChange={event => setEmail(event.target.value)} /></label>
           <div className="password-pair">
             <label className="field"><span>初始密码</span><input type="password" required autoComplete="new-password" value={password} onChange={event => setPassword(event.target.value)} /></label>
             <label className="field"><span>确认密码</span><input type="password" required autoComplete="new-password" value={confirmation} aria-invalid={mismatch} onChange={event => setConfirmation(event.target.value)} /></label>
           </div>
           {mismatch && <p className="error" role="alert">两次输入的密码不一致。</p>}
-          <p>创建后，请将登录邮箱和初始密码交给对方。Studio 不会发送邮件。</p>
+          <p>没填邮箱就用名称登录。创建后请把{email.trim() ? '邮箱' : '名称'}和初始密码告诉对方，创作室不会发邮件。</p>
         </>)}
-      {created && <p className="profile-ok" role="status">账号 {email} 已创建。{!save.isPending && '尚未加入组织，可以继续添加。'}</p>}
+      {created && <p className="profile-ok" role="status">账号 {login} 已创建。{!save.isPending && '尚未加入组织，可以继续添加。'}</p>}
       {!org && (orgs.isError ? <p className="error">{orgs.error.message}</p> : <div className="field">
         <span>加入组织（选填）</span>
         <Picker label="加入组织" value={orgId} onChange={setOrgId} disabled={orgs.isPending || created}
@@ -118,9 +119,9 @@ export function MemberDialog({ org, candidates = [], onClose }: {
       {save.isError && <p className="error" role="alert">{save.error.message}</p>}
       <div className="login-actions">
         <button type="button" className="tool-button" disabled={save.isPending} onClick={close}><md-ripple aria-hidden="true" />取消</button>
-        <md-filled-button type="submit" disabled={disabled || save.isPending}>
+        <SubmitButton disabled={disabled || save.isPending}>
           {save.isPending ? '正在添加…' : creating ? target ? '创建并加入' : '创建账号' : '加入组织'}
-        </md-filled-button>
+        </SubmitButton>
       </div>
     </form>
   </dialog>

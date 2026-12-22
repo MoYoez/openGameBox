@@ -129,6 +129,9 @@ func (t *execution) prompt(ctx context.Context) ([]acp.ContentBlock, error) {
 	if err != nil {
 		return nil, err
 	}
+	if in.Plain {
+		blocks = append(blocks, acp.TextBlock(plainPrompt))
+	}
 	return slices.Concat(prefix, projectBlocks, t.assetBlocks(), blocks, content), nil
 }
 func (t *execution) attachmentBlock(ctx context.Context, a wire.Attachment) (acp.ContentBlock, error) {

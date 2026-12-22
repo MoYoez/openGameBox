@@ -33,6 +33,7 @@ type request struct {
 	SubjectID      string            `json:"subjectId"`
 	Options        map[string]string `json:"options"`
 	PermissionMode string            `json:"permissionMode"`
+	Plain          bool              `json:"plain"`
 }
 
 func authorMessages(a auth.Author, agent wire.Agent, h string, id uint64, input request, state string) (Message, Message) {
@@ -133,7 +134,7 @@ func (s *Service) newMessage(c *gin.Context) {
 		return
 	}
 	m, reply := authorMessages(auth.Current(c), agent, in.HarnessID, id, in, state)
-	t := Task{Kind: kind, ProjectID: id, HarnessID: in.HarnessID, AgentID: agent.ID, State: "queued", BaseVersionID: base, Options: in.Options, PermissionMode: in.PermissionMode}
+	t := Task{Kind: kind, ProjectID: id, HarnessID: in.HarnessID, AgentID: agent.ID, State: "queued", BaseVersionID: base, Options: in.Options, PermissionMode: in.PermissionMode, Plain: in.Plain}
 	var files []string
 	e = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		conv, e := findConversation(tx, id, in.ConversationID)
@@ -334,7 +335,7 @@ func (s *Service) newTask(c *gin.Context) {
 	defer s.mu.Unlock()
 	ctx := c.Request.Context()
 	id := projectID(c)
-	t := Task{Kind: in.Kind, ProjectID: id, HarnessID: in.HarnessID, AgentID: in.AgentID, State: "queued", Options: in.Options, PermissionMode: in.PermissionMode}
+	t := Task{Kind: in.Kind, ProjectID: id, HarnessID: in.HarnessID, AgentID: in.AgentID, State: "queued", Options: in.Options, PermissionMode: in.PermissionMode, Plain: in.Plain}
 	var m, reply Message
 	var files []string
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -368,7 +369,7 @@ func (s *Service) newTask(c *gin.Context) {
 			t.ConversationID = reply.ConversationID
 			t.HarnessID = reply.Author.HarnessID
 			t.AgentID = reply.Author.AgentID
-			t.Options, t.PermissionMode = source.Options, source.PermissionMode
+			t.Options, t.PermissionMode, t.Plain = source.Options, source.PermissionMode, source.Plain
 			t.MessageID = &reply.ID
 			// Confirmation can follow later author feedback or a new summary.
 			if e = tx.Model(&Message{}).Where("conversation_id = ?", t.ConversationID).Select("MAX(id)").Scan(&t.CoversUntil).Error; e != nil {

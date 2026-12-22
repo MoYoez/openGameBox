@@ -1,10 +1,11 @@
 import { BookHeart, Box, ChevronDown, Dices, FilePlus2, FolderInput, Gamepad2, Plus, Sparkles } from 'lucide-react'
 import { AttachmentChip } from './Attachment'
-import { importSources } from './Composer'
+import { draftKey, importSources, startKey } from './Composer'
 import { GameLibrary } from './GameLibrary'
 import type { Attachment } from './api'
 import type { ClipboardEvent, ReactNode } from 'react'
-import { listTemplates, templatesKey } from './api'
+import { listConversations, listTemplates, templatesKey } from './api'
+import { say, useSimple } from './simple'
 import { useContext, useEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -69,6 +70,7 @@ export function GameIdea() {
   const editor = useRef<HTMLTextAreaElement>(null)
   const navigate = useNavigate()
   const client = useQueryClient()
+  const simple = useSimple()
   const templates = useQuery({ queryKey: templatesKey, queryFn: listTemplates })
   const [template, setTemplate] = useState<string>()
   const [attachments, setAttachments] = useState<Attachment[]>([])
@@ -90,7 +92,7 @@ export function GameIdea() {
       setAttachments(list => [...list, { kind: 'link', source: 'figma', url: text, title: importSources.figma.title(new URL(text)) }])
     }
   }
-  const chosen = template ?? templates.data?.[0]?.id
+  const chosen = template ?? (simple ? '2d' : templates.data?.[0]?.id)
   const imported = useRef<HTMLInputElement>(null)
   const importGame = useMutation({
     mutationFn: importProject,
@@ -105,6 +107,11 @@ export function GameIdea() {
       const projectId = String(project.id)
       client.setQueryData(['projects', projectId], project)
       await client.invalidateQueries({ queryKey: projectsKey, exact: true })
+      if (simple) {
+        const [conversation] = await listConversations(projectId)
+        localStorage.setItem(draftKey(projectId, conversation.id), idea.trim())
+        sessionStorage.setItem(startKey, projectId)
+      }
       setIdea('')
       setAttachments([])
       await navigate({ to: '/projects/$projectId', params: { projectId } })
@@ -120,7 +127,8 @@ export function GameIdea() {
     event.preventDefault()
     if (!canCreate) return
     const [title, ...notes] = idea.trim().split('\n')
-    create.mutate({ name: title.trim(), description: notes.join('\n').trim(), template: chosen!, attachments })
+    // In simple mode the whole idea is the first message to the AI, which also gives the game a short name.
+    create.mutate({ name: title.trim(), description: simple ? '' : notes.join('\n').trim(), template: chosen!, attachments })
   }
 
   const importButton = <button type="button" className="tool-button" disabled={importGame.isPending} onClick={() => imported.current!.click()}>
@@ -132,7 +140,7 @@ export function GameIdea() {
     <h1 id="idea-heading" className="greeting"><label htmlFor="game-idea">{greeting()}</label></h1>
     <form className="composer" onSubmit={submit}>
       <textarea id="game-idea" ref={editor} value={idea} required rows={3}
-        placeholder={'第一行写游戏名，第二行写玩法。\n可以粘贴图片或 Figma 链接。'}
+        placeholder={say('第一行写游戏名，第二行写玩法。\n可以粘贴图片或 Figma 链接。', '说说想做什么游戏，AI 马上开始做。\n比如：小猫接住天上掉下来的鱼干，漏掉三个就输了。')}
         readOnly={create.isPending} onChange={event => setIdea(event.target.value)} onKeyDown={submitOnSendKey} onPaste={paste} />
       {attachments.length > 0 && <div className="attachments">{attachments.map((item, index) => <AttachmentChip key={index} item={item} projectId=""
         onRemove={() => setAttachments(list => list.filter((_, at) => at !== index))} />)}</div>}
@@ -150,7 +158,7 @@ export function GameIdea() {
         </button>
         <input ref={upload} type="file" multiple hidden onChange={event => { addFiles([...event.target.files!]); event.target.value = '' }} />
         <md-filled-button className="create-button" type="submit" disabled={!canCreate} >
-          {create.isPending ? '创建中…' : '创建游戏'}
+          {create.isPending ? '创建中…' : say('创建游戏', '开始制作')}
         </md-filled-button>
       </div>
     </form>
@@ -166,7 +174,7 @@ export function GameIdea() {
       {templates.data.map(item => <button key={item.id} type="button" role="radio" data-tip={item.description} aria-checked={item.id === chosen} className="template-card" onClick={() => setTemplate(item.id)}>
         <md-ripple aria-hidden="true" />
         <img className="template-preview" src={`/v1/templates/${item.id}/preview`} alt="" loading="lazy" />
-        {item.license && <small className="template-license">{item.license}</small>}
+        {item.license && !simple && <small className="template-license">{item.license}</small>}
         <span className="template-label"><span className="template-icon">{templateIcon[item.id] ?? <Sparkles size={14} />}</span><b>{item.name}</b></span>
       </button>)}
     </div>}

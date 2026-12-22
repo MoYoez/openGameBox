@@ -21,6 +21,7 @@ func (s *Service) finish(ctx context.Context, t *Task, r wire.Report) error {
 	}
 	t.State = "succeeded"
 	t.Permission = nil
+	t.Question = nil
 	if why != "" {
 		t.State = "failed"
 		t.ErrorMessage = why

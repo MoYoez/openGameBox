@@ -124,7 +124,7 @@ func Run(ctx context.Context, opts Options) error {
 		return err
 	}
 	rooms := collab.New(db, repos, cfg.Harnesses, cfg.CompactAfter, master, box)
-	setupState, err := registerSetup(v1, identity, plugins, rooms, public, cfg, master, box)
+	setupState, err := registerSetup(v1, identity, rooms, public, cfg, master, box)
 	if err != nil {
 		return err
 	}

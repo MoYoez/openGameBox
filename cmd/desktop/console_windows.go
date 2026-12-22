@@ -20,7 +20,11 @@ var attachConsole = windows.NewLazySystemDLL("kernel32.dll").NewProc("AttachCons
 // the studio and the Harness start: git, its smart HTTP backend, the Agents, ssh and the rest.
 // The console comes from a cmd.exe started without a window. Once it answers an echo its console
 // exists; the app attaches to it, and closing cmd's input ends cmd.
+// mygo dev builds a console program instead, which already has one to share.
 func hideConsoles() error {
+	if _, err := windows.GetConsoleCP(); err == nil {
+		return nil
+	}
 	helper := exec.Command(os.Getenv("ComSpec"), "/d", "/q", "/k")
 	helper.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_CONSOLE, HideWindow: true}
 	input, err := helper.StdinPipe()

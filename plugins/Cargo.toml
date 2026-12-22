@@ -1,5 +1,5 @@
 [workspace]
-members = ["studio-plugin", "auth-local", "auth-github", "auth-oidc"]
+members = ["studio-plugin", "auth-github", "auth-oidc"]
 resolver = "2"
 
 [workspace.dependencies]

@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams } from '@tanstack/react-router'
 import '@material/web/ripple/ripple.js'
-import { ArrowLeft, ArrowRight, Building2, ChevronRight, ImagePlus, Users, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Building2, ChevronRight, ImagePlus, Info, Users, X } from 'lucide-react'
 import { accessKey, getAccess, listOrgs, orgsKey } from './api'
 import type { Org } from './api'
 import { OrgMembers } from './Orgs'
@@ -11,12 +11,14 @@ import { getProject, listProjects, projectsKey, uploadProjectCover } from './pro
 import type { Project } from './projects'
 import { roleLabel } from './ShareDialog'
 import emptyCover from './empty-cover.svg'
+import { useSimple } from './simple'
 
 const projectsQuery = { queryKey: projectsKey, queryFn: listProjects }
 const orgsQuery = { queryKey: orgsKey, queryFn: listOrgs }
 const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short', hour12: false })
 
 function ProjectDetails({ game, org, onClose }: { game: Project; org?: Org; onClose: () => void }) {
+  const simple = useSimple()
   const id = String(game.id)
   const dialog = useRef<HTMLDialogElement>(null)
   const upload = useRef<HTMLInputElement>(null)
@@ -62,7 +64,7 @@ function ProjectDetails({ game, org, onClose }: { game: Project; org?: Org; onCl
         <dt>所属组织</dt><dd>{org ? <Link to="/orgs/$orgId" params={{ orgId: String(org.id) }} onClick={() => dialog.current!.close()}>{org.name}</Link>
           : game.orgId === null ? '个人项目' : '未加入该组织'}</dd>
         {access.data && <><dt>我的权限</dt><dd>{roleLabel[access.data.role]}</dd></>}
-        {project.data && <><dt>主分支</dt><dd className="mono">main {project.data.currentVersionId.slice(0, 8)}</dd></>}
+        {project.data && !simple && <><dt>主分支</dt><dd className="mono">main {project.data.currentVersionId.slice(0, 8)}</dd></>}
         <dt>创建时间</dt><dd><time dateTime={game.createdAt}>{dateTime.format(new Date(game.createdAt))}</time></dd>
         <dt>最近更新</dt><dd><time dateTime={game.updatedAt}>{dateTime.format(new Date(game.updatedAt))}</time></dd>
       </dl>
@@ -93,8 +95,8 @@ function GameRows({ games, orgs, currentOrg }: { games: Project[]; orgs?: Org[];
               <time dateTime={game.updatedAt}>{new Date(game.updatedAt).toLocaleDateString('zh-CN')}</time>
             </span>
           </Link>
-          <button type="button" className="tool-button" aria-label={`${game.name} 的详情`} aria-haspopup="dialog" onClick={() => setSelected(game.id)}>
-            <md-ripple aria-hidden="true" />详情
+          <button type="button" className="icon-action" aria-label={`${game.name} 的详情`} data-tip="详情" aria-haspopup="dialog" onClick={() => setSelected(game.id)}>
+            <md-ripple aria-hidden="true" /><Info size={18} />
           </button>
         </li>
       })}

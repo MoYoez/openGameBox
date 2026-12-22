@@ -1,7 +1,9 @@
 import { useId, useState } from 'react'
 import { CircleQuestionMark, ExternalLink, X } from 'lucide-react'
 import type { PublicLink } from './address'
+import { AskAI } from './AskAI'
 import { Choice, CopyLine } from './controls'
+import { say } from './simple'
 
 type Provider = NonNullable<PublicLink>['provider']
 const instructions = {
@@ -19,7 +21,7 @@ const instructions = {
 
 export function TunnelHelp({ provider }: { provider: Provider }) {
   const id = useId()
-  const [method, setMethod] = useState<'npm' | 'system' | 'official'>('npm')
+  const [method, setMethod] = useState<'npm' | 'system' | 'official'>('system')
   if (provider === 'external') return null
   const tool = provider === 'quick' ? 'cloudflared' : provider
   const guide = instructions[tool]
@@ -36,11 +38,13 @@ export function TunnelHelp({ provider }: { provider: Provider }) {
         </button>
       </div>
       <div className="install-body">
-        <p>在运行 Studio 主核心的机器上任选一种方法。使用 Docker 时，需要装在容器内。</p>
+        <p>{say('在运行 Studio 主核心的机器上任选一种方法。使用 Docker 时，需要装在容器内。', '在运行创作室的电脑上任选一种方法，不想自己动手就交给 AI。')}</p>
+        <AskAI label="让 AI 帮我装好" task={`请帮我在运行 openGameBox 的电脑上装好 ${tool}，并确认能用。`} />
         <Choice label="安装方式" value={method} onChange={setMethod} options={[
-          { value: 'npm', label: 'Node / npm' }, { value: 'system', label: '包管理器' }, { value: 'official', label: '官方安装' },
+          { value: 'system', label: say('包管理器', '用命令安装') }, { value: 'official', label: '官方安装' }, { value: 'npm', label: 'Node / npm' },
         ]} />
         {method === 'npm' && <>
+          <p>需要先有 <a href="https://nodejs.org/zh-cn/download" target="_blank" rel="noreferrer">Node.js <ExternalLink size={13} /></a>。<code>node --version</code> 能显示版本号就是装好了。没有的话，用前两种方法更省事。</p>
           <CopyLine text={`npm install -g ${tool}`} />
           {tool === 'cloudflared' && <CopyLine text="cloudflared bin install" />}
           <p>Windows 上，运行 <code>npm root -g</code> 找到全局模块目录。将其中的 <code>{tool}\bin</code> 放在 PATH 的 npm 脚本目录之前，确保 Studio 能直接找到 <code>{tool}.exe</code>，而不是 .cmd 脚本。</p>
@@ -57,7 +61,7 @@ export function TunnelHelp({ provider }: { provider: Provider }) {
         </>}
         <h3>验证安装</h3>
         <CopyLine text={`${tool} --version`} />
-        <p>用启动 Studio 的账号在新终端里检查版本。修改 PATH 后，重启 Studio 再试。</p>
+        <p>{say('用启动 Studio 的账号在新终端里检查版本。修改 PATH 后，重启 Studio 再试。', '打开一个新的命令提示符（Mac 是终端）运行，能显示版本号就是装好了。然后重新打开 openGameBox。')}</p>
       </div>
     </div>
   </>

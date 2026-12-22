@@ -95,6 +95,7 @@ var started = api.Problem{Status: 409, Message: "这份方案已经开始制作�
 var promptRequired = api.Problem{Status: 400, Message: "请写下想改什么。"}
 var invalidTask = api.Problem{Status: 400, Message: "任务参数无效。"}
 var noPermission = api.Problem{Status: 409, Message: "权限请求或选项无效。"}
+var noQuestion = api.Problem{Status: 409, Message: "这个问题已经回答过，或者这一轮已经结束。"}
 var screenshotMissing = api.Problem{Status: 404, Message: "未找到任务截图。"}
 var artifactMismatch = api.Problem{Status: 409, Message: "产物与任务分支的提交不一致。"}
 
@@ -256,6 +257,7 @@ func (s *Service) Register(router *gin.Engine, v1 *gin.RouterGroup, project *gin
 	project.POST("/tasks/:taskId/stop", s.stopTask)
 	project.PUT("/messages/:messageId/plan-document", s.savePlanDocument)
 	project.POST("/permissions/:requestId", s.answer)
+	project.POST("/questions/:requestId", s.answerQuestion)
 	project.GET("/events", s.events)
 	project.GET("/live", s.live)
 	project.GET("/attachments/:file", s.attachment)
@@ -298,7 +300,7 @@ func (s *Service) Register(router *gin.Engine, v1 *gin.RouterGroup, project *gin
 			return
 		}
 		c.Header("Content-Type", "application/zip")
-		c.Header("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(game.Name+"-"+sha[:7]+".zip"))
+		c.Header("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(game.Name+"-"+sha[:7]+"-工程.zip"))
 		if err := s.repos.Export(ctx, projectID(c), sha, c.Writer); err != nil {
 			_ = c.Error(err)
 		}
@@ -724,7 +726,7 @@ func (s *Service) assignment(ctx context.Context, t Task) (wire.Assignment, erro
 	if e := db.Take(&request, "project_id = ? AND id = ?", t.ProjectID, reply.ReplyToID).Error; e != nil {
 		return a, e
 	}
-	a.Input.Attachments = agentAttachments(request.Attachments)
+	a.Input.Attachments, a.Input.Plain = agentAttachments(request.Attachments), t.Plain
 	if t.ToolSession == "" {
 		if t.ToolSession, err = auth.NewSession(db, request.Author.AuthorID); err != nil {
 			return a, err

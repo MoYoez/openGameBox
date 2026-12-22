@@ -96,9 +96,8 @@ func (t *execution) startReviewer(ctx context.Context) error {
 // close ends the session the way the task's own Agent is ended: closing stdin lets the Agent exit by itself.
 // The exit code only reflects how the Agent treats that end of input, so it does not fail the task.
 func (v *reviewer) close() error {
-	_ = v.input.Close()
 	var exit *exec.ExitError
-	if err := v.process.Wait(); !errors.As(err, &exit) {
+	if err := endAgent(v.process, v.input); !errors.As(err, &exit) {
 		return err
 	}
 	return nil

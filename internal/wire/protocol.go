@@ -261,7 +261,24 @@ type Permission struct {
 type Answer struct {
 	TaskID    uint64 `json:"taskId"`
 	RequestID string `json:"requestId"`
-	OptionID  string `json:"optionId"`
+	OptionID  string `json:"optionId,omitempty"`
+	// Answers are the author's words for each question of a Question, empty where the choice is left to the Agent.
+	Answers []string `json:"answers,omitempty"`
+}
+
+// Question is what the Agent asks the author before it goes on.
+type Question struct {
+	RequestID string         `json:"requestId,omitempty"`
+	Questions []QuestionItem `json:"questions"`
+}
+type QuestionItem struct {
+	Question string           `json:"question"`
+	Multiple bool             `json:"multiple,omitempty"`
+	Options  []QuestionOption `json:"options"`
+}
+type QuestionOption struct {
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
 }
 type Summary struct {
 	Goal      string   `json:"goal"`
@@ -292,6 +309,8 @@ type Input struct {
 	ScreenshotURL string          `json:"screenshotUrl,omitempty"`
 	Operation     string          `json:"operation,omitempty"`
 	SubjectID     string          `json:"subjectId,omitempty"`
+	// Plain asks the Agent to answer in everyday words: the author works in simple mode.
+	Plain bool `json:"plain,omitempty"`
 }
 
 // ProjectContext is the project's idea and starting material, sent with the first round of each conversation.
@@ -341,7 +360,8 @@ type Report struct {
 	// Stopped reports that the author stopped the task before it finished.
 	Stopped bool `json:"stopped,omitempty"`
 	// Branch is the feature branch the Agent named, for a task that opened one.
-	Branch string `json:"branch,omitempty"`
+	Branch   string    `json:"branch,omitempty"`
+	Question *Question `json:"question,omitempty"`
 	Permission
 }
 

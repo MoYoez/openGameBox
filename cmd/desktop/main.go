@@ -153,7 +153,12 @@ func (d *desktop) local(ch choice) {
 		mygo.RunOnMain(func() { d.openLauncher(fmt.Sprintf("创作室没能启动：%v", err)) })
 		return
 	case addr := <-listening:
-		d.show("http://"+addr, false)
+		page := "http://" + addr
+		// Under mygo dev the window shows the Vite dev server, which passes requests on to this studio.
+		if dev := os.Getenv("MYGO_DEV_URL"); dev != "" {
+			page = dev
+		}
+		d.show(page, false)
 	}
 	err := <-studioEnded
 	if d.ctx.Err() == nil {

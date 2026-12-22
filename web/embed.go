@@ -8,7 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-//go:embed dist/index.html dist/assets install.sh install.ps1
+//go:embed dist/index.html dist/assets install.sh install.ps1 install.md
 var frontend embed.FS
 
 func RegisterRoutes(router *gin.Engine) error {
@@ -31,6 +31,7 @@ func RegisterRoutes(router *gin.Engine) error {
 	router.GET("/share/:token", page)
 	router.StaticFileFS("/install.sh", "install.sh", http.FS(frontend))
 	router.StaticFileFS("/install.ps1", "install.ps1", http.FS(frontend))
+	router.StaticFileFS("/install.md", "install.md", http.FS(frontend))
 	router.StaticFS("/assets", http.FS(assets))
 	return nil
 }

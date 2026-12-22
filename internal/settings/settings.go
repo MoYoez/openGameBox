@@ -69,7 +69,7 @@ func upgrade(db *gorm.DB, row Setting, seedPath string) (Config, error) {
 	if err = yaml.Unmarshal(seed, &baseline); err != nil {
 		return Config{}, err
 	}
-	changed := false
+	changed := adoptRegistration(stored)
 	for key, value := range baseline {
 		// Existing installations keep their prior public sharing choice.
 		if key == "tunnel" {
@@ -95,11 +95,25 @@ func upgrade(db *gorm.DB, row Setting, seedPath string) (Config, error) {
 	return cfg, err
 }
 
+// adoptRegistration moves the registration choice out of the former auth-local plugin's entry.
+func adoptRegistration(stored map[string]any) bool {
+	plugins, _ := stored["plugins"].(map[string]any)
+	local, ok := plugins["auth-local"].(map[string]any)
+	if !ok {
+		return false
+	}
+	config, _ := local["config"].(map[string]any)
+	stored["registration"] = config["registration"]
+	delete(plugins, "auth-local")
+	return true
+}
+
 type PluginChoice struct {
 	Enabled bool           `json:"enabled"`
 	Config  map[string]any `json:"config"`
 }
 type Choices struct {
+	Registration  bool                    `json:"registration"`
 	Plugins       map[string]PluginChoice `json:"plugins"`
 	Harnesses     []HarnessConfig         `json:"harnesses"`
 	Tunnel        *TunnelChoice           `json:"tunnel"`
@@ -140,7 +154,7 @@ func (t *TunnelChoice) settings(previous *TunnelConfig) *TunnelConfig {
 }
 
 func (cfg Config) Choices(admin bool) Choices {
-	out := Choices{Plugins: make(map[string]PluginChoice), Harnesses: append([]HarnessConfig{}, cfg.Harnesses...), ThinkingWords: append([]string{}, cfg.ThinkingWords...), ShareURL: cfg.ShareURL, LocalRunner: cfg.LocalRunner}
+	out := Choices{Registration: *cfg.Registration, Plugins: make(map[string]PluginChoice), Harnesses: append([]HarnessConfig{}, cfg.Harnesses...), ThinkingWords: append([]string{}, cfg.ThinkingWords...), ShareURL: cfg.ShareURL, LocalRunner: cfg.LocalRunner}
 	for i, h := range out.Harnesses {
 		if h.Agents == nil {
 			out.Harnesses[i].Agents = []AgentConfig{}
@@ -188,14 +202,11 @@ func SaveChoices(db *gorm.DB, cfg Config, input Choices) (Config, error) {
 				return cfg, pluginConfigInvalid
 			}
 			p.Config = change.Config
-			if id == "auth-local" || change.Enabled {
+			if change.Enabled {
 				key = id
 			} else {
 				key = "~" + id
 			}
-		}
-		if id == "auth-local" {
-			key = id
 		}
 		plugins[key] = p
 	}
@@ -206,7 +217,7 @@ func SaveChoices(db *gorm.DB, cfg Config, input Choices) (Config, error) {
 			return cfg, pluginUnknown
 		}
 	}
-	cfg.Plugins, cfg.Harnesses, cfg.Tunnel, cfg.ThinkingWords, cfg.ShareURL = plugins, input.Harnesses, input.Tunnel.settings(cfg.Tunnel), input.ThinkingWords, strings.TrimRight(strings.TrimSpace(input.ShareURL), "/")
+	cfg.Registration, cfg.Plugins, cfg.Harnesses, cfg.Tunnel, cfg.ThinkingWords, cfg.ShareURL = &input.Registration, plugins, input.Harnesses, input.Tunnel.settings(cfg.Tunnel), input.ThinkingWords, strings.TrimRight(strings.TrimSpace(input.ShareURL), "/")
 	return save(db, cfg)
 }
 

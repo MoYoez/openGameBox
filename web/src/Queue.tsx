@@ -3,6 +3,7 @@ import '@material/web/ripple/ripple.js'
 import { GripVertical, ListTodo, Paperclip, Pause, PencilOff, Play, Send, X } from 'lucide-react'
 import type { Attachment, ChatMode } from './api'
 import type { Picked } from './pick'
+import { useSay } from './simple'
 
 export interface Queued {
   id: number
@@ -30,13 +31,14 @@ interface QueueProps {
 
 // QueueList stacks the messages waiting for the current turn. Drag to reorder, click to edit one in the input and save it back in place.
 export function QueueList({ items, paused, busy, pending, editing, onPause, onSendNext, onEdit, onCancelEdit, onRemove, onMove }: QueueProps) {
+  const say = useSay()
   const [dragging, setDragging] = useState<number>()
   const [over, setOver] = useState<number>()
   const end = () => { setDragging(undefined); setOver(undefined) }
   return <section className="queue" data-paused={paused || undefined}>
     <header className="queue-head">
       <ListTodo size={14} /><b>待发 {items.length} 条</b>
-      <span className="faint">{!onSendNext ? '请选择可用的 Agent 和模型' : !busy ? 'Agent 空闲，点发送开始' : paused ? '已暂停，这一轮结束后不会自动发出' : '这一轮结束后依次发出'}</span>
+      <span className="faint">{!onSendNext ? say('请选择可用的 Agent 和模型', '请先选择可用的 AI') : !busy ? say('Agent 空闲，点发送开始', 'AI 空闲，点发送开始') : paused ? '已暂停，这一轮结束后不会自动发出' : '这一轮结束后依次发出'}</span>
       {busy ? <button type="button" className="queue-toggle" onClick={onPause}>
         <md-ripple aria-hidden="true" />{paused ? <><Play size={12} />继续</> : <><Pause size={12} />暂停</>}
       </button> : <button type="button" className="queue-toggle" data-primary disabled={!onSendNext || pending || editing !== undefined} onClick={onSendNext}>

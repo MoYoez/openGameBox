@@ -1,16 +1,16 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
-import '@material/web/button/filled-button.js'
 import '@material/web/ripple/ripple.js'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Building2, Pencil, Trash2, UserMinus, UserPlus } from 'lucide-react'
 import { authorsKey, createOrg, createScopedToken, deleteOrg, listAuthors, listOrgMembers, listOrgs, meKey, orgMembersKey, orgsKey, removeOrgMember, renameOrg, setOrgMember } from './api'
 import type { Author, Org, ProjectRole } from './api'
-import { Choice } from './controls'
+import { Choice, SubmitButton } from './controls'
 import { MemberDialog, orgRoles } from './Members'
 import { projectsKey } from './projects'
 import { ScopedRunner } from './SetupAgents'
 import { roleLabel } from './ShareDialog'
+import { useSimple } from './simple'
 
 // OrgsPanel creates orgs and manages who is in them. An org role applies to every project of the org.
 export function OrgsPanel() {
@@ -38,7 +38,7 @@ export function OrgsPanel() {
             : <ul className="org-list">{orgs.data.map(org => <OrgRow key={org.id} org={org} open={open === org.id} onToggle={() => setOpen(open === org.id ? undefined : org.id)} />)}</ul>}
         <form className="org-create" onSubmit={submit}>
           <input value={name} placeholder="新组织的名称，比如「独立游戏小组」" aria-label="组织名称" onChange={event => setName(event.target.value)} />
-          <md-filled-button type="submit" disabled={!name.trim() || create.isPending}>新建组织</md-filled-button>
+          <SubmitButton disabled={!name.trim() || create.isPending}>新建组织</SubmitButton>
         </form>
         {create.isError && <p className="error">{create.error.message}</p>}
       </div>
@@ -87,6 +87,7 @@ function OrgRow({ org, open, onToggle }: { org: Org; open: boolean; onToggle: ()
 
 // Org admins can manage their own members without access to the instance admin page.
 export function OrgMembers({ org }: { org: Org }) {
+  const simple = useSimple()
   const client = useQueryClient()
   const me = client.getQueryData<Author>(meKey)!
   const admin = org.role === 'admin'
@@ -131,6 +132,6 @@ export function OrgMembers({ org }: { org: Org }) {
         </button>
       </> : <span className="chip">{roleLabel[member.role]}</span>}
     </li>)}</ul>}
-    {admin && <ScopedRunner hint="在那台机器上运行这条命令，注册的 runner 只为这个组织的项目工作。命令只能用一次。" issue={() => createScopedToken(`/v1/orgs/${org.id}/harness-tokens`)} />}
+    {admin && !simple && <ScopedRunner title="组织专用 runner" note="接入一台机器，只为这个组织的项目工作。" hint="在那台机器上运行这条命令，注册的 runner 只为这个组织的项目工作。命令只能用一次。" issue={() => createScopedToken(`/v1/orgs/${org.id}/harness-tokens`)} />}
   </section>
 }

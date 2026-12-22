@@ -146,7 +146,7 @@ func (s *Service) continueTurn(ctx context.Context, t Task) error {
 	// The request's author stays the one whose library assets the turn may use.
 	m.Text, m.Author.AuthorID = continuePrompt, request.Author.AuthorID
 	next := Message{ProjectID: t.ProjectID, ConversationID: t.ConversationID, Author: MessageAuthor{Kind: "agent", Name: agent.Name, HarnessID: t.HarnessID, AgentID: agent.ID}, Mode: &mode, Attachments: []wire.Attachment{}, Targets: []wire.TargetNote{}}
-	task := Task{Kind: "build", ProjectID: t.ProjectID, ConversationID: t.ConversationID, HarnessID: t.HarnessID, AgentID: t.AgentID, State: "queued", BaseVersionID: base, Options: t.Options, PermissionMode: t.PermissionMode}
+	task := Task{Kind: "build", ProjectID: t.ProjectID, ConversationID: t.ConversationID, HarnessID: t.HarnessID, AgentID: t.AgentID, State: "queued", BaseVersionID: base, Options: t.Options, PermissionMode: t.PermissionMode, Plain: t.Plain}
 	err = db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(&m).Error; err != nil {
 			return err

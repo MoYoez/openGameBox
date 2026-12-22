@@ -8,6 +8,7 @@ import { getSetup, meKey, reconnectTunnel, saveSetup, setupKey, tunnelQuery } fr
 import type { Author, SetupSettings } from './api'
 import { Choice } from './controls'
 import { TunnelError, TunnelHelp } from './TunnelHelp'
+import { say, useSimple } from './simple'
 
 type Way = 'quick' | 'ngrok' | 'own'
 
@@ -32,6 +33,7 @@ export function ForwardedAddress({ address, onChange, localCore }: {
 // the author forwards with a tool of their own, such as SakuraFRP or frp. A tunnel starts at once.
 // A stopped tunnel can be restarted or replaced by a working address.
 export function TunnelPrompt({ title = localLinkHint, purpose = '要发给别人' }: { title?: string; purpose?: string }) {
+  const simple = useSimple()
   const client = useQueryClient()
   // Only an instance admin can turn on the public link.
   const admin = client.getQueryData<Author | null>(meKey)?.admin === true
@@ -66,12 +68,12 @@ export function TunnelPrompt({ title = localLinkHint, purpose = '要发给别人
         </button>
       </>}
       <p className="faint">{purpose}，换成公开链接：</p>
-      <Choice label="公开方式" value={way} onChange={next => { setWay(next); save.reset() }} options={[
+      {!simple && <Choice label="公开方式" value={way} onChange={next => { setWay(next); save.reset() }} options={[
         { value: 'quick', label: '临时链接', tip: 'Cloudflare 匿名临时地址，不用注册' },
         { value: 'ngrok', label: 'ngrok', tip: '用自己的 ngrok 账号' },
         { value: 'own', label: '自有穿透', tip: 'SakuraFRP、frp 等自己做的内网穿透' },
-      ]} />
-      {way === 'quick' && <div className="tunnel-message faint">Cloudflare 临时地址重启后会变。主核心需要 cloudflared。<TunnelHelp provider="quick" /></div>}
+      ]} />}
+      {way === 'quick' && <div className="tunnel-message faint">{say('Cloudflare 临时地址重启后会变。主核心需要 cloudflared。', '链接在创作室重启后会变。需要先安装一个免费的小工具 cloudflared。')}<TunnelHelp provider="quick" /></div>}
       {way === 'ngrok' && <>
         <div className="tunnel-message faint">主核心需要 ngrok。请在 ngrok 控制台复制 Authtoken。<TunnelHelp provider="ngrok" /></div>
         <input type="password" required value={token} aria-label="ngrok Authtoken" placeholder="Authtoken" onChange={event => setToken(event.target.value)} />

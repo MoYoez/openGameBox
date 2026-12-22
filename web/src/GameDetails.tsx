@@ -5,24 +5,25 @@ import { useBlocker, useParams } from '@tanstack/react-router'
 import '@material/web/button/filled-button.js'
 import '@material/web/ripple/ripple.js'
 import {
-  ApiError, answerPermission, postInspection, eventsUrl, tunnelQuery, killTerminal, resizeTerminal, listTerminals, startTerminal, terminalOutput, terminalsKey, getVersions, harnessesKey, listHarnesses, listMessages, listTasks, meKey,
+  ApiError, answerPermission, answerQuestion, postInspection, eventsUrl, tunnelQuery, killTerminal, resizeTerminal, listTerminals, startTerminal, terminalOutput, terminalsKey, getVersions, harnessesKey, listHarnesses, listMessages, listTasks, meKey,
   branchConversation, buildUrl, changeFiles, exportUrl, mergeVersion, messagesKey, stopTask, savePlanDocument, accessKey, getAccess, gameConfigKey, getGameConfig, shareToken, compactConversation, conversationsKey, pinConversation, deleteConversation, createConversation, listConversations, playUrl, postMessage, postTask, tasksKey, versionsKey,
 } from './api'
 import type {
-  AgentChoice, Attachment, Author, ChatMode, Commit, Conversation, PlanEntry, SystemEvent, Terminal, TerminalSize, ToolCallRecord, FileChange, GitOperation, Message, ProjectEvent, StreamUpdate, Task, TaskInput, TaskState,
+  AgentChoice, Attachment, Author, ChatMode, Commit, Conversation, PlanEntry, SystemEvent, Terminal, TerminalSize, ToolCallRecord, FileChange, GitOperation, Message, ProjectEvent, Question, StreamUpdate, Task, TaskInput, TaskState,
 } from './api'
 import { buildGraph } from './graph'
 import type { Row } from './graph'
 import { PickLayer, TargetBox, TargetSummary, targetBox, targetDetail, targetLabel } from './pick'
 import type { PickResult, Picked } from './pick'
-import { Check, ChevronRight, Download, FileCode, FolderOutput, Pencil, X, LoaderCircle, RotateCcwSquare, ShieldCheck, Cherry, Crosshair, FoldVertical, GitCommitHorizontal, Wrench, Gamepad2, GitBranch, GitMerge, GitPullRequestArrow, LayoutDashboard, ListTodo, Maximize, RotateCw, ScrollText, SquareTerminal, Undo2, Bot, Copy, FileDiff, ExternalLink, Share2, Rocket, Settings2 } from 'lucide-react'
+import { Check, ChevronRight, Download, History, MessageSquarePlus, FileCode, FolderOutput, Pencil, X, LoaderCircle, RotateCcwSquare, ShieldCheck, Cherry, Crosshair, FoldVertical, GitCommitHorizontal, Wrench, Gamepad2, GitBranch, GitMerge, GitPullRequestArrow, LayoutDashboard, ListTodo, Maximize, RotateCw, ScrollText, SquareTerminal, Undo2, Bot, Copy, FileDiff, ExternalLink, Share2, Rocket, Settings2 } from 'lucide-react'
 import { AttachmentChip } from './Attachment'
 import { ChangesDialog } from './Changes'
-import { Composer, draftKey } from './Composer'
+import { Composer, draftKey, startKey } from './Composer'
 import { defaultThinkingWords } from './GameIdea'
 import { getSetup, listSkills, permissionLabel, permissionModes, setupKey, skillsKey } from './api'
 import type { FileOperation, PermissionMode, SetupState } from './api'
 import { activate, defaultLayout, layoutKey, loadWorkspace } from './layout'
+import { say, useSimple } from './simple'
 import type { AtomId, WorkspaceState } from './layout'
 import { useMedia, Workspace } from './Workspace'
 import type { AtomView } from './Workspace'
@@ -60,12 +61,18 @@ import type { Project } from './projects'
 
 const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
 const stateLabel: Record<TaskState, string> = { queued: '排队中', running: '制作中', succeeded: '已完成', failed: '失败', stopped: '已停止' }
-const operationLabel: Record<GitOperation, string> = { rebase: 'rebase', 'cherry-pick': 'cherry-pick', revert: 'revert' }
+const day = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+const plainOperation: Record<GitOperation, string> = { rebase: '同步正式版的更新', 'cherry-pick': '用到当前版本', revert: '撤销修改' }
+const operationLabel = (operation: GitOperation) => say(`git ${operation}`, plainOperation[operation])
 const short = (id: string) => id.slice(0, 7)
 
 const agentKey = 'opengamebox.agent'
 const agentOptionsKey = 'opengamebox.agent-options'
 const permissionKey = 'opengamebox.permission'
+// The version being looked at and the task whose result opens when it is done, so both outlive a reload.
+const headKey = (id: string) => `opengamebox.head.${id}`
+const followKey = (id: string) => `opengamebox.follow.${id}`
+const keep = (key: string, value?: string) => value === undefined ? localStorage.removeItem(key) : localStorage.setItem(key, value)
 const reconnectDelay = 3000
 const followSlack = 48
 // overflowMessage starts the error of a turn that ran out of context, as the core writes it.
@@ -83,12 +90,12 @@ const continuePrompt = '上一轮做到一半时上下文用完了，已做的�
 const publishPrompt = '看看这个游戏适合发布到哪种托管，先不要改文件：只有 HTML、JS 和资源文件、不需要后端的，推荐合适的免费静态托管（比如 Cloudflare Pages、GitHub Pages、Netlify）并写出发布步骤；需要后端、联机或存档服务的，说明需要什么样的托管和要准备什么。'
 const pollPeriod = 5000
 const deviceKey = 'opengamebox.device'
-const permissionDetail: Record<PermissionMode, string> = {
-  ask: '改文件、运行命令前都先问你',
-  review: 'Agent 先自行审核，拿不准的再问你',
+const permissionDetail = (mode: PermissionMode) => ({
+  ask: say('改文件、运行命令前都先问你', '每次动手前都先问你'),
+  review: say('Agent 先自行审核，拿不准的再问你', 'AI 先自己判断，拿不准的再问你'),
   rules: '按后台规则自动批准，其余拒绝',
   allow: '全部自动批准',
-}
+})[mode]
 const optionLabel: Record<string, string> = { model: '模型', thought_level: '推理强度', speed: '快速模式' }
 // A turn that has not picked a permission mode runs with automatic review, when the Agent allows it.
 const defaultPermission = 'review'
@@ -122,9 +129,9 @@ export function GameDetails() {
   return <ProjectStudio key={projectId} game={game.data} />
 }
 
-function Time({ at }: { at: Date | string }) {
+function Time({ at, format = clock }: { at: Date | string; format?: Intl.DateTimeFormat }) {
   const date = new Date(at)
-  return <time className="mono" dateTime={date.toISOString()}>{clock.format(date)}</time>
+  return <time className="mono" dateTime={date.toISOString()}>{format.format(date)}</time>
 }
 
 function Dots() {
@@ -132,6 +139,7 @@ function Dots() {
 }
 
 function ChangeSummary({ changes }: { changes: FileChange[] }) {
+  if (useSimple()) return <span className="faint">改动 {changes.length} 个文件</span>
   const added = changes.reduce((sum, change) => sum + change.added, 0)
   const removed = changes.reduce((sum, change) => sum + change.removed, 0)
   return <span className="diff">{changes.length} 个文件 <ins>+{added}</ins> <del>−{removed}</del></span>
@@ -171,11 +179,12 @@ function Graph({ row, top }: { row: Row; top: boolean }) {
 }
 
 function PermissionCard({ task, onAnswer, pending }: { task: Task; onAnswer: (optionId: string) => void; pending: boolean }) {
+  const simple = useSimple()
   const { toolCall, options } = task.permission!
   const command = toolCall.rawInput?.command
   return <div className="permission" role="group" aria-label="权限请求">
-    <p className="permission-title">Agent 请求权限 <span className="mono faint">#{task.id}</span></p>
-    <p>{toolCall.title ?? '执行一项操作'}{toolCall.kind && <span className="ref">{toolCall.kind}</span>}</p>
+    <p className="permission-title">{say('Agent 请求权限', 'AI 需要你的同意')} {!simple && <span className="mono faint">#{task.id}</span>}</p>
+    <p>{toolCall.title ?? '执行一项操作'}{toolCall.kind && !simple && <span className="ref">{toolCall.kind}</span>}</p>
     {task.permission!.reason && <p className="permission-reason">自动审核未通过：{task.permission!.reason}</p>}
     {toolCall.locations?.map(location => <p key={location.path} className="mono permission-detail">{location.path}{location.line ? `:${location.line}` : ''}</p>)}
     {command && <p className="mono permission-detail">$ {Array.isArray(command) ? command.join(' ') : command}</p>}
@@ -188,11 +197,35 @@ function PermissionCard({ task, onAnswer, pending }: { task: Task; onAnswer: (op
   </div>
 }
 
+// QuestionCard takes the author's answer to each question: options, their own words, or both.
+function QuestionCard({ questions, pending, onAnswer }: { questions: Question['questions']; pending: boolean; onAnswer: (answers: string[]) => void }) {
+  const [picks, setPicks] = useState<string[][]>(() => questions.map(() => []))
+  const [texts, setTexts] = useState<string[]>(() => questions.map(() => ''))
+  const answers = questions.map((_, index) => [...picks[index], texts[index].trim()].filter(Boolean).join('；'))
+  const toggle = (index: number, label: string) => setPicks(all => all.map((list, at) => at !== index ? list
+    : list.includes(label) ? list.filter(item => item !== label) : questions[index].multiple ? [...list, label] : [label]))
+  return <form className="permission ask" aria-label={say('Agent 的问题', 'AI 的问题')} onSubmit={event => { event.preventDefault(); onAnswer(answers) }}>
+    <p className="permission-title">{say('Agent 想问你', 'AI 想问你')}</p>
+    {questions.map((item, index) => <div key={index} className="ask-item" role={item.multiple ? 'group' : 'radiogroup'} aria-label={item.question}>
+      <p><b>{item.question}</b>{item.multiple && <span className="faint">可以多选</span>}</p>
+      {item.options.map(option => <button key={option.label} type="button" className="ask-option" role={item.multiple ? 'checkbox' : 'radio'}
+        aria-checked={picks[index].includes(option.label)} disabled={pending} onClick={() => toggle(index, option.label)}>
+        <md-ripple aria-hidden="true" /><span>{option.label}</span>{option.description && <small>{option.description}</small>}
+      </button>)}
+      <input value={texts[index]} disabled={pending} aria-label="自己写" placeholder={item.options.length ? '或者自己写' : '写下你的回答'}
+        onChange={event => setTexts(all => all.map((text, at) => at === index ? event.target.value : text))} />
+    </div>)}
+    <div className="permission-actions">
+      <button type="submit" className="tool-button allow" disabled={pending || !answers.some(Boolean)}><md-ripple aria-hidden="true" />回答</button>
+      <button type="button" className="tool-button" disabled={pending} onClick={() => onAnswer(questions.map(() => ''))}><md-ripple aria-hidden="true" />{say('由 Agent 决定', '让 AI 决定')}</button>
+    </div>
+  </form>
+}
 
 const eventText = (event: SystemEvent) => event.kind === 'branch' ? `新开分支 ${event.branch}`
   : event.kind === 'commit' ? `${event.branch} 提交了 ${event.versionId!.slice(0, 7)}`
-    : event.kind === 'merge' ? `${event.versionId!.slice(0, 7)} 合并到 main`
-      : `git ${event.operation} ${event.subjectId!.slice(0, 7)}`
+    : event.kind === 'merge' ? say(`${event.versionId!.slice(0, 7)} 合并到 main`, '已设为正式版')
+      : say(`git ${event.operation} ${event.subjectId!.slice(0, 7)}`, operationLabel(event.operation!))
 
 // timeline puts each summary where its compaction cut the conversation: after the messages it covers and
 // their replies, so a compaction in the middle of a turn shows there and the turn goes on below it.
@@ -239,6 +272,19 @@ const toolVerb: Record<string, string> = { read: '阅读', edit: '修改', delet
 // A game on a server runs its terminals there, where the Harness offers the sandbox shells.
 const serverShells = [{ id: 'bash', name: 'Bash' }, { id: 'sh', name: 'sh' }]
 const changeKinds = new Set(['edit', 'delete', 'move'])
+const simpleSteps: Record<string, string> = {
+  read: '正在看现在的游戏', search: '正在看现在的游戏', glob: '正在看现在的游戏', grep: '正在看现在的游戏',
+  execute: '正在试运行，检查有没有问题', fetch: '正在查资料', think: '正在想怎么做',
+}
+// simpleStep says in everyday words what the AI is at. Some Agents give no tool kind, only the tool's name as the title.
+function simpleStep(calls: ToolCallRecord[]) {
+  const writes = (call: ToolCallRecord) => changeKinds.has(call.kind ?? '') || call.title === 'write' || call.title === 'edit'
+  const last = calls.at(-1)
+  if (!last) return '正在想怎么做'
+  const written = calls.filter(writes).length
+  const step = writes(last) ? '正在写游戏' : last.title.includes('report_work') ? '快好了，正在收尾' : last.command ? written ? simpleSteps.execute : simpleSteps.read : simpleSteps[last.kind ?? ''] ?? simpleSteps[last.title] ?? '正在制作'
+  return written ? `${step}，已经改了 ${written} 处` : step
+}
 const making = (task: Task) => task.kind !== 'build' || task.toolCalls.some(call => changeKinds.has(call.kind ?? ''))
 
 function duration(ms: number) {
@@ -345,6 +391,7 @@ function ToolRow({ call, open }: { call: ToolCallRecord & { anchor: string }; op
 }
 
 function RunCard({ message, expanded, onShowAll, summary, onReview, plan, calls, task, result, waiting, onCheckout, onOpenFile, continued, onContinue }: RunCardProps) {
+  const simple = useSimple()
   const folded = !expanded[`all:${message}`] && calls.length > toolTail + 1
   const active = calls.filter(toolActive).at(-1)
   const working = task?.state === 'running' || task?.state === 'queued'
@@ -354,18 +401,18 @@ function RunCard({ message, expanded, onShowAll, summary, onReview, plan, calls,
   const lastCall = calls.at(-1)
   // A turn the core went on with after compaction reads as handled; one left for the author says why it stopped.
   const state = overflowed(task) ? continued ? 'handled' : 'overflow' : task?.state ?? (waiting ? 'waiting' : 'planning')
-  const text = state === 'succeeded' ? '已完成' : state === 'handled' ? '已处理' : state === 'overflow' ? '上下文用完了' : state === 'failed' ? '制作失败' : state === 'stopped' ? '已停止'
+  const text = state === 'succeeded' ? '已完成' : state === 'handled' ? '已处理' : state === 'overflow' ? say('上下文用完了', '对话太长了') : state === 'failed' ? '制作失败' : state === 'stopped' ? '已停止'
     : state === 'running' ? `正在${toolVerb[lastCall?.kind ?? ''] ?? '处理'}` : state === 'queued' ? '排队中' : waiting ? `方案共 ${plan.length} 步，等你确认` : '正在整理方案'
-  return <details className="run" data-anchor={`run:${message}`} data-state={state} open={expanded[`run:${message}`] ?? waiting}>
+  return <><details className="run" data-anchor={`run:${message}`} data-state={state} open={expanded[`run:${message}`] ?? waiting}>
     <summary>
       <ChevronRight size={14} className="run-caret" />
-      <span className="run-text">{state === 'running' || state === 'planning' ? <Thinking step={current?.content ?? (state === 'planning' ? '整理方案' : undefined)} /> : text}</span>
+      <span className="run-text">{task?.question ? '等你回答' : state === 'running' || state === 'planning' ? <Thinking step={current?.content ?? (state === 'planning' ? '整理方案' : simple ? simpleStep(calls) : undefined)} /> : text}</span>
       {elapsed && <span className="run-time">{elapsed}</span>}
       {result && <ChangeSummary changes={result.changedFiles} />}
     </summary>
     {state === 'overflow' && onContinue && <div className="run-continue">
-      <span>上下文用完了，{result ? '已经做的改动保存好了' : '这一轮还没有改动'}，对话正在整理成摘要。</span>
-      <button type="button" className="tool-button" onClick={onContinue}><md-ripple aria-hidden="true" /><RotateCw size={14} />压缩后继续</button>
+      <span>{say('上下文用完了', '对话太长了')}，{result ? '已经做的改动保存好了' : '这一轮还没有改动'}，对话正在整理成摘要。</span>
+      <button type="button" className="tool-button" onClick={onContinue}><md-ripple aria-hidden="true" /><RotateCw size={14} />{say('压缩后继续', '整理后继续')}</button>
     </div>}
     <div className="run-body">
       {plan.length > 0 && !working && <ol className="steps">{plan.map((item, index) => <li key={item.content} data-status={item.status}>
@@ -378,7 +425,7 @@ function RunCard({ message, expanded, onShowAll, summary, onReview, plan, calls,
         </details> : <><span>{item.content}</span>{item.priority === 'high' && <span className="chip" data-priority="high">重要</span>}</>}
       </li>)}</ol>}
       {(summary || plan.length > 0) && onReview && <button type="button" className="file-link review-link" onClick={onReview}>查看完整方案</button>}
-      {calls.length > 0 && <details className="tool-group" data-anchor={`tools:${message}`} open={!!expanded[`tools:${message}`]}>
+      {calls.length > 0 && !simple && <details className="tool-group" data-anchor={`tools:${message}`} open={!!expanded[`tools:${message}`]}>
         <summary><Wrench size={12} />{calls.length} 次工具调用
           {active && <><LoaderCircle size={12} className="spin" /><span className="tool-now">正在{toolVerb[active.kind ?? ''] ?? '处理'}：{active.title}</span></>}</summary>
         <ul className="steps tools">
@@ -388,16 +435,19 @@ function RunCard({ message, expanded, onShowAll, summary, onReview, plan, calls,
       </details>}
       {result && <div className="run-result" data-anchor={`result:${message}`}>
         {plan.length > 0 && <span className="run-done">完成 {plan.filter(item => item.status === 'completed').length}/{plan.length} 步，改了 {result.changedFiles.length} 个文件</span>}
-        <button type="button" className="file-link mono" data-tip="检出这一版" onClick={() => onCheckout(result.id)}>{task!.branch} {result.id.slice(0, 7)}</button>
+        {simple ? <button type="button" className="file-link" onClick={() => onCheckout(result.id)}>打开这一版</button>
+          : <button type="button" className="file-link mono" data-tip="检出这一版" onClick={() => onCheckout(result.id)}>{task!.branch} {result.id.slice(0, 7)}</button>}
         {result.changedFiles.map(change => <button key={change.path} type="button" className="file-chip" data-anchor={`changed:${message}:${change.path}`} data-tip="查看文件" onClick={() => onOpenFile(result.id, change.path)}>
-          <span className="mono">{change.path.split('/').at(-1)}</span><span className="diff"><ins>+{change.added}</ins> <del>−{change.removed}</del></span>
+          <span className="mono">{change.path.split('/').at(-1)}</span>{!simple && <span className="diff"><ins>+{change.added}</ins> <del>−{change.removed}</del></span>}
         </button>)}
       </div>}
     </div>
   </details>
+  {simple && state === 'running' && !task!.question && <p className="run-hint">一般要几分钟，做好后会自动打开。可以先去忙别的。</p>}</>
 }
 
 function SystemRow({ message, open, at, event, count }: { message: number; open: boolean; at: string; event: SystemEvent; count: number }) {
+  const simple = useSimple()
   if (event.kind === 'summary') return <li className="entry system summary">
     <details data-anchor={`summary:${message}`} open={open}>
       <summary><span className="compact-line"><FoldVertical size={13} />{count ? `以上 ${count} 条消息已整理成摘要` : '接着上一段对话的摘要继续'}<span className="compact-open">查看摘要</span></span></summary>
@@ -410,7 +460,7 @@ function SystemRow({ message, open, at, event, count }: { message: number; open:
       </dl>
     </details>
   </li>
-  return <li className="entry system" data-anchor={`message:${message}`}><span className="system-line"><GitCommitHorizontal size={13} />{eventText(event)}<Time at={at} /></span></li>
+  return <li className="entry system" data-anchor={`message:${message}`}><span className="system-line">{simple ? <History size={13} /> : <GitCommitHorizontal size={13} />}{eventText(event)}<Time at={at} /></span></li>
 }
 
 interface OpenFile {
@@ -490,8 +540,10 @@ function ProjectStudio({ game }: { game: Project }) {
       { label: '重命名', icon: <Pencil size={15} />, run: () => setRenamingTab({ path, name }) },
       { label: '复制一份', icon: <Copy size={15} />, run: run({ op: 'copy', path, to: copy }, `复制 ${path} 到 ${copy}`) },
       { label: '复制路径', icon: <Copy size={15} />, run: () => navigator.clipboard.writeText(path) },
-      { label: '设为可执行', icon: <SquareTerminal size={15} />, run: run({ op: 'mode', path, executable: true }, `把 ${path} 设为可执行`) },
-      { label: '取消可执行', icon: <SquareTerminal size={15} />, run: run({ op: 'mode', path, executable: false }, `取消 ${path} 的可执行权限`) },
+      ...simple ? [] : [
+        { label: '设为可执行', icon: <SquareTerminal size={15} />, run: run({ op: 'mode', path, executable: true }, `把 ${path} 设为可执行`) },
+        { label: '取消可执行', icon: <SquareTerminal size={15} />, run: run({ op: 'mode', path, executable: false }, `取消 ${path} 的可执行权限`) },
+      ],
       { label: '删除文件', icon: <X size={15} />, run: run({ op: 'delete', path }, `删除 ${path}`) },
     ]
   }
@@ -531,13 +583,21 @@ function ProjectStudio({ game }: { game: Project }) {
   const events = useRef<WebSocket>(null)
   const [connection, setConnection] = useState<'connecting' | 'open' | 'closed'>('connecting')
   const [logs, setLogs] = useState<LogLine[]>([])
-  const [head, setHead] = useState<string>()
-  const [follow, setFollow] = useState<number>()
+  const [head, setHead] = useState(() => localStorage.getItem(headKey(id)) ?? undefined)
+  const [follow, setFollow] = useState(() => Number(localStorage.getItem(followKey(id))) || undefined)
+  useEffect(() => keep(followKey(id), follow?.toString()), [follow])
+  // The current version needs no keeping: it is what shows without one.
+  useEffect(() => keep(headKey(id), head === versions.data?.currentVersionId ? undefined : head), [head, versions.data?.currentVersionId])
   const [picked, setPicked] = useState<Picked[]>([])
   const [queued, setQueued] = useState<Queued[]>([])
   const [paused, setPaused] = useState(false)
   const [editingQueued, setEditingQueued] = useState<number>()
   const [draft, setDraft] = useState<ComposerDraft>()
+  const [starting, setStarting] = useState(() => sessionStorage.getItem(startKey) === id)
+  const started = () => {
+    sessionStorage.removeItem(startKey)
+    setStarting(false)
+  }
   const headRef = useRef('')
   const [opening, setOpening] = useState<number>()
   const [picking, setPicking] = useState(false)
@@ -552,7 +612,14 @@ function ProjectStudio({ game }: { game: Project }) {
   const [run, setRun] = useState(0)
   const [editing, setEditing] = useState(false)
   const [title, setTitle] = useState(game.name)
-  const [workspace, setWorkspace] = useState(loadWorkspace)
+  const simple = useSimple()
+  const [workspace, setWorkspace] = useState(() => loadWorkspace(simple))
+  // Each mode keeps its own layout, so a change of mode brings back the one last used there.
+  const [layoutMode, setLayoutMode] = useState(simple)
+  if (layoutMode !== simple) {
+    setLayoutMode(simple)
+    setWorkspace(loadWorkspace(simple))
+  }
   const talkLog = useRef<HTMLOListElement>(null)
   const logList = useRef<HTMLOListElement>(null)
   const stage = useRef<HTMLDivElement>(null)
@@ -770,7 +837,10 @@ function ProjectStudio({ game }: { game: Project }) {
           const before = client.getQueryData<Task[]>(tasksKey(id))?.find(item => item.id === update.data.id)
           const ended = (before?.state === 'running' || before?.state === 'queued') && (update.data.state === 'succeeded' || update.data.state === 'failed')
           if (ended && notifiedKinds.has(update.data.kind) && document.hidden && 'Notification' in window && Notification.permission === 'granted') {
-            new Notification(`${game.name}：Agent ${update.data.state === 'succeeded' ? '完成了这一轮' : '这一轮没有完成'}`, { body: update.data.errorMessage || '回到创作室看看结果' })
+            new Notification(`${game.name}：${say('Agent', 'AI')} ${update.data.state === 'succeeded' ? '完成了这一轮' : '这一轮没有完成'}`, { body: update.data.errorMessage || '回到创作室看看结果' })
+          }
+          if (update.data.question && !before?.question && document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+            new Notification(`${game.name}：${say('Agent', 'AI')} 有问题想问你`, { body: update.data.question.questions[0].question })
           }
           putTask(update.data)
           break
@@ -850,7 +920,7 @@ function ProjectStudio({ game }: { game: Project }) {
     logList.current?.lastElementChild?.scrollIntoView({ block: 'nearest' })
   }, [logs])
   useEffect(() => {
-    localStorage.setItem(layoutKey, JSON.stringify(workspace.layout))
+    localStorage.setItem(layoutKey(simple), JSON.stringify(workspace.layout))
   }, [workspace.layout])
   useEffect(() => {
     if (!messages.data || !tasks.data || watched) return
@@ -896,8 +966,12 @@ function ProjectStudio({ game }: { game: Project }) {
   const allowedModes = active ? permissionModes.slice(0, permissionModes.indexOf(active.agent.permission) + 1) : []
   const savedMode = permissionChoice[activeKey!]
   const permissionMode = savedMode && allowedModes.includes(savedMode) ? savedMode : allowedModes.includes(defaultPermission) ? defaultPermission : active?.agent.permission
-  const agent: AgentChoice | undefined = active && { harnessId: active.harness.id, agentId: active.agent.id, options: picks, permissionMode }
+  const agent: AgentChoice | undefined = active && { harnessId: active.harness.id, agentId: active.agent.id, options: picks, permissionMode, plain: simple }
   const canSend = !disconnected && !!agent && (!model || !!picks[model.id])
+  const blocker = canSend || disconnected || harnesses.isPending ? undefined
+    : agent ? say('先选择模型再发送。', `还差一步：点下面的「请选择模型」，选一个就${starting ? '开始制作' : '能发送'}。之后随时可以换。`)
+      : harnesses.data?.some(item => item.probing) ? say('正在探测 Agent，完成后就能发送。', '正在检查 AI 能不能用，一般十几秒就好。')
+        : say('没有可用的 Agent，请先在「管理后台」里添加。', '还没有能用的 AI，请先到「管理后台」的「AI 助手」里添加一个。')
 
   // After the first message the author is asked once whether to be notified when an Agent finishes.
   const [askNotify, setAskNotify] = useState(false)
@@ -1005,6 +1079,10 @@ function ProjectStudio({ game }: { game: Project }) {
     mutationFn: (input: { requestId: string; optionId: string }) => answerPermission(id, input.requestId, input.optionId),
     onSuccess: putTask,
   })
+  const reply = useMutation({
+    mutationFn: (input: { requestId: string; answers: string[] }) => answerQuestion(id, input.requestId, input.answers),
+    onSuccess: putTask,
+  })
 
   // A queued message starts from the version the previous turn produced, so it is posted only once that turn ends.
   const running = tasks.data?.filter(item => item.conversationId === conversation && item.kind !== 'title' && (item.state === 'queued' || item.state === 'running')) ?? []
@@ -1085,7 +1163,9 @@ function ProjectStudio({ game }: { game: Project }) {
     return <p className="page-note error" role="alert">{(versions.error ?? conversations.error ?? messages.error ?? tasks.error ?? terminals.error)!.message}</p>
   }
 
-  const { byId, rows, tips, behind, history } = graph!
+  const { byId, tips, behind, history } = graph!
+  // Without the branch graph the history reads as a plain list, latest first.
+  const rows = simple ? [...graph!.rows].sort((a, b) => b.commit.createdAt.localeCompare(a.commit.createdAt)) : graph!.rows
   const main = versions.data.currentVersionId
   const headId = shownVersion!
   // A plan runs on from where this conversation's work got to: the tip of the branch its latest change was made on.
@@ -1110,8 +1190,8 @@ function ProjectStudio({ game }: { game: Project }) {
   const activeGit = tasks.data.filter(item => item.kind === 'git' && (item.state === 'queued' || item.state === 'running' || item.id === failedFollow?.id))
 
   const refs = (commit: Commit) => <>
-    {commit.id === main && <span className="ref">main</span>}
-    {commit.branch && tips.has(commit.id) && <span className="ref draft">{commit.branch}</span>}
+    {commit.id === main && <span className="ref">{say('main', '正式版')}</span>}
+    {commit.branch && tips.has(commit.id) && <span className="ref draft">{say(commit.branch, '草稿')}</span>}
   </>
   const savedAt = [game.updatedAt, ...messages.data.map(item => item.createdAt), ...tasks.data.map(item => item.updatedAt),
     ...versions.data.commits.map(item => item.createdAt)].reduce((latest, at) => at > latest ? at : latest)
@@ -1168,7 +1248,7 @@ function ProjectStudio({ game }: { game: Project }) {
   // A file opens in its own pane, next to the conversation, so the author reads and edits it while talking.
   // turnAgent names who answered: the Agent, and the model its turn ran on when the Agent offers a choice of models.
   function turnAgent(message?: Message) {
-    if (!message) return 'Agent'
+    if (!message) return say('Agent', 'AI')
     const turn = tasks.data!.find(item => item.messageId === message.id)
     const agent = harnesses.data?.find(item => item.id === message.author.harnessId)?.agents.find(item => item.id === message.author.agentId)
     const model = agent?.options.find(option => option.category === 'model')
@@ -1192,20 +1272,20 @@ function ProjectStudio({ game }: { game: Project }) {
     const tip = !!commit.branch && tips.has(commit.id)
     const usable = commit.parents.length > 0 && commit.playable && !!agent && !task.isPending
     const actions: CommitAction[] = []
-    if (!commit.playable && agent) actions.push({ label: '重新构建', detail: '补上试玩产物', icon: <RotateCw size={15} />, run: () => task.mutate({ kind: 'rebuild', conversationId: conversation!, subjectId: commit.id, ...agent! }) })
+    if (!commit.playable && agent) actions.push({ label: say('重新构建', '重新生成'), detail: say('补上试玩产物', '生成后就能试玩'), icon: <RotateCw size={15} />, run: () => task.mutate({ kind: 'rebuild', conversationId: conversation!, subjectId: commit.id, ...agent! }) })
     if (commit.playable) actions.push({ label: '试玩这个版本', icon: <Gamepad2 size={15} />, run: () => { checkout(commit.id); focus('play') } })
-    if (commit.id !== main) actions.push({ label: '查看相对 main 的改动', icon: <FileDiff size={15} />, run: () => { checkout(commit.id); changesDialog.current!.showModal() } })
-    if (tip && !behind(commit) && !building) actions.push({ label: '合并到 main', detail: '满意了就合并', icon: <GitMerge size={15} />, run: () => merge.mutate(commit.id) })
-    if (tip && behind(commit) && usable) actions.push({ label: 'rebase 到 main', detail: '先接上 main 的新改动', icon: <GitPullRequestArrow size={15} />, run: () => gitTask('rebase', commit) })
+    if (commit.id !== main) actions.push({ label: say('查看相对 main 的改动', '查看和正式版的区别'), icon: <FileDiff size={15} />, run: () => { checkout(commit.id); changesDialog.current!.showModal() } })
+    if (tip && !behind(commit) && !building) actions.push({ label: say('合并到 main', '设为正式版'), detail: say('满意了就合并', '满意了就用这一版'), icon: simple ? <Check size={15} /> : <GitMerge size={15} />, run: () => merge.mutate(commit.id) })
+    if (tip && behind(commit) && usable) actions.push({ label: say('rebase 到 main', plainOperation.rebase), detail: say('先接上 main 的新改动', '之后才能设为正式版'), icon: <GitPullRequestArrow size={15} />, run: () => gitTask('rebase', commit) })
     if (tip && behind(commit)) actions.push({
-      label: '让 Agent 解决与 main 的冲突', icon: <Bot size={15} />,
+      label: say('让 Agent 解决与 main 的冲突', '让 AI 处理和正式版的冲突'), icon: <Bot size={15} />,
       run: () => handToAgent(`把分支 ${commit.branch}（最新提交 ${short(commit.id)}）接到最新的 main 上。遇到冲突时按两边各自的意图合并，保留双方的改动，改完运行一次构建确认能通过。`),
     })
-    if (usable && current.playable && !headLine.has(commit.id)) actions.push({ label: 'cherry-pick 到 HEAD', detail: short(headId), icon: <Cherry size={15} />, run: () => gitTask('cherry-pick', commit) })
-    if (usable && current.playable && headLine.has(commit.id)) actions.push({ label: '在 HEAD 上 revert', detail: short(headId), icon: <Undo2 size={15} />, run: () => gitTask('revert', commit) })
-    if (commit.playable) actions.push({ label: '下载这一版的成品', detail: 'zip，解压即玩', icon: <Download size={15} />, run: () => { location.href = buildUrl(id, commit.id) } })
-    actions.push({ label: '导出这一版的工程', detail: 'zip，可在别的创作室导入', icon: <FolderOutput size={15} />, run: () => { location.href = exportUrl(id, commit.id) } })
-    actions.push({ label: '复制提交号', icon: <Copy size={15} />, run: () => navigator.clipboard.writeText(commit.id) })
+    if (usable && current.playable && !headLine.has(commit.id)) actions.push({ label: say('cherry-pick 到 HEAD', '把这次修改用到当前版本'), detail: say(short(headId), ''), icon: <Cherry size={15} />, run: () => gitTask('cherry-pick', commit) })
+    if (usable && current.playable && headLine.has(commit.id)) actions.push({ label: say('在 HEAD 上 revert', '撤销这次修改'), detail: say(short(headId), '之后的修改会保留'), icon: <Undo2 size={15} />, run: () => gitTask('revert', commit) })
+    if (commit.playable) actions.push({ label: '下载这一版的成品', detail: say('zip，解压即玩', '压缩包'), icon: <Download size={15} />, run: () => { location.href = buildUrl(id, commit.id) } })
+    actions.push({ label: '导出这一版的工程', detail: say('zip，可在别的创作室导入', '可在别的创作室导入'), icon: <FolderOutput size={15} />, run: () => { location.href = exportUrl(id, commit.id) } })
+    if (!simple) actions.push({ label: '复制提交号', icon: <Copy size={15} />, run: () => navigator.clipboard.writeText(commit.id) })
     return actions
   }
   function focus(atom: AtomId) {
@@ -1224,8 +1304,8 @@ function ProjectStudio({ game }: { game: Project }) {
           data-tip={`${item.path}${item.dirty ? '（未保存）' : ''}${viewer || watched ? '' : '，双击改名，右键更多操作'}`}
           onContextMenu={viewer || watched ? undefined : event => { event.preventDefault(); setTabMenu({ x: event.clientX, y: event.clientY, path: item.path }) }}>
           {renamingTab?.path === item.path
-            ? <form className="file-tab-rename" onSubmit={event => { event.preventDefault(); renameTab() }}>
-              <input autoFocus value={renamingTab.name} aria-label="新文件名" disabled={tabChange.isPending} onBlur={() => setRenamingTab(undefined)}
+            ? <form className="file-tab-rename" onSubmit={event => { event.preventDefault(); if (!tabChange.isPending) renameTab() }}>
+              <input autoFocus value={renamingTab.name} aria-label="新文件名" readOnly={tabChange.isPending} onBlur={event => { if (document.hasFocus()) event.currentTarget.form!.requestSubmit() }}
                 onKeyDown={event => { if (event.key === 'Escape') setRenamingTab(undefined) }} onChange={event => setRenamingTab({ ...renamingTab, name: event.target.value })} />
             </form>
             : <button type="button" className="file-tab-name" aria-description={item.dirty ? '未保存' : undefined} onClick={() => showFile(item)}
@@ -1252,11 +1332,11 @@ function ProjectStudio({ game }: { game: Project }) {
       </>,
     },
     talk: {
-      title: '方案',
+      title: say('方案', '对话'),
       icon: <ListTodo size={16} />,
       extra: <><b className="pane-title">{conversations.data.find(item => item.id === conversation)?.title || '新对话'}</b>
 </>,
-      tip: `方案（${messages.data.length} 条消息）`,
+      tip: `${say('方案', '对话')}（${messages.data.length} 条消息）`,
       body: <>
         <div className="talk-wrap"><Rail list={talkLog} version={messages.data.length} />
         <SelectionMenu onQuote={text => setDraft({ id: Date.now(), text, append: true })}
@@ -1267,17 +1347,18 @@ function ProjectStudio({ game }: { game: Project }) {
             const list = event.currentTarget
             if (!watched) following.current = list.scrollHeight - list.scrollTop - list.clientHeight < followSlack
           }}>
-          <li className="entry idea" data-anchor={`idea:${conversation}`}>
+          {(game.description || (!messages.data.length && !starting)) && <li className="entry idea" data-anchor={`idea:${conversation}`}>
             <Time at={game.createdAt} />
             <span className="who">构想</span>
             <div className="entry-body">{game.description ? <p>{game.description}</p> : <p className="empty">还没有玩法构想，在下方说说想做什么。</p>}</div>
-          </li>
+          </li>}
           {timeline(messages.data).map(entry => {
             const covered = entry.id <= Math.max(0, ...messages.data.map(item => item.event?.kind === 'summary' ? item.event.coversUntil! : 0))
             if (entry.author.kind === 'system' && (entry.event!.kind === 'branch' || entry.event!.kind === 'commit' || entry.event!.kind === 'continue')) return null
             if (entry.author.kind === 'system') return <SystemRow key={entry.id} message={entry.id} open={!!expanded[`summary:${entry.id}`]} at={entry.createdAt} event={entry.event!} count={messages.data.filter(item => item.id <= (entry.event!.coversUntil ?? 0)).length} />
             const built = taskFor(entry)
             const replyTask = replyTaskFor(entry)
+            const question = (built ?? replyTask)?.question
             const calls = tasks.data.filter(item => item.messageId === entry.id).flatMap(item =>
               item.toolCalls.map(call => ({ ...call, anchor: `call:${item.id}:${call.toolCallId}` })))
             // A reply still being written has no actions yet; copying takes the text as its bubbles show it.
@@ -1309,7 +1390,7 @@ function ProjectStudio({ game }: { game: Project }) {
                     if (progressTip) checkout(progressTip)
                     send.mutate({ text: continuePrompt, attachments: [], base: progressTip ?? headId, picked: [], mode: 'agent' })
                   } : undefined} />}
-                {!entry.plan && !entry.text && !calls.length && (replyTask?.state === 'queued' || replyTask?.state === 'running') && <p className="entry-note"><Thinking /></p>}
+                {!entry.plan && !entry.text && !calls.length && (replyTask?.state === 'queued' || replyTask?.state === 'running') && <p className="entry-note"><Thinking step={simple ? simpleStep([]) : undefined} /></p>}
                 {entry.plan?.state === 'planning' && !entry.plan.entries.length && calls.length === 0 && !built && <p className="entry-note"><Thinking step="整理方案" /></p>}
                 {(entry.text || entry.parts?.some(part => part.trim())) && (entry.plan?.state === 'planning' ? <PlanStream text={entry.text} /> : bubbles(entry).map((part, index) => <Markdown key={index} className="bubble" anchor={`reply:${entry.id}:${index}`} text={part} />))}
                 {!entry.plan && replyTask?.state === 'failed' && <p className="error">回复失败：{replyTask.errorMessage}</p>}
@@ -1323,6 +1404,9 @@ function ProjectStudio({ game }: { game: Project }) {
                 {built?.state === 'failed' && !overflowed(built) && <p className="error">{built.errorMessage}</p>}
                 {built?.permission && <PermissionCard task={built} pending={answer.isPending}
                   onAnswer={optionId => answer.mutate({ requestId: built.permission!.requestId, optionId })} />}
+                {question && <QuestionCard key={question.requestId} questions={question.questions} pending={reply.isPending || viewer}
+                  onAnswer={answers => reply.mutate({ requestId: question.requestId, answers })} />}
+                {question && reply.isError && <p className="error">{reply.error.message}</p>}
               </>}
               </div>
               {entry.id !== pendingMessageId && !writing && <div className="entry-actions" data-anchor={`actions:${entry.id}`}>
@@ -1331,8 +1415,8 @@ function ProjectStudio({ game }: { game: Project }) {
                   <md-ripple aria-hidden="true" />{copiedMessage === entry.id ? <Check size={13} /> : <Copy size={13} />}
                 </button>}
                 {!viewer && <>
-                  <button type="button" className="icon-action small" aria-label="从这里分支" data-tip="从这里分支：新对话带着到这条为止的消息，原对话不变"
-                    disabled={branch.isPending} onClick={() => branch.mutate(entry.id)}><md-ripple aria-hidden="true" /><GitBranch size={13} /></button>
+                  <button type="button" className="icon-action small" aria-label={say('从这里分支', '从这里另开对话')} data-tip={say('从这里分支：新对话带着到这条为止的消息，原对话不变', '从这里另开对话，带上到这条为止的消息，原对话不变')}
+                    disabled={branch.isPending} onClick={() => branch.mutate(entry.id)}><md-ripple aria-hidden="true" />{simple ? <MessageSquarePlus size={13} /> : <GitBranch size={13} />}</button>
                   <ConversationShareButton projectId={id} conversation={conversation!} base={shareBase} />
                 </>}
               </div>}
@@ -1340,44 +1424,44 @@ function ProjectStudio({ game }: { game: Project }) {
           })}
           {looseRequests.map(item => <li key={`permission-${item.id}`} data-anchor={`permission:${item.id}`} className="entry agent">
             <Time at={item.updatedAt} />
-            <span className="who">git {item.operation}</span>
+            <span className="who">{operationLabel(item.operation!)}</span>
             <div className="entry-body"><PermissionCard task={item} pending={answer.isPending}
               onAnswer={optionId => answer.mutate({ requestId: item.permission!.requestId, optionId })} /></div>
           </li>)}
         </ol></div>
         {viewer && <p className="viewer-note">你现在是只读，可以看对话、版本、文件和试玩，不能修改。{shareToken() ? '登录后用协作链接打开，就能一起改。' : '想一起改，请项目管理员把你设为编辑。'}</p>}
         <SkillDialog dialog={skillDialog} projectId={id} />
-        {todo && <section className="todo-panel" aria-label="Todo">
-          <p className="todo-head"><ListTodo size={14} /><b>Todo</b><span className="faint">{todo.plan!.entries.filter(item => item.status === 'completed').length}/{todo.plan!.entries.length}</span></p>
+        {todo && <section className="todo-panel" aria-label={say('Todo', '任务清单')}>
+          <p className="todo-head"><ListTodo size={14} /><b>{say('Todo', '任务清单')}</b><span className="faint">{todo.plan!.entries.filter(item => item.status === 'completed').length}/{todo.plan!.entries.length}</span></p>
           <ol className="steps">{todo.plan!.entries.map((item, index) => <li key={item.content} data-status={item.status}>
             <span className="step-node">{index + 1}</span><span>{item.content}</span>
           </li>)}</ol>
         </section>}
         {askNotify && <p className="notify-ask" role="status">
-          <span>Agent 做完时用系统通知提醒你？切到别的窗口时也能知道。</span>
+          <span>{say('Agent', 'AI ')}做完时用系统通知提醒你？切到别的窗口时也能知道。</span>
           <button type="button" className="tool-button" onClick={() => answerNotify(true)}><md-ripple aria-hidden="true" />开启</button>
           <button type="button" className="file-link faint" onClick={() => answerNotify(false)}>不用了</button>
         </p>}
         <Composer key={localConversation} conversation={localConversation!} customSkills={customSkills.data ?? []} onManageSkills={() => skillDialog.current!.showModal()}
           usage={conversations.data.find(item => item.id === conversation)?.usage} inject={inject} onInjected={() => setInject([])} commands={[
-          { name: 'clear', description: '清空上下文，开一个全新的对话', run: () => startConversation.mutate(false) },
+          { name: 'clear', description: say('清空上下文，开一个全新的对话', '开一个全新的对话'), run: () => startConversation.mutate(false) },
           { name: 'new', description: '新对话，带上当前对话的摘要继续', run: () => startConversation.mutate(true) },
-          { name: 'compact', description: '压缩上下文，把较早的消息整理成摘要', run: () => compact.mutate() },
-          { name: 'agent', description: '切到 Agent 模式', run: () => chooseMode('agent') },
-          { name: 'plan', description: '切到计划模式', run: () => chooseMode('plan') },
+          { name: 'compact', description: say('压缩上下文，把较早的消息整理成摘要', '把较早的消息整理成摘要'), run: () => compact.mutate() },
+          { name: 'agent', description: say('切到 Agent 模式', '切到直接制作'), run: () => chooseMode('agent') },
+          { name: 'plan', description: say('切到计划模式', '切到先出方案'), run: () => chooseMode('plan') },
           { name: 'pick', description: '指哪改哪：在试玩画面里选元素、3D 对象或圈区域', run: () => { focus('play'); setPicking(true) } },
-          { name: 'changes', description: '查看当前分支相对 main 的改动', run: () => changesDialog.current!.showModal() },
+          { name: 'changes', description: say('查看当前分支相对 main 的改动', '查看当前版本和正式版的区别'), run: () => changesDialog.current!.showModal() },
           { name: 'play', description: '回到试玩画面并重新载入', run: () => { focus('play'); setRun(run + 1) } },
-          { name: 'history', description: '查看版本记录', run: () => focus('history') },
-          { name: 'terminal', description: '打开终端', run: () => focus('terminal') },
-          ...mergeable && !building ? [{ name: 'merge', description: `把 ${short(headId)} 合并到 main`, run: () => merge.mutate(headId) }] : [],
+          { name: 'history', description: say('查看版本记录', '查看历史记录'), run: () => focus('history') },
+          ...simple ? [] : [{ name: 'terminal', description: '打开终端', run: () => focus('terminal') }],
+          ...mergeable && !building ? [{ name: 'merge', description: say(`把 ${short(headId)} 合并到 main`, '把当前版本设为正式版'), run: () => merge.mutate(headId) }] : [],
           { name: 'publish', description: '让 AI 判断这个游戏适合发布到哪种托管', run: () => setDraft({ id: Date.now(), text: publishPrompt }) },
           { name: 'share', description: '发布给别人玩，可以选择带不带金手指', run: () => publishDialog.current!.showModal() },
         ]}
           header={<>{waiting.length > 0 && <QueueList items={waiting} paused={paused} busy={busy} pending={send.isPending} onPause={() => setPaused(!paused)} onSendNext={canSend ? sendQueued : undefined}
             editing={editingId} onEdit={editQueued} onCancelEdit={cancelEdit} onRemove={removeQueued} onMove={moveQueued} />}
           {branchChanges.length > 0 && hiddenChanges !== headId && <div className="change-bar">
-          <Pencil size={14} /><span className="change-count">{branchChanges.length} 个文件已修改 <span className="diff"><ins>+{branchChanges.reduce((sum, change) => sum + change.added, 0)}</ins> <del>−{branchChanges.reduce((sum, change) => sum + change.removed, 0)}</del></span></span>
+          <Pencil size={14} /><span className="change-count">{branchChanges.length} 个文件已修改 {!simple && <span className="diff"><ins>+{branchChanges.reduce((sum, change) => sum + change.added, 0)}</ins> <del>−{branchChanges.reduce((sum, change) => sum + change.removed, 0)}</del></span>}</span>
           <button type="button" className="file-link" onClick={() => changesDialog.current!.showModal()}>查看改动</button>
           <button type="button" className="icon-action small" aria-label="隐藏" data-tip="隐藏" onClick={() => setHiddenChanges(headId)}><md-ripple aria-hidden="true" /><X size={14} /></button>
           </div>}</>}
@@ -1386,7 +1470,7 @@ function ProjectStudio({ game }: { game: Project }) {
           onComment={(itemId, comment) => setPicked(list => list.map(item => item.id === itemId ? { ...item, comment } : item))}
           onRemovePicked={itemId => setPicked(list => list.filter(item => item.id !== itemId))}
           onStartPick={() => { focus('play'); setPicking(true) }}
-          skills={active?.agent.skills ?? []} imports={active?.agent.imports ?? []} ready={canSend} pending={send.isPending}
+          skills={active?.agent.skills ?? []} imports={active?.agent.imports ?? []} ready={canSend} blocker={blocker ?? (running.some(item => item.question) ? say('Agent 在等上面问题的回答，回答后才会继续。', 'AI 在等你回答上面的问题，回答后才会继续。') : undefined)} starting={starting} onStarted={started} pending={send.isPending}
           error={send.isError ? send.error.message : undefined}
           busy={busy} editing={editingId !== undefined} onStop={stopTurn} draft={draft} onDraftApplied={() => setDraft(undefined)}
           onSend={async (message, attachments) => {
@@ -1400,7 +1484,7 @@ function ProjectStudio({ game }: { game: Project }) {
             {active && <Picker label="权限" className="permission-picker" value={permissionMode!} onChange={choosePermission}
               groups={[{ label: '权限', options: permissionModes.map(mode => ({
                 value: mode, label: permissionLabel[mode], disabled: !allowedModes.includes(mode),
-                detail: allowedModes.includes(mode) ? permissionDetail[mode] : '后台未开放这个权限',
+                detail: allowedModes.includes(mode) ? permissionDetail(mode) : '后台未开放这个权限',
               })) }]}>
               <span data-tip={`权限：${permissionLabel[permissionMode!]}`}><ShieldCheck size={15} /></span>
             </Picker>}
@@ -1415,11 +1499,13 @@ function ProjectStudio({ game }: { game: Project }) {
       extra: <Picker label="切换版本" className="version-picker" value={headId} onChange={checkout} groups={[{
         options: rows.map(({ commit }) => ({
           value: commit.id, detail: commit.playable ? commit.message : `还不能玩，${commit.message}`,
-          label: <><span className="mono hash">{short(commit.id)}</span>{refs(commit)}</>,
+          label: <>{simple ? <Time at={commit.createdAt} format={day} /> : <span className="mono hash">{short(commit.id)}</span>}{refs(commit)}</>,
         })),
       }]}>
-        <span className="mono hash">{short(headId)}</span>
-        {current.branch && tips.has(current.id) && <span className="ref draft">{current.branch}</span>}
+        {simple ? refs(current) : <>
+          <span className="mono hash">{short(headId)}</span>
+          {current.branch && tips.has(current.id) && <span className="ref draft">{current.branch}</span>}
+        </>}
         <small>{current.message}</small>
       </Picker>,
       tools: <>
@@ -1457,9 +1543,10 @@ function ProjectStudio({ game }: { game: Project }) {
             { label: '发布给别人玩', icon: <Rocket size={15} />, run: () => publishDialog.current!.showModal() },
           ] },
         ]} />
-        <button type="button" className="icon-action primary" disabled={!mergeable || merge.isPending || !!building} onClick={() => merge.mutate(headId)}
-          aria-label="合并到 main" data-tip={behind(current) ? '落后 main，暂时不能合并。先在版本列表右键这个提交选 rebase：把 main 上别人的新改动接到这条分支前面，有冲突时交给 Agent 解决，然后再合并' : current.branch && !tips.has(current.id) ? '只能合并分支上最新的一版' : '合并到 main'}>
-          <md-ripple aria-hidden="true" /><GitMerge size={18} />
+        <button type="button" className="icon-action primary merge-button" disabled={!mergeable || merge.isPending || !!building} onClick={() => merge.mutate(headId)}
+          aria-label={say('合并到 main', '设为正式版')} data-tip={behind(current) ? say('落后 main，暂时不能合并。先在版本列表右键这个提交选 rebase：把 main 上别人的新改动接到这条分支前面，有冲突时交给 Agent 解决，然后再合并', '正式版后来又更新了，暂时不能替换。先在历史记录里右键这一版，选「同步正式版的更新」')
+            : current.branch && !tips.has(current.id) ? say('只能合并分支上最新的一版', '这份草稿有更新的一版，请用最新的一版') : say('合并到 main', '设为正式版')}>
+          <md-ripple aria-hidden="true" />{simple ? <Check size={18} /> : <GitMerge size={18} />}
         </button>
       </>,
       body: <>
@@ -1468,8 +1555,8 @@ function ProjectStudio({ game }: { game: Project }) {
           <button type="button" className="tool-button" onClick={() => merge.reset()}><md-ripple aria-hidden="true" />知道了</button>
         </p>}
         <div ref={stage} className="play-stage" data-status={building ? 'building' : 'done'} data-picking={picking || undefined}>
-          {building ? <p className="mono">#{building.id} {stateLabel[building.state]} → {building.branch}<Dots /></p>
-            : failedFollow ? <p className="mono">#{failedFollow.id} 失败：{failedFollow.errorMessage}</p>
+          {building ? simple ? <p>{stateLabel[building.state]}<Dots /></p> : <p className="mono">#{building.id} {stateLabel[building.state]} → {building.branch}<Dots /></p>
+            : failedFollow ? simple ? <p>没有做成：{failedFollow.errorMessage}</p> : <p className="mono">#{failedFollow.id} 失败：{failedFollow.errorMessage}</p>
               : current.playable ? <DeviceScreen device={device} landscape={landscape} viewport={viewport}>
                 <iframe key={`${headId}-${run}`} ref={frame} onLoad={event => watchGame(event.currentTarget)} className="play-frame" src={playUrl(id, headId)} title={`试玩 ${short(headId)}`} />
                 {picking && <PickLayer frame={frame} versionId={headId} onPick={pick} onCancel={() => { setPicking(false); live?.setPresence({ region: null }) }}
@@ -1478,32 +1565,32 @@ function ProjectStudio({ game }: { game: Project }) {
                   && <TargetBox key={item.id} box={targetBox(item.target)!} label={String(index + 1)} />)}
               </DeviceScreen>
                 : <div className="play-missing">
-                  <p>{rebuilding ? '正在重新构建这一版…' : '这一版还没有可试玩的产物，可能是上次构建或上传失败了。'}</p>
+                  <p>{rebuilding ? say('正在重新构建这一版…', '正在重新生成这一版…') : say('这一版还没有可试玩的产物，可能是上次构建或上传失败了。', '这一版还不能试玩，可能是上次没有生成成功。')}</p>
                   {rebuilding ? <Dots /> : <button type="button" className="tool-button" disabled={!agent || task.isPending}
-                    data-tip="照 opengamebox.yaml 的构建命令重新构建，不经过 Agent，也不产生新提交"
+                    data-tip={say('照 opengamebox.yaml 的构建命令重新构建，不经过 Agent，也不产生新提交', '再生成一次试玩内容，游戏不会改变')}
                     onClick={() => task.mutate({ kind: 'rebuild', conversationId: conversation!, subjectId: headId, ...agent! })}>
-                    <md-ripple aria-hidden="true" /><RotateCw size={15} />重新构建
+                    <md-ripple aria-hidden="true" /><RotateCw size={15} />{say('重新构建', '重新生成')}
                   </button>}
                   {task.isError && task.variables?.kind === 'rebuild' && <p className="error">{task.error.message}</p>}
-                  {lastRebuild?.state === 'failed' && <p className="error">上次重新构建失败：{lastRebuild.errorMessage}</p>}
+                  {lastRebuild?.state === 'failed' && <p className="error">{say('上次重新构建失败', '上次重新生成失败')}：{lastRebuild.errorMessage}</p>}
                 </div>}
         </div>
       </>,
     },
     history: {
-      title: '版本',
-      icon: <GitBranch size={16} />,
-      tip: `版本（${versions.data.commits.length} 个提交）`,
+      title: say('版本', '历史记录'),
+      icon: simple ? <History size={16} /> : <GitBranch size={16} />,
+      tip: say(`版本（${versions.data.commits.length} 个提交）`, `历史记录（${versions.data.commits.length} 条）`),
       body: <>
         {(activeGit.length > 0 || task.isError) && <ul className="task-strip">
           {activeGit.map(item => <li key={item.id}>
-            <span className="mono">git {operationLabel[item.operation!]} {short(item.subjectId!)}</span>
+            {simple ? <span>{operationLabel(item.operation!)}</span> : <span className="mono">{operationLabel(item.operation!)} {short(item.subjectId!)}</span>}
             <span className="badge" data-status={item.state}>{stateLabel[item.state]}</span>
             {item.errorMessage && <span className="error">{item.errorMessage}</span>}
           </li>)}
           {task.isError && task.variables?.kind === 'git' && <li><span className="error">{task.error.message}</span></li>}
         </ul>}
-        <ol className="git-log" data-area="history">{rows.map((row, index) => {
+        <ol className="git-log" data-area="history" data-plain={simple || undefined}>{rows.map((row, index) => {
           const { commit } = row
           const tip = tips.has(commit.id)
           const usable = commit.parents.length > 0 && commit.playable && !!agent && !task.isPending
@@ -1511,31 +1598,31 @@ function ProjectStudio({ game }: { game: Project }) {
             <button type="button" className="log-row" data-selected={commit.id === headId || undefined}
               onClick={() => checkout(commit.id)}>
               <md-ripple aria-hidden="true" />
-              <Graph row={row} top={index > 0} />
+              {!simple && <Graph row={row} top={index > 0} />}
               <span className="log-refs" data-anchor={`refs:${commit.id}`}>
-                <span className="mono hash">{short(commit.id)}</span>
-                {commit.id === headId && <span className="ref head">HEAD</span>}
-                {commit.id === main && <span className="ref">main</span>}
-                {commit.branch && tip && <span className="ref draft" data-tip={commit.branch}>{commit.branch}</span>}
-                {commit.branch && tip && behind(commit) && <span className="ref stale">落后 main</span>}
+                {!simple && <span className="mono hash">{short(commit.id)}</span>}
+                {commit.id === headId && <span className="ref head">{say('HEAD', '正在看')}</span>}
+                {commit.id === main && <span className="ref">{say('main', '正式版')}</span>}
+                {commit.branch && tip && <span className="ref draft" data-tip={simple ? undefined : commit.branch}>{say(commit.branch, '草稿')}</span>}
+                {commit.branch && tip && behind(commit) && <span className="ref stale">{say('落后 main', '正式版有更新')}</span>}
               </span>
               <span className="log-message" data-anchor={`commit-message:${commit.id}`}>{commit.message}</span>
               <span className="log-meta" data-anchor={`commit-meta:${commit.id}`}>
                 {commit.changedFiles.length > 0 && <ChangeSummary changes={commit.changedFiles} />}
-                <Time at={commit.createdAt} />
+                <Time at={commit.createdAt} format={simple ? day : clock} />
               </span>
             </button>
             <div className="log-actions">
-              {commit.branch && tip && behind(commit) && usable && <button type="button" className="icon-action small" aria-label="rebase"
-                data-tip={`rebase 到 main`} onClick={() => gitTask('rebase', commit)}><md-ripple aria-hidden="true" /><GitPullRequestArrow size={16} /></button>}
-              {usable && current.playable && !headLine.has(commit.id) && <button type="button" className="icon-action small" aria-label="cherry-pick"
-                data-tip={`cherry-pick 到 HEAD（${short(headId)}）`} onClick={() => gitTask('cherry-pick', commit)}><md-ripple aria-hidden="true" /><Cherry size={16} /></button>}
-              {usable && current.playable && headLine.has(commit.id) && <button type="button" className="icon-action small" aria-label="revert"
-                data-tip={`在 HEAD（${short(headId)}）上 revert`} onClick={() => gitTask('revert', commit)}><md-ripple aria-hidden="true" /><Undo2 size={16} /></button>}
+              {commit.branch && tip && behind(commit) && usable && <button type="button" className="icon-action small" aria-label={say('rebase', plainOperation.rebase)}
+                data-tip={say('rebase 到 main', plainOperation.rebase)} onClick={() => gitTask('rebase', commit)}><md-ripple aria-hidden="true" /><GitPullRequestArrow size={16} /></button>}
+              {usable && current.playable && !headLine.has(commit.id) && <button type="button" className="icon-action small" aria-label={say('cherry-pick', '把这次修改用到当前版本')}
+                data-tip={say(`cherry-pick 到 HEAD（${short(headId)}）`, '把这次修改用到当前版本')} onClick={() => gitTask('cherry-pick', commit)}><md-ripple aria-hidden="true" /><Cherry size={16} /></button>}
+              {usable && current.playable && headLine.has(commit.id) && <button type="button" className="icon-action small" aria-label={say('revert', '撤销这次修改')}
+                data-tip={say(`在 HEAD（${short(headId)}）上 revert`, '撤销这次修改，之后的修改会保留')} onClick={() => gitTask('revert', commit)}><md-ripple aria-hidden="true" /><Undo2 size={16} /></button>}
             </div>
           </li>
         })}</ol>
-        {commitMenu && <CommitMenu key={commitMenu.commit.id + commitMenu.x} at={commitMenu} title={`${short(commitMenu.commit.id)} ${commitMenu.commit.message}`}
+        {commitMenu && <CommitMenu key={commitMenu.commit.id + commitMenu.x} at={commitMenu} title={say(`${short(commitMenu.commit.id)} ${commitMenu.commit.message}`, commitMenu.commit.message)}
           actions={commitActions(commitMenu.commit)} onClose={() => setCommitMenu(undefined)}
           onNote={note => handToAgent(`关于版本 ${short(commitMenu.commit.id)}（${commitMenu.commit.message}）：${note}`)} />}
       </>,
@@ -1586,7 +1673,7 @@ function ProjectStudio({ game }: { game: Project }) {
       onAttach={paths => setInject(paths.map(path => ({ kind: 'file', versionId: headId, path })))} onTarget={path => pickFile(headId, path)} />
     <ShareDialog dialog={shareDialog} projectId={id} base={shareBase} />
     <GameSettings key={`${game.workDir}|${JSON.stringify(game.server)}`} dialog={settingsDialog} game={game} readOnly={viewer} admin={access.data?.role === 'admin'} />
-    <PublishDialog dialog={publishDialog} projectId={id} versionId={headId} playable={current.playable} admin={access.data?.role === 'admin'} base={shareBase} />
+    <PublishDialog dialog={publishDialog} projectId={id} name={game.name} versionId={headId} playable={current.playable} admin={access.data?.role === 'admin'} base={shareBase} />
     {live && <LiveCursors live={live} frame={frame} following={followPeer} overlay={overlay} preview={preview} />}
     <header className="project-head" data-atom="header">
       {editing ? <form className="title-form" onSubmit={rename}>
@@ -1596,22 +1683,22 @@ function ProjectStudio({ game }: { game: Project }) {
       </form> : <h1><button type="button" className="title-button" data-tip="点击修改游戏名" onClick={() => { setTitle(game.name); setEditing(true) }}>
         <md-ripple aria-hidden="true" />{game.name}
       </button></h1>}
-      <span className="mono faint">#{game.id}</span>
+      {!simple && <span className="mono faint">#{game.id}</span>}
       {live && !narrow && <PeerBar live={live} following={followPeer} onFollow={followAuthor} />}
       <span className="live" data-live={disconnected ? 'closed' : connection} role="status">
         {renameGame.isPending ? '正在保存…' : renameGame.isError ? `改名失败：${renameGame.error.message}`
           : disconnected ? <>上次保存于<Time at={savedAt} /></>
           : connection === 'open' ? unsaved ? '有文件未保存' : <>已保存<Time at={savedAt} /></> : connection === 'connecting' ? '正在连接…' : <>连接已断开，正在重连，上次保存于<Time at={savedAt} /></>}
       </span>
-      <button type="button" className="icon-action share-button" aria-label="游戏设置" data-tip="游戏设置" onClick={() => settingsDialog.current!.showModal()}>
+      {!simple && <button type="button" className="icon-action share-button" aria-label="游戏设置" data-tip="游戏设置" onClick={() => settingsDialog.current!.showModal()}>
         <md-ripple aria-hidden="true" /><Settings2 size={18} />
-      </button>
+      </button>}
       <button type="button" className="icon-action share-button" aria-label="分享" data-tip={viewer ? '成员' : '分享与成员'} onClick={() => shareDialog.current!.showModal()}>
         <md-ripple aria-hidden="true" /><Share2 size={18} />
       </button>
-      <span className="head-version">main <span key={main} className="mono">{short(main)}</span></span>
+      {!simple && <span className="head-version">main <span key={main} className="mono">{short(main)}</span></span>}
       <button type="button" className="icon-action reset-layout" aria-label="重置布局" data-tip="重置布局"
-        onClick={() => setWorkspace({ layout: defaultLayout, atom: 'talk' })}><md-ripple aria-hidden="true" /><LayoutDashboard size={18} /></button>
+        onClick={() => setWorkspace({ layout: defaultLayout(simple), atom: 'talk' })}><md-ripple aria-hidden="true" /><LayoutDashboard size={18} /></button>
     </header>
     <Workspace atoms={atoms} state={watched ?? workspace} narrow={narrow} following={!!watched} onChange={changeWorkspace}>
       {(sidebar === 'files' || sidebar === 'conversations') && <Sidebar section={sidebar} expanded={expanded} onClose={() => setWorkspace({ ...workspace, sidebar: undefined, browsing: false })}

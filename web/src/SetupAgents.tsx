@@ -5,12 +5,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bot, ChevronDown, Download, Info, KeyRound, Plus, Server, SquareTerminal, Trash2, X } from 'lucide-react'
 import { createDeployKey, createHarnessToken, getSetup, harnessesKey, installGVisor, setupKey, tunnelQuery } from './api'
 import { BuildDetails } from './BuildDetails'
-import { Choice, CopyLine } from './controls'
+import { AcpFields, AgentNotes, NoAgents } from './AgentNotes'
+import { Choice, CommandInput, CopyLine } from './controls'
 import { Picker } from './Picker'
 import { RemoteAccess } from './RemoteAccess'
 import { coreOrigin, loopback, privateNetwork, publicAddress } from './address'
 import { TunnelPrompt } from './TunnelPrompt'
 import type { AgentPreset, GVisorStatus, Harness, Sandbox, SetupAgent, SetupHarness } from './api'
+import { say, useSimple } from './simple'
 
 const presets: Record<AgentPreset, { label: string; command: string[] }> = {
   codex: { label: 'Codex', command: ['npx', '-y', '@agentclientprotocol/codex-acp@2.12.1'] },
@@ -33,6 +35,14 @@ const newAgent = (preset: AgentPreset): SetupAgent => ({
   id: preset === 'custom' ? '' : preset, name: presets[preset].label, preset, command: presets[preset].command,
   sandbox: 'local', permission: 'allow', modes: presetModes[preset],
 })
+
+// Simple mode adds a custom Agent by its command alone. With JSON plans it needs no modes picked.
+// ids are the Agents of the Harness, saved or not, so a new one does not show the state of a removed one.
+const simpleAgent = (ids: string[]): SetupAgent => {
+  let number = 1
+  while (ids.includes(`acp-${number}`)) number++
+  return { ...newAgent('custom'), id: `acp-${number}`, name: '', planFormat: 'json' }
+}
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return <label className="field"><span>{label}</span>{children}</label>
@@ -58,20 +68,23 @@ export function agentStatus(harness: Harness | undefined, id: string) {
   const error = harness?.probeErrors?.[id]
   const ready = !!harness?.online && !harness.probing && !!live
   const warning = live?.modelWarning
-  const label = !harness ? '正在读取' : !harness.registered ? '等待注册' : !harness.online ? '等待 runner 启动'
-    : harness.probing ? '探测中' : error ? '探测失败' : warning ? '部分模型不可用' : ready ? '已就绪' : '尚未探测'
-  return { live, ready, label, error, warning }
+  const label = !harness ? '正在读取' : !harness.registered ? say('等待注册', '未连接') : !harness.online ? say('等待 runner 启动', '未连接')
+    : harness.probing ? say('探测中', '检查中') : error ? say('探测失败', '暂时用不了') : warning ? say('部分模型不可用', '已就绪') : ready ? '已就绪' : say('尚未探测', '保存后检查')
+  const dot = error ? 'failed' : warning ? say('warning', 'open') : ready ? 'open' : undefined
+  return { live, ready, label, error, warning, dot }
 }
 
-function AgentCard({ agent, status, harnessId, sandboxes, gvisor, onChange, onRemove }: {
+function AgentCard({ agent, status, platform, harnessId, sandboxes, gvisor, onChange, onRemove }: {
   agent: SetupAgent
   status: ReturnType<typeof agentStatus>
+  platform?: string
   harnessId: string
   sandboxes: Sandbox[]
   gvisor?: GVisorStatus
   onChange: (agent: SetupAgent) => void
   onRemove: () => void
 }) {
+  const simple = useSimple()
   const { live } = status
   const modes = live?.modes ?? []
   const [open, setOpen] = useState(agent.preset === 'custom' && !agent.modes.plan)
@@ -87,11 +100,23 @@ function AgentCard({ agent, status, harnessId, sandboxes, gvisor, onChange, onRe
     }
     onChange({ ...agent, sandbox, remote: sandbox === 'remote' ? agent.remote ?? { host: '', port: 22, user: '', workDir: '~/opengamebox' } : undefined })
   }
+  const notes = <AgentNotes agent={agent} status={status} platform={platform} />
+  if (simple) return <>
+    <div className="agent-row">
+      <Bot size={16} /><b>{agent.name || '其他 AI'}</b>
+      <span className="live-dot" data-live={status.dot}>{status.label}</span>
+      <button type="button" className="icon-action small" aria-label="移除" data-tip="移除，不会卸载软件" onClick={onRemove}>
+        <md-ripple aria-hidden="true" /><Trash2 size={14} />
+      </button>
+    </div>
+    {agent.preset === 'custom' && !live && <AcpFields agent={agent} failed={!!status.error} field={Field} onChange={onChange} />}
+    {notes}
+  </>
   return <><details className="agent-card" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>
       <Bot size={16} /><b>{agent.name || '未命名 Agent'}</b>
       <span className="chip">{sandboxLabel[agent.sandbox]}</span>
-      <span className="live-dot" data-live={status.ready ? 'open' : undefined}>{status.label}</span>
+      <span className="live-dot" data-live={status.dot}>{status.label}</span>
       <button type="button" className="icon-action small" aria-label="删除 Agent" data-tip="删除 Agent" onClick={event => { event.preventDefault(); onRemove() }}>
         <md-ripple aria-hidden="true" /><Trash2 size={14} />
       </button>
@@ -101,9 +126,9 @@ function AgentCard({ agent, status, harnessId, sandboxes, gvisor, onChange, onRe
       <Row label="Agent"><Choice label="Agent" value={agent.preset} onChange={preset => onChange({ ...newAgent(preset), sandbox: preset === 'custom' ? 'local' : agent.sandbox })}
         options={(Object.keys(presets) as AgentPreset[]).map(key => ({ value: key, label: presets[key].label }))} /></Row>
       {agent.preset === 'custom' && <div className="setup-row">
-        <Field label="ID"><input value={agent.id} required pattern="[a-z0-9-]+" onChange={event => onChange({ ...agent, id: event.target.value })} /></Field>
-        <Field label="ACP 启动命令"><input className="mono" required value={agent.command.join(' ')} placeholder="npx -y your-acp-adapter"
-          onChange={event => onChange({ ...agent, command: event.target.value.split(' ').filter(Boolean) })} /></Field>
+        <Field label="ID"><input value={agent.id} required pattern="[a-z0-9\-]+" onChange={event => onChange({ ...agent, id: event.target.value })} /></Field>
+        <Field label="ACP 启动命令"><CommandInput required value={agent.command} placeholder="npx -y your-acp-adapter"
+          onChange={command => onChange({ ...agent, command })} /></Field>
       </div>}
       <Row label="名称"><input className="inline-input" value={agent.name} required onChange={event => onChange({ ...agent, name: event.target.value })} /></Row>
       <Row label="运行环境"><Choice label="运行环境" value={agent.sandbox} onChange={choose} options={[
@@ -130,22 +155,26 @@ function AgentCard({ agent, status, harnessId, sandboxes, gvisor, onChange, onRe
     </div>
     <SandboxDialog dialog={missing} sandbox={wanted} harnessId={harnessId} gvisor={gvisor} />
   </details>
-    {status.error && <p className="error probe-error">{status.error}</p>}
-    {status.warning && <p className="runner-note">{status.warning}可在对话框中选择其他可用模型。</p>}
+    {notes}
   </>
 }
 
-export function HarnessStep({ harnesses, live, localRunner, showBuild, onChange }: {
+export function HarnessStep({ harnesses, live, localRunner, showBuild, action, onChange }: {
   harnesses: SetupHarness[]
   live: Harness[]
   localRunner: string
   showBuild?: boolean
+  action?: ReactNode
   onChange: (harnesses: SetupHarness[]) => void
 }) {
+  const simple = useSimple()
   const update = (index: number, value: SetupHarness) => onChange(harnesses.map((item, at) => at === index ? value : item))
   return <>
-    <h2>Agent 与 Harness</h2>
-    <p className="faint">在 Agent 所在的机器上注册并启动 runner。连接后，只有通过探测的 Agent 才能接收制作任务。</p>
+    <h2>{say('Agent 与 Harness', 'AI 助手')}</h2>
+    <div className="harness-intro">
+      <p className="faint">{say('在 Agent 所在的机器上注册并启动 runner。连接后，只有通过探测的 Agent 才能接收制作任务。', '挑一个帮你做游戏的 AI，显示「已就绪」就能用了。')}</p>
+      {action}
+    </div>
     {harnesses.map((harness, index) => {
       const status = live.find(item => item.id === harness.id)
       // Agents installed on the Harness's machine that this Harness does not run yet.
@@ -153,35 +182,39 @@ export function HarnessStep({ harnesses, live, localRunner, showBuild, onChange 
       return <section key={index} className="harness-card">
         <header>
           <Server size={16} />
-          <input className="inline-input title" value={harness.name} required placeholder="Harness 名称" aria-label="Harness 名称"
-            onChange={event => update(index, { ...harness, name: event.target.value })} />
+          {simple ? <b>{harness.id === localRunner ? '创作室所在的电脑' : harness.name}</b>
+            : <input className="inline-input title" value={harness.name} required placeholder="Harness 名称" aria-label="Harness 名称"
+              onChange={event => update(index, { ...harness, name: event.target.value })} />}
           {status?.scope && <span className="chip">{scopeLabel[status.scope.kind]}</span>}
-          <span className="live-dot" data-live={status?.online ? 'open' : undefined}>{status?.online ? status.platform : status?.registered ? '已注册，离线' : status ? '未注册' : '正在读取'}</span>
-          {harness.id !== localRunner && <button type="button" className="icon-action small" aria-label="删除 Harness" data-tip="删除 Harness" onClick={() => onChange(harnesses.filter((_, at) => at !== index))}>
+          {simple ? <span className="live-dot" data-live={status?.online ? 'open' : undefined}>{!status ? '正在读取' : status.online ? '已连接' : '未连接'}</span>
+            : <span className="live-dot" data-live={status?.online ? 'open' : undefined}>{status?.online ? status.platform : status?.registered ? '已注册，离线' : status ? '未注册' : '正在读取'}</span>}
+          {harness.id !== localRunner && !simple && <button type="button" className="icon-action small" aria-label="删除 Harness" data-tip="删除 Harness" onClick={() => onChange(harnesses.filter((_, at) => at !== index))}>
             <md-ripple aria-hidden="true" /><Trash2 size={14} />
           </button>}
         </header>
-        {showBuild && status?.build && <BuildDetails build={status.build} />}
-        {status && !status.online && (status.registered
+        {showBuild && !simple && status?.build && <BuildDetails build={status.build} />}
+        {status && !status.online && (simple ? <p className="faint">这台电脑没有连接。重新连接需要切换到专业模式。</p> : status.registered
           ? <RunnerStart />
           : <RegisterCommand id={harness.id} harnesses={harnesses} onChange={onChange} />)}
-        {status?.online && !status.probing && !status.agents.length && <p className="register-hint runner-note">runner 已连接，尚无就绪的 Agent。</p>}
-        {harness.agents.map((agent, at) => <AgentCard key={at} agent={agent} status={agentStatus(status, agent.id)} harnessId={harness.id} sandboxes={status?.sandboxes ?? ['local']} gvisor={status?.gvisor}
+        {status?.online && !harness.agents.length && (found.length
+          ? <p className="register-hint faint">{say('还没有启用 Agent，制作任务和终端暂时不能用。', '还没有启用 AI。不启用也能继续，只是暂时不能让 AI 帮你做游戏。')}</p>
+          : <NoAgents platform={status.platform} />)}
+        {harness.agents.map((agent, at) => <AgentCard key={at} agent={agent} status={agentStatus(status, agent.id)} platform={status?.platform} harnessId={harness.id} sandboxes={status?.sandboxes ?? ['local']} gvisor={status?.gvisor}
           onChange={value => update(index, { ...harness, agents: harness.agents.map((item, i) => i === at ? value : item) })}
           onRemove={() => update(index, { ...harness, agents: harness.agents.filter((_, i) => i !== at) })} />)}
-        {found.length > 0 && <div className="found-agents">
-          <span>这台机器上已安装</span>
-          {found.map(preset => <button key={preset} type="button" className="tool-button" data-tip={`添加 ${presets[preset].label}`}
+        <div className="found-agents">
+          {found.length > 0 && <div><span>{say('这台机器上已安装', '这台电脑上已安装，点一下启用')}</span>{found.map(preset => <button key={preset} type="button" className="tool-button" data-tip={`添加 ${presets[preset].label}`}
             onClick={() => update(index, { ...harness, agents: [...harness.agents, newAgent(preset)] })}>
             <md-ripple aria-hidden="true" /><Plus size={14} />{presets[preset].label}
-          </button>)}
-        </div>}
-        <button type="button" className="add-button" onClick={() => update(index, { ...harness, agents: [...harness.agents, newAgent('codex')] })}>
-          <md-ripple aria-hidden="true" /><Plus size={14} />添加 Agent
-        </button>
+          </button>)}</div>}
+          <button type="button" className="add-button" onClick={() => update(index, { ...harness, agents: [...harness.agents, simple ? simpleAgent([...harness.agents, ...status?.agents ?? []].map(agent => agent.id).concat(Object.keys(status?.probeErrors ?? {}))) : newAgent('codex')] })}>
+            <md-ripple aria-hidden="true" /><Plus size={16} />{say('添加 Agent', '添加其他 AI（ACP）')}
+          </button>
+        </div>
       </section>
     })}
-    <RegisterCommand harnesses={harnesses} onChange={onChange} />
+    {harnesses.length === 0 && <p>{say('还没有注册 runner，Agent 没有地方运行。', '还没有连接能运行 AI 的电脑，所以暂时不能让 AI 做游戏。可以现在连接一台，也可以先跳过，之后到「管理后台」里添加。')}</p>}
+    {(!simple || harnesses.length === 0) && <RegisterCommand harnesses={harnesses} onChange={onChange} />}
   </>
 }
 
@@ -367,13 +400,22 @@ function RunnerInstructions({ token, hint, id }: { token: string; hint: string; 
   </>
 }
 
+// RegisterPrompt says what a registered machine will work for, next to the button that issues its command.
+function RegisterPrompt({ title, note, pending, onIssue }: { title?: string; note: string; pending: boolean; onIssue: () => void }) {
+  return <div className="register-prompt">
+    <div>{title && <b>{title}</b>}<small>{note}</small></div>
+    <button type="button" className="tool-button" disabled={pending} onClick={onIssue}>
+      <md-ripple aria-hidden="true" /><SquareTerminal size={16} />{pending ? '正在生成…' : '生成注册命令'}
+    </button>
+  </div>
+}
+
 // ScopedRunner gives a one-time command that registers a runner for the author, an org or a project.
-export function ScopedRunner({ hint, issue }: { hint: string; issue: () => Promise<{ token: string }> }) {
+export function ScopedRunner({ title, note, hint, issue }: { title?: string; note: string; hint: string; issue: () => Promise<{ token: string }> }) {
   const token = useMutation({ mutationFn: issue })
   return <div className="register-command">
-    {token.data ? <RunnerInstructions token={token.data.token} hint={hint} /> : <button type="button" className="tool-button" disabled={token.isPending} onClick={() => token.mutate()}>
-      <md-ripple aria-hidden="true" /><SquareTerminal size={14} />{token.isPending ? '正在生成…' : '生成注册命令'}
-    </button>}
+    {token.data ? <RunnerInstructions token={token.data.token} hint={hint} />
+      : <RegisterPrompt title={title} note={note} pending={token.isPending} onIssue={() => token.mutate()} />}
     {token.isError && <p className="error">{token.error.message}</p>}
   </div>
 }
@@ -400,9 +442,9 @@ function RegisterCommand({ id, harnesses, onChange }: { id?: string; harnesses: 
     {issue.data ? <RunnerInstructions id={id} token={issue.data.token} hint={id
       ? '命令只能用一次。请在原机器上执行，保留已配置的 Agent。'
       : '命令只能注册一台机器，注册的 runner 供整个实例使用。'} />
-      : <button type="button" className="tool-button" disabled={issue.isPending} onClick={() => issue.mutate()}>
-      <md-ripple aria-hidden="true" /><SquareTerminal size={14} />{issue.isPending ? '正在生成…' : id ? '生成注册命令' : '用命令注册 Harness'}
-    </button>}
+      : <RegisterPrompt pending={issue.isPending} onIssue={() => issue.mutate()} {...id
+        ? { title: '等待这台机器注册', note: '在原机器上运行命令，已配置的 Agent 会保留。' }
+        : { title: say('连接一台机器', '连接一台电脑'), note: say('在要连接的机器上运行一条命令，注册的 runner 供整个实例使用。', '在装有 AI 的那台电脑上运行一条命令。') }} />}
     {issue.isError && <p className="error">{issue.error.message}</p>}
     {setup.isError && <p className="error">{setup.error.message}</p>}
   </div>

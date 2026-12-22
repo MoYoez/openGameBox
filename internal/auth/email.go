@@ -11,13 +11,7 @@ import (
 
 const gravatarURL = "https://www.gravatar.com/avatar/%x?s=160&d=identicon"
 
-// The auth-local plugin stores each password under user:<subject>.
-const localProvider = "local"
-const localPlugin = "auth-local"
-const localKeyPrefix = "user:"
-
 // NormalizeEmail trims and lowercases an address with one @ and a dotted domain.
-// auth-local applies the same rule.
 func NormalizeEmail(input string) (string, bool) {
 	email := strings.ToLower(strings.TrimSpace(input))
 	local, domain, _ := strings.Cut(email, "@")
@@ -25,6 +19,20 @@ func NormalizeEmail(input string) (string, bool) {
 	valid := local != "" && trimmed == domain && strings.Contains(domain, ".") &&
 		!strings.Contains(domain, "@") && !strings.ContainsFunc(email, unicode.IsSpace)
 	return email, valid
+}
+
+// localSubject returns what a local account signs in with, and its email. The subject is
+// the email, or the display name when there is none. Signing in reads a value in email
+// form as an email, so a display name in that form becomes the email.
+func localSubject(name, input string) (subject, email string, valid bool) {
+	if strings.TrimSpace(input) != "" {
+		email, valid = NormalizeEmail(input)
+		return email, email, valid
+	}
+	if email, valid = NormalizeEmail(name); valid {
+		return email, email, true
+	}
+	return name, "", true
 }
 
 func optional(value string) *string {
@@ -47,37 +55,39 @@ func (s *Service) updateMe(c *gin.Context) {
 		api.Abort(c, nameRequired)
 		return
 	}
-	email, valid := NormalizeEmail(in.Email)
+	subject, email, valid := localSubject(name, in.Email)
 	if !valid {
-		api.Abort(c, EmailInvalid)
+		api.Abort(c, emailInvalid)
 		return
 	}
 	author := Current(c)
 	err := s.DB.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
-		var taken int64
-		err := tx.Model(&Author{}).Where("email = ? AND id <> ?", email, author.ID).Count(&taken).Error
-		if err != nil {
-			return err
-		}
-		var claimed int64
-		err = tx.Model(&Identity{}).Where("provider = ? AND subject = ? AND author_id <> ?", localProvider, email, author.ID).Count(&claimed).Error
-		if err != nil {
-			return err
-		}
-		if taken+claimed > 0 {
-			return EmailTaken
+		if email != "" {
+			var taken int64
+			err := tx.Model(&Author{}).Where("email = ? AND id <> ?", email, author.ID).Count(&taken).Error
+			if err != nil {
+				return err
+			}
+			var claimed int64
+			err = tx.Model(&Identity{}).Where("provider = ? AND subject = ? AND author_id <> ?", localProvider, email, author.ID).Count(&claimed).Error
+			if err != nil {
+				return err
+			}
+			if taken+claimed > 0 {
+				return emailTaken
+			}
 		}
 		var local Identity
 		found := tx.Where("author_id = ? AND provider = ?", author.ID, localProvider).Limit(1).Find(&local)
 		if found.Error != nil {
 			return found.Error
 		}
-		if found.RowsAffected == 1 && local.Subject != email {
-			if err = moveLocalAccount(tx, local, email); err != nil {
+		if found.RowsAffected == 1 && local.Subject != subject {
+			if err := moveLocalAccount(tx, local, subject); err != nil {
 				return err
 			}
 		}
-		if err = tx.Model(&author).Updates(map[string]any{"name": name, "email": email}).Error; err != nil {
+		if err := tx.Model(&author).Updates(map[string]any{"name": name, "email": optional(email)}).Error; err != nil {
 			return err
 		}
 		return tx.Take(&author, "id = ?", author.ID).Error
@@ -89,26 +99,22 @@ func (s *Service) updateMe(c *gin.Context) {
 	s.profile(c, author)
 }
 
-// The local identity and its stored password follow the author's email.
-func moveLocalAccount(tx *gorm.DB, local Identity, email string) error {
-	data := tx.Table("plugin_data").Where("plugin = ?", localPlugin)
-	var stored int64
-	if err := data.Session(&gorm.Session{}).Where("key = ?", localKeyPrefix+email).Count(&stored).Error; err != nil {
+// The local identity follows the author's email, or the name when there is no email.
+func moveLocalAccount(tx *gorm.DB, local Identity, subject string) error {
+	if err := subjectFree(tx, subject); err != nil {
 		return err
 	}
-	if stored > 0 {
-		return EmailTaken
-	}
-	if err := data.Session(&gorm.Session{}).Where("key = ?", localKeyPrefix+local.Subject).Update("key", localKeyPrefix+email).Error; err != nil {
-		return err
-	}
-	return tx.Model(&local).Update("subject", email).Error
+	return tx.Model(&local).Update("subject", subject).Error
 }
 
-// Local accounts made before email sign-in used a username as subject. A username in
-// email form becomes the normalized email. Any other username stays the subject and
+// MigrateLocal brings local accounts of earlier versions up to date.
+// Accounts without an email use a name as subject. A name in
+// email form becomes the normalized email. Any other name stays the subject and
 // can still sign in; its author has no email.
 func MigrateLocal(db *gorm.DB) error {
+	if err := adoptPluginPasswords(db); err != nil {
+		return err
+	}
 	var locals []Identity
 	if err := db.Where("provider = ?", localProvider).Find(&locals).Error; err != nil {
 		return err

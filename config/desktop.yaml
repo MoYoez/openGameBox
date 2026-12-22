@@ -7,8 +7,9 @@ projectTemplate: ./template
 harnesses:
   - { id: desktop, name: 本机 }
 localRunner: desktop
+# 账号密码登录始终可用。registration 为 false 时，新账号只能由管理员添加。
+registration: true
 plugins:
-  auth-local: { config: { registration: true } }
   ~auth-github:
     allowedHosts: [github.com, api.github.com]
     config: {}

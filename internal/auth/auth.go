@@ -34,6 +34,8 @@ type Identity struct {
 	AuthorID uint64 `gorm:"not null;index"`
 	Provider string `gorm:"not null;uniqueIndex:provider_subject"`
 	Subject  string `gorm:"not null;uniqueIndex:provider_subject"`
+	// PasswordHash is set for local accounts only, as an Argon2id PHC string.
+	PasswordHash []byte
 }
 type Session struct {
 	Token     string `gorm:"primaryKey"`
@@ -59,19 +61,23 @@ const sessionMaxAge = 400 * 24 * 60 * 60
 const authorKey = "ogb.author"
 
 var nameRequired = api.Problem{Status: 400, Message: "显示名称不能为空。"}
-var EmailInvalid = api.Problem{Status: 400, Message: "请填写有效的邮箱。"}
-var EmailTaken = api.Problem{Status: 409, Message: "这个邮箱已经注册。"}
+var emailInvalid = api.Problem{Status: 400, Message: "请填写有效的邮箱。"}
+var emailTaken = api.Problem{Status: 409, Message: "这个邮箱已经注册。"}
+var nameTaken = api.Problem{Status: 409, Message: "已有账号用这个名称登录，请换一个名称或填写邮箱。"}
 
 var noSession = api.Problem{Status: 401, Message: "请先登录创作室。"}
 var registrationClosed = api.Problem{Status: 403, Message: "实例还没设置完成，暂不开放注册。"}
 
 type Service struct {
-	DB      *gorm.DB
+	DB *gorm.DB
+	// Entries are the login entries of the loaded plugins; the password login is always there.
 	Entries []Entry
 	DataDir string
 	// SetupDone opens self-registration, so only the administrator gets in while the instance is being set up.
 	SetupDone atomic.Bool
-	avatarMu  sync.Mutex
+	// Registration is the administrator's choice whether visitors may create an account themselves.
+	Registration atomic.Bool
+	avatarMu     sync.Mutex
 }
 
 // RequireSetupDone guards registration routes until setup completes.
@@ -115,14 +121,6 @@ func NewSession(db *gorm.DB, id uint64) (string, error) {
 func SetSession(c *gin.Context, token string) {
 	c.SetSameSite(http.SameSiteLaxMode)
 	c.SetCookie(cookieName, token, sessionMaxAge, "/", "", false, true)
-}
-func CreateAuthor(tx *gorm.DB, provider, subject, name, email string, admin bool) (Author, error) {
-	a := Author{Name: name, Email: optional(email), Admin: admin}
-	if err := tx.Create(&a).Error; err != nil {
-		return a, err
-	}
-	err := tx.Create(&Identity{AuthorID: a.ID, Provider: provider, Subject: subject}).Error
-	return a, err
 }
 
 // email is the provider's verified address, or empty when it has none.
@@ -177,17 +175,15 @@ func (s *Service) Register(v1 *gin.RouterGroup) {
 	routes := v1.Group("/auth")
 	v1.GET("/authors", s.Require, s.listAuthors)
 	s.registerAdmin(v1)
+	s.registerLocal(routes)
 	routes.PUT("/me/avatar", s.Require, s.uploadAvatar)
 	v1.GET("/authors/:authorId/avatar", s.Require, s.avatar)
 	routes.GET("/entries", func(c *gin.Context) {
-		if s.SetupDone.Load() {
-			api.Success(c, 200, s.Entries)
-			return
-		}
-		entries := make([]Entry, len(s.Entries))
-		for i, e := range s.Entries {
-			e.RegisterURL = ""
-			entries[i] = e
+		entries := append([]Entry{s.localEntry()}, s.Entries...)
+		if !s.SetupDone.Load() {
+			for i := range entries {
+				entries[i].RegisterURL = ""
+			}
 		}
 		api.Success(c, 200, entries)
 	})

@@ -6,6 +6,7 @@ import { Pencil, Plus, Trash2 } from 'lucide-react'
 import { deleteSkill, listSkills, saveSkill, skillsKey } from './api'
 import type { CustomSkill, SkillScope } from './api'
 import { Choice } from './controls'
+import { useSay } from './simple'
 
 export const scopeLabel: Record<SkillScope, string> = { project: '本项目', account: '我的账号' }
 
@@ -16,6 +17,7 @@ const empty: Draft = { scope: 'project', name: '', description: '', prompt: '' }
 export function SkillDialog({ dialog, projectId }: { dialog: RefObject<HTMLDialogElement | null>; projectId: string }) {
   const client = useQueryClient()
   const skills = useQuery({ queryKey: skillsKey(projectId), queryFn: () => listSkills(projectId) })
+  const say = useSay()
   const [draft, setDraft] = useState<Draft>()
   const save = useMutation({
     mutationFn: (skill: Draft) => saveSkill(projectId, skill),
@@ -30,8 +32,8 @@ export function SkillDialog({ dialog, projectId }: { dialog: RefObject<HTMLDialo
   return <dialog ref={dialog} className="profile-dialog skill-dialog" aria-labelledby="skill-title" onClose={() => setDraft(undefined)}
     onClick={event => { if (event.target === event.currentTarget) close() }}>
     <div className="menu-head">
-      <h2 id="skill-title">Skill</h2>
-      <span className="faint">输入 / 调用，同名时覆盖内置指令和 Agent 的 Skill</span>
+      <h2 id="skill-title">{say('Skill', '常用指令')}</h2>
+      <span className="faint">{say('输入 / 调用，同名时覆盖内置指令和 Agent 的 Skill', '在输入框里输入 / 就能选用')}</span>
       <button type="button" className="icon-button" aria-label="关闭" onClick={close}><md-ripple aria-hidden="true" /><span className="cross" /></button>
     </div>
     <div className="skill-body">
@@ -47,7 +49,7 @@ export function SkillDialog({ dialog, projectId }: { dialog: RefObject<HTMLDialo
         <label className="field"><span>说明</span>
           <input value={draft.description} placeholder="在指令菜单里显示" onChange={event => setDraft({ ...draft, description: event.target.value })} />
         </label>
-        <label className="field"><span>提示词</span>
+        <label className="field"><span>{say('提示词', '内容')}</span>
           <textarea required className="words-input" rows={6} value={draft.prompt} placeholder="调用时放进输入框，可以发送前再改"
             onChange={event => setDraft({ ...draft, prompt: event.target.value })} />
         </label>
@@ -57,7 +59,7 @@ export function SkillDialog({ dialog, projectId }: { dialog: RefObject<HTMLDialo
           <button type="submit" className="tool-button primary" disabled={save.isPending}><md-ripple aria-hidden="true" />保存</button>
         </div>
       </form> : <>
-        {skills.data?.length === 0 && <p className="faint skill-empty">还没有 Skill。把常用的要求存成 Skill，之后输入 / 就能调用。</p>}
+        {skills.data?.length === 0 && <p className="faint skill-empty">{say('还没有 Skill。把常用的要求存成 Skill，之后输入 / 就能调用。', '还没有常用指令。把常用的要求存下来，之后输入 / 就能选用。')}</p>}
         <ul className="skill-list">{skills.data?.map(skill => <li key={skill.id}>
           <b className="mono">/{skill.name}</b>
           <span className="chip">{scopeLabel[skill.scope]}</span>
@@ -68,7 +70,7 @@ export function SkillDialog({ dialog, projectId }: { dialog: RefObject<HTMLDialo
           </button>
         </li>)}</ul>
         {remove.isError && <p className="error">{remove.error.message}</p>}
-        <button type="button" className="tool-button skill-add" onClick={() => setDraft(empty)}><md-ripple aria-hidden="true" /><Plus size={15} />新建 Skill</button>
+        <button type="button" className="tool-button skill-add" onClick={() => setDraft(empty)}><md-ripple aria-hidden="true" /><Plus size={15} />{say('新建 Skill', '新建常用指令')}</button>
       </>}
     </div>
   </dialog>

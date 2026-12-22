@@ -20,9 +20,8 @@ pluginDir: /app/plugins
 projectTemplate: /app/template
 harnesses:
   - { id: local-dev, name: 本机 Harness }
+registration: true
 plugins:
-  auth-local:
-    config: { registration: true }
   auth-github:
     allowedHosts: [github.com, api.github.com]
     config: { clientId: "...", clientSecret: "..." }
@@ -37,6 +36,7 @@ plugins:
 | `pluginDir` | 存放 `<插件名>.wasm` 的目录。 |
 | `projectTemplate` | 新项目初始提交的模板目录，格式见第 5 节。 |
 | `harnesses` | 允许连入的 Harness，`id` 唯一，`name` 用于展示。 |
+| `registration` | 必填布尔值，是否开放自助注册，见 12.1。 |
 | `plugins` | 键为插件名，前缀 `~` 表示跳过不加载。`config` 原样交给插件，`allowedHosts` 是该插件的出站 HTTP 白名单。 |
 
 ```go
@@ -231,6 +231,7 @@ type Task struct {
 	ResultVersionID string       `json:"resultVersionId,omitempty"`
 	ErrorMessage    string       `json:"errorMessage,omitempty"`
 	Permission      *Permission  `json:"permission" gorm:"serializer:json"` // 等待作者批准的请求，同一时刻至多一个
+	Question        *Question    `json:"question" gorm:"serializer:json"`   // Agent 正在等作者回答的问题，见 15.26
 	CreatedAt       time.Time    `json:"createdAt"`
 	UpdatedAt       time.Time    `json:"updatedAt"`
 }
@@ -296,8 +297,10 @@ type PermissionOption struct {
 `POST /v1/projects/{id}/messages`：作者发一条消息，`mode` 决定 Agent 怎么处理。
 
 ```json
-{"text":"断桥太宽，想加一个二段跳。","mode":"plan","attachments":[],"harnessId":"local-dev","agentId":"claude","baseVersionId":"4c5d6e7…"}
+{"text":"断桥太宽，想加一个二段跳。","mode":"plan","attachments":[],"harnessId":"local-dev","agentId":"claude","baseVersionId":"4c5d6e7…","plain":false}
 ```
+
+`plain` 为 true 表示作者在用简易模式，`target` 任务的请求体同样可带，省略时为 false。主核心把它存在任务上，派发时写入 `Assignment.input.plain`，Harness 据此要求 Agent 用大白话回复，并把还是一整句想法的游戏名改短。确认方案后的 `build` 和压缩后自动继续的任务沿用原任务的值。
 
 主核心在一个事务里写入作者消息、Agent 回复消息（`replyToId` 指向作者消息）和一个任务，然后把任务派给 Harness。附件的处理见第 11.2 节。
 
@@ -454,11 +457,13 @@ Harness 推送时使用 `git push --force-with-lease=refs/heads/<branch>:<expect
 
 插件路由的调用方式：宿主把请求编码为 `{"method","path","query":{…},"headers":{…},"body":"<base64>"}` 传给登记的导出函数，函数返回 `{"status":302,"headers":{"Location":"/"},"body":"<base64>"}`，宿主按此写出 HTTP 响应。插件路由的响应不套用 `status/message/data` 格式。
 
+账号密码登录不是插件，内置在 `internal/auth/local.go`，见 12 和 12.1。
+
 首批插件放在 `plugins/<名字>/`，每个是一个 Rust crate，使用 `extism-pdk`，编译目标为 `wasm32-unknown-unknown`：
 
 | 插件 | 路由 | 要点 |
 | --- | --- | --- |
-| `auth-local` | `POST /register`、`POST /login` | 表单字段为 `username`、`password`，前端以 `application/x-www-form-urlencoded` 提交。Argon2id 哈希存到 `store` 的 `user:<username>` 键下，`subject` 取 `username`。成功返回 302 到 `/`；账号已存在返回 409，账号或密码不对返回 401，错误响应用 `{"status","message","data":null}`，前端直接显示 `message`。 |
+
 | `auth-github` | `GET /start`、`GET /callback` | 授权码流程。`state` 存在 `store` 的 `state:<值>` 键下，回调时校验后删除。用 `GET https://api.github.com/user` 返回的 `id` 作为 `subject`。 |
 | `auth-oidc` | `GET /start`、`GET /callback` | 读取 `{issuer}/.well-known/openid-configuration`，走授权码加 PKCE 流程，`code_verifier` 与 `state` 一起存在 `store` 里。校验 ID Token 的签名、`iss`、`aud` 和 `exp`，以 `sub` 作为 `subject`。 |
 
@@ -597,7 +602,8 @@ ACP 推送的 `session/update` 原样作为 `task.update` 转给主核心。
 | `golang.org/x/net/websocket` | 浏览器事件和 Harness 连接 | 主核心、Harness |
 | `github.com/coder/acp-go-sdk` | ACP Client | Harness |
 | `git` 命令 | 仓库操作和 smart HTTP | 主核心镜像（alpine）、Harness 所在机器 |
-| `extism-pdk`、`argon2` 等 crate | 登录插件 | `plugins/` |
+| `extism-pdk` 等 crate | 登录插件 | `plugins/` |
+| `golang.org/x/crypto/argon2` | 账号密码登录的密码哈希 | 主核心 |
 | `github.com/aymanbagabas/go-pty` | 作者终端的伪终端（pty、ConPTY） | Harness |
 | `@xterm/xterm`、`@xterm/addon-fit` | 终端模拟器 | 前端 |
 | `runsc`、`podman` | 隔离运行 | Harness 所在机器，仅 `sandbox: isolated` 需要 |
@@ -608,7 +614,7 @@ ACP 推送的 `session/update` 原样作为 `task.update` 转给主核心。
 | 步骤 | 交付 | 验收 |
 | --- | --- | --- |
 | 1. 配置与仓库 | 扩展设置，建项目时初始化仓库，`/play`，`GET /versions`，`PUT /current-version` | 新建项目后能玩到初始工程。手动在仓库里造一个 draft 分支，接口能列出它并合并；用落后的分支合并时返回 409。 |
-| 2. 身份与插件 | `internal/auth`、`internal/plugin`，以及三个登录插件 | 三种方式都能登录，`/auth/me` 返回作者，退出后返回 401。在 YAML 里给 `auth-github` 加上 `~` 前缀并重启后，`/auth/entries` 只剩两个入口。 |
+| 2. 身份与插件 | `internal/auth`、`internal/plugin`，以及两个登录插件 | 三种方式都能登录，`/auth/me` 返回作者，退出后返回 401。在 YAML 里给 `auth-github` 加上 `~` 前缀并重启后，`/auth/entries` 只剩两个入口。 |
 | 3. 消息与任务 | `internal/collab`、`/events`、Harness 连接与派发 | 用一个按协议回放固定数据的假 Harness，跑通 plan → ready → build → succeeded，页面能收到事件。断开 Harness 后，运行中的任务变为 `failed`。 |
 | 4. Harness | `cmd/harness`，含 ACP、两种运行方式和三种权限策略 | 对应 PLAN 第三阶段的验收场景：只出方案时不改文件，制作后能试玩并合并，gVisor 下宿主机除 Agent 凭据目录外不留残留，`ask` 策略下作者批准后任务继续，rebase、cherry-pick、revert 不调用 Agent。 |
 
@@ -785,12 +791,14 @@ Harness 断开时，它名下 `running` 的终端都改为 `exited`，`exitCode`
 
 `Author` 模型增加 `AvatarPath string` 和 `UpdatedAt`。
 
-`auth-local` 插件增加两条需要登录的路由，并登记到登录入口：`ctx_login_entry` 增加 `passwordPath` 和 `createPath`，`/v1/auth/entries` 返回 `passwordUrl` 和 `createUrl`。
+账号密码登录内置在主核心，路由在 `/v1/auth/local` 下，字段以 `application/x-www-form-urlencoded` 提交，响应用统一的 `status/message/data` 格式。`/v1/auth/entries` 的第一项始终是它，`plugin` 和 `id` 都是 `local`，带 `url`、`passwordUrl`、`createUrl`，开放注册时另有 `registerUrl`。密码以 Argon2id 哈希（PHC 字符串）存在 `Identity.PasswordHash`。插件的 `ctx_login_entry` 也可以用 `passwordPath` 登记改密路由。
 
 | 路由 | 表单字段 | 说明 |
 | --- | --- | --- |
+| `POST /login` | `email`（邮箱或名称）、`password` | 成功返回 200 并签发会话 Cookie。 |
+| `POST /register` | `name`、`password`、可选 `email` | 成功返回 201 并签发会话 Cookie。 |
 | `POST /password` | `current`、`next` | 修改当前作者的本地密码。当前密码不对返回 401 `当前密码不正确。`。 |
-| `POST /users` | `email`、`password`、可选 `name` | 实例管理员创建本地账号，不切换当前会话。非实例管理员返回 403，账号已存在返回 409。 |
+| `POST /users` | `name`、`password`、可选 `email` | 实例管理员创建本地账号，不切换当前会话。非实例管理员返回 403，账号已存在返回 409。 |
 
 插件需要知道当前请求是谁，宿主新增 `auth_current` 宿主函数，返回 `{"authorId","identities":[{"provider","subject"}]}`，没有会话时插件路由由宿主直接返回 401。前端只在当前作者有 `provider=local` 的身份时显示「修改密码」。
 
@@ -798,12 +806,14 @@ Harness 断开时，它名下 `running` 的终端都改为 `exited`，`exitCode`
 
 本地账号改为用邮箱注册和登录，不再使用用户名。
 
-- `auth-local` 的表单字段：`POST /register` 为 `name`、`email`、`password`；`POST /login` 为 `email`、`password`；`POST /users` 见上表，`name` 去首尾空白后为空时取邮箱 `@` 前的部分。`subject` 取规范化后的邮箱（去掉首尾空白并转为小写），存储键为 `user:<邮箱>`。邮箱格式不对返回 400 `请填写有效的邮箱。`，已注册返回 409 `这个邮箱已经注册。`，登录失败返回 401 `邮箱或密码不正确。`。
-- `auth-local` 的 `config.registration` 为必填布尔值。为 `false` 时插件不登记 `POST /register`，登录入口不带 `registerUrl`，新账号只能由管理员通过 `POST /users` 添加。前端在「实例设置」里用「开放注册」开关修改，保存后重启实例生效。
-- 设置向导完成前一律不开放注册：`GET /v1/auth/entries` 不返回 `registerUrl`，插件登记的注册路由返回 403 `实例还没设置完成，暂不开放注册。`。这样管理员停在向导中途时，别人进不来也不会注册成普通成员后卡在「请用实例管理员账号继续设置」。
+- 表单字段见上表。`subject` 取规范化后的邮箱（去掉首尾空白并转为小写）。邮箱格式不对返回 400 `请填写有效的邮箱。`，已注册返回 409 `这个邮箱已经注册。`，登录失败返回 401 `登录名或密码不正确。没有填邮箱的账号请用名称登录。`。
+- **没有邮箱的本地账号**：设置向导里的管理员、`POST /register` 和 `POST /users` 的邮箱都可以为空，这时 `subject` 取名称（去首尾空白），`Author.email` 为 `null`，用名称登录；名称本身是邮箱格式时按邮箱处理。`POST /login` 的 `email` 字段接受邮箱或名称。名称已被别的账号用来登录时返回 409 `已有账号用这个名称登录，请换一个名称或填写邮箱。`。
+- 实例设置的 `registration` 为必填布尔值，`GET`、`PUT /v1/setup` 的 `settings` 里同名。为 `false` 时登录入口不带 `registerUrl`，`POST /register` 返回 403 `创作室没有开放注册，请联系管理员添加账号。`，新账号只能由管理员通过 `POST /users` 添加。前端在「实例设置」里用「开放注册」开关修改，保存后立即生效。
+- 从插件版升级：启动时把 `plugin_data` 里 `auth-local` 的密码移到对应身份，把 `plugins.auth-local.config.registration` 移到顶层 `registration`，并删除原记录。升级后的数据不能再给旧版本使用。
+- 设置向导完成前一律不开放注册：`GET /v1/auth/entries` 不返回 `registerUrl`，注册路由返回 403 `实例还没设置完成，暂不开放注册。`。这样管理员停在向导中途时，别人进不来也不会注册成普通成员后卡在「请用实例管理员账号继续设置」。
 - `POST /v1/setup/admin` 的请求体改为 `{"name","email","password"}`。
 - `Author` 增加 `Email *string`（JSON 为 `email`，外部登录拿不到邮箱时为 `null`）。GitHub 和 OIDC 登录时，取提供方返回的已验证邮箱。
-- `PATCH /v1/auth/me` 的请求体改为 `{"name","email"}`。改邮箱时同步更新该作者 `local` 身份的 `subject` 和存储键，新邮箱已被别人使用时返回 409。
+- `PATCH /v1/auth/me` 的请求体改为 `{"name","email"}`。`email` 可为空。邮箱或名称变化时同步更新该作者 `local` 身份的 `subject`：有邮箱取邮箱，没有取名称。新邮箱已被别人使用，或新名称已是别人的登录名时返回 409。
 - `avatarUrl`：作者上传过头像时返回上传的地址；否则有邮箱时返回 `https://www.gravatar.com/avatar/<sha256(规范化邮箱)>?s=160&d=identicon`；都没有时为 `null`。主核心只拼地址，不访问 Gravatar，图片由浏览器直接加载。
 
 ## 13. 试玩公开链接（ngrok / cloudflared）
@@ -857,6 +867,7 @@ tunnel:
 | --- | --- | --- |
 | `GET /install.sh` | 无 | macOS / Linux 用 `curl -fsSL` 拉取并交给 `sh -s --`，按 `uname` 选择系统和架构。 |
 | `GET /install.ps1` | 无 | Windows PowerShell 用 `curl.exe -fsSL` 拉取脚本，按 `OSArchitecture` 选择架构。 |
+| `GET /install.md` | 无 | 安装教程，也是一份 Skill（`SKILL.md`）。能操作电脑的 AI 按页面上复制的一句话读取它，检查并装好 Node.js、AI 和 cloudflared；只能聊天的 AI 由页面复制全文。 |
 
 两个脚本随主核心嵌入，走 runner 要连接的同一根地址。脚本按 `--release <标签>` 直接从 GitHub Release 下载平台包，或按 `--run <运行 ID>` 经 `nightly.link` 下载同次构建的外层 ZIP，再取出平台包。支持 amd64 和 arm64。程序解压到用户目录下的 `.opengamebox/bin`，不修改 `PATH`。脚本执行 `register`，成功后才执行 `run`，在前台运行。注册令牌只传给 `register`，不放进脚本或包的下载地址；令牌范围和单次使用规则见 14.10、14.11。
 
@@ -961,8 +972,8 @@ opengamebox-runner run   # 读 register 写的 runner.yaml，见 14.10
 | --- | --- | --- |
 | `GET /v1/setup` | 无 | 返回 `{"completed","hasAdmin","localCore","settings"}`。只读 `localCore` 为同机 runner 的 `http://127.0.0.1:<监听端口>`。`settings` 为 `{"plugins":{"auth-github":{"enabled","config":{…}}},"harnesses":[{"id","name","agents":[{"id","name","preset","command","sandbox","permission","modes":{"plan","execute"}}]}],"tunnel":…}`，取自当前实例设置。`tunnel` 为 `{"provider":"quick"}`、`{"provider":"cloudflared"|"ngrok","command","publicUrl"}` 或 `null`；全新实例默认 `{"provider":"quick"}`。 |
 | `PUT /v1/setup?probe=1` | 管理员会话 | 保存设置并让在线 runner 重新探测，即使 Agent 配置没变。普通保存只下发有变化的 Agent 配置。 |
-| `POST /v1/setup/admin` | 无，仅 `hasAdmin=false` 时可用，否则 409 | 请求体 `{"name","email","password"}`。通过 `auth-local` 建本地账号，作者名用 `name`，标记为管理员，签发会话 Cookie，返回 201 和作者。 |
-| `PUT /v1/setup` | 管理员会话 | 请求体即 `settings`。写回实例设置的 YAML：`plugins` 里 `enabled=false` 的插件名加 `~` 前缀保留配置；`auth-local` 始终启用。Harness 登记立即生效（`GET /v1/harnesses` 马上反映），插件在主核心重启后生效；隧道设置有变化时立即停掉原隧道并启动新的，启动失败时设置不保存、原来的隧道继续运行，返回 502 `公开链接没能启动，设置没有保存：<原因>`，找不到程序时原因为 `这台机器上找不到 <程序>，先安装它并加入 PATH`。隧道启动不了（包括主核心启动时）或运行中自行退出都不让主核心退出，主核心记下原因，`GET /v1/tunnel` 返回 502；隧道设置没变时 `PUT /v1/setup` 不会重启它，重新连接用 `POST /v1/setup/tunnel`。返回 200 和最新状态。 |
+| `POST /v1/setup/admin` | 无，仅 `hasAdmin=false` 时可用，否则 409 | 请求体 `{"name","email","password"}`，`email` 可为空，见 12.1。建本地账号，作者名用 `name`，标记为管理员，签发会话 Cookie，返回 201 和作者。 |
+| `PUT /v1/setup` | 管理员会话 | 请求体即 `settings`。写回实例设置的 YAML：`plugins` 里 `enabled=false` 的插件名加 `~` 前缀保留配置。`registration` 立即生效，Harness 登记立即生效（`GET /v1/harnesses` 马上反映），插件在主核心重启后生效；隧道设置有变化时立即停掉原隧道并启动新的，启动失败时设置不保存、原来的隧道继续运行，返回 502 `公开链接没能启动，设置没有保存：<原因>`，找不到程序时原因为 `这台机器上找不到 <程序>，先安装它并加入 PATH`。隧道启动不了（包括主核心启动时）或运行中自行退出都不让主核心退出，主核心记下原因，`GET /v1/tunnel` 返回 502；隧道设置没变时 `PUT /v1/setup` 不会重启它，重新连接用 `POST /v1/setup/tunnel`。返回 200 和最新状态。 |
 | `POST /v1/setup/complete` | 管理员会话 | 设置 `completed=true`，返回 200 和最新状态。 |
 | `POST /v1/setup/harness-tokens` | 管理员会话 | 生成一次性注册令牌（14.10），返回 201 和 `{"token"}`。 |
 | `POST /v1/harness-registrations` | 注册令牌 | `opengamebox-runner register` 注册 runner（14.10），返回 201 和 `{"id","key"}`。 |
@@ -1009,10 +1020,10 @@ Agent 的 `sandbox` 取值扩展为四种，向导第三步用分段选项选择
 
 | id | name | description | 内容 |
 | --- | --- | --- | --- |
-| `threejs` | Three.js 3D | 3D 场景、相机和光照，适合探索与动作类 | Vite + three，一个可旋转的场景和第一人称移动示例 |
-| `2d` | 2D 游戏 | Canvas 渲染的平台跳跃示例，带键盘操作 | 原生 Canvas，角色、平台、碰撞和计分 |
-| `galgame` | 互动叙事 | 对话、立绘和分支选项，适合视觉小说 | 原生 HTML，剧本用 JSON 描述，支持选项分支和存档 |
-| `blank` | 空白模板 | 只有一个 canvas，从零开始 | 一个全屏 canvas 和构建脚本 |
+| `threejs` | 3D 游戏 | 用 Three.js 做的立体场景，适合探索和动作玩法 | Vite + three，一个可旋转的场景和第一人称移动示例 |
+| `2d` | 2D 游戏 | 平面小游戏，自带一个跳台示例，用键盘操作 | 原生 Canvas，角色、平台、碰撞和计分 |
+| `galgame` | 互动叙事 | 看对话、做选择的故事游戏，带人物立绘和分支选项 | 原生 HTML，剧本用 JSON 描述，支持选项分支和存档 |
+| `blank` | 空白模板 | 一张空白画面，从零开始做 | 一个全屏 canvas 和构建脚本 |
 
 - 所有模板都渲染到单个 canvas（指哪改哪截图依赖这一点），`opengamebox.yaml` 的 `build` 和 `output` 规则同 5.2。
 - `GET /v1/templates` 返回 `[{"id","name","description"}]`，按上表顺序排列。
@@ -1348,7 +1359,7 @@ Harness 只在 Agent 初始化时声明 `promptCapabilities.image` 才发送图�
   - POST /v1/orgs {name}：创建者成为组织管理员。
   - PATCH、DELETE /v1/orgs/{orgId}：改名、删除，只有组织管理员能做。删除组织时，项目保留，只是不再属于这个组织。
   - GET /v1/orgs/{orgId}/members：组织成员都能看。PUT /v1/orgs/{orgId}/members/{authorId} {role} 添加已有账号或改角色，账号不存在返回 404。DELETE 移出。只有组织管理员能做，并且至少保留一位管理员。组织项目页也有「组织成员」入口，不要求实例管理权限。
-  - 「成员」可按名称、邮箱和组织搜索，按实例权限筛选。实例管理员可在「成员」或「组织」创建账号，前端确认密码后调用 `auth-local` 的 `createUrl`，再按本地身份取得作者 ID，按需调用入组接口。入组失败明确告知账号已创建，继续添加时不重复创建。
+  - 「成员」可按名称、邮箱和组织搜索，按实例权限筛选。实例管理员可在「成员」或「组织」创建账号，前端确认密码后调用登录入口的 `createUrl`，再按本地身份取得作者 ID，按需调用入组接口。入组失败明确告知账号已创建，继续添加时不重复创建。
   - PUT /v1/projects/{id}/org {orgId|null}：调用者必须是项目管理员；把项目放进某个组织时，还必须是这个组织的编辑或管理员。
 - 实例账号管理（只有实例管理员）：PUT /v1/authors/{id}/admin {admin}，DELETE /v1/authors/{id}，两者都返回最新的作者列表。不能删除自己，也不能去掉最后一位实例管理员。删除某组织唯一管理员的账号返回 409。删除账号时一并删除会话、登录身份、项目成员和组织成员记录，写过的消息保留。
 - 跟随：`presence.view.overlay` 标记 `changes`、`plan`、`settings`、`share` 或 `publish` 弹窗；`plan` 是正在审阅的方案消息 ID，`changeFile` 是改动列表选中的文件路径。`preview` 标识已发消息的附件、批注或当前版本的游戏属性面板。省略相应字段时关闭弹层。光标层在浏览器顶层。文件在工作区组件中打开，不再使用 `file` 弹窗。
@@ -1377,6 +1388,7 @@ Agent 用一组 MCP 工具在创作室里做作者能做的事，读写项目，
 - **读工具**：`get_game`、`list_versions`、`list_files`、`read_file`、`compare_versions`、`get_game_config`、`list_conversations`、`read_conversation`、`list_assets`、`list_skills`、`list_publications`、`inspect_game`。
 - **写工具**：`rename_game`、`set_work_dir`、`rename_conversation`、`pin_conversation`、`delete_conversation`、`merge_to_main`、`switch_view`、`save_asset`、`delete_asset`、`save_skill`、`delete_skill`、`publish_version`、`unpublish`。每次调用先按这一轮的权限模式决定（全部允许、规则、自动审核、询问，同 15.7），`merge_to_main` 和 `switch_view` 不论模式都先问作者；被拒绝时工具返回「作者没有允许……」。Agent 自己对这些工具发的 ACP 权限请求（标题或名称里带 `opengamebox`）直接放行，避免问两次。
 - **门禁**：`report_work`，见 15.12，只在 build、target 里提供。
+- **问作者**：`ask_author`，见 15.26，只读的轮次也提供。
 - **看游戏内部**：`inspect_game` 调 `POST /v1/projects/{id}/game-inspections`（编辑者）。主核心向这个项目打开着的页面推 `game.inspect`，最多等 15 秒；没有打开的页面返回 409，没人回答返回 504。页面在试玩面板里有游戏时，向 iframe 发 `inspect`，bridge 回答 `{title,size,canvas,properties,cheats,state,logs,screenshot}`，页面加上 `versionId` 经 `POST /v1/projects/{id}/game-inspections/{requestId}` 交回，先到的为准。bridge 记最近 200 条控制台输出和报错，`screenshot` 是第一个 canvas 的 PNG（base64），`state` 是游戏用 `openGameBox.inspect(() => ({…}))` 公开的状态。工具把截图作为 MCP `image` 内容返回，其余作为文本。
 - 提示词告诉 Agent 有这些工具，工程文件仍直接在工作目录里改，并让它用 `openGameBox.inspect` 公开关键运行状态。
 
@@ -1394,7 +1406,7 @@ Agent 用一组 MCP 工具在创作室里做作者能做的事，读写项目，
 
 - `GET /v1/projects/{id}/versions/{versionId}/build`，项目成员（含只读），返回这一版试玩产物的 zip，文件名为「游戏名-短提交号-成品.zip」。`index.html` 注入和试玩时相同的 bridge（不含 15.25 的点选脚本），包里不带 `.js.map`、`.css.map`，所以游戏里的 `properties()`、`cheat()` 离开创作室也能运行，取声明的默认值。解压后用任意静态服务器打开 `index.html` 即可。没有试玩产物时返回 409 `这一版还没有试玩构建，构建完成后才能下载成品。`。前端在提交菜单「下载这一版的成品」和发布对话框「下载成品」。
 
-- `GET /v1/projects/{id}/versions/{versionId}/export`，项目成员（含只读），返回这一版全部文件的 zip（`git archive --format=zip`），文件名为「游戏名-短提交号.zip」。前端在版本列表的提交菜单里「导出这一版的工程」，发布对话框里「导出工程」。
+- `GET /v1/projects/{id}/versions/{versionId}/export`，项目成员（含只读），返回这一版全部文件的 zip（`git archive --format=zip`），文件名为「游戏名-短提交号-工程.zip」。前端在版本列表的提交菜单里「导出这一版的工程」，发布对话框里「导出工程」。
 - `POST /v1/projects/import`，登录作者，multipart：`file` 为 zip，`name` 可选。zip 的根目录或唯一的顶层文件夹里要有 `opengamebox.yaml`，不能带 `.git`，路径必须在工程内，否则 400。新游戏的首个提交「导入的工程」即 zip 里的文件。如果包含 `output/index.html`，用 `output` 目录作为试玩产物。只含源码的工程也能导入，首版 `playable=false`，在试玩区点「重新构建」生成产物（见 15.17）。游戏名依次取表单的 `name`、zip 文件名（去掉导出时加的「-短提交号」）、`opengamebox.yaml` 的 `name`，构想取 `description`。导入者成为管理员，返回 201 和 `Detail`。前端在首页模板下方和「我的游戏」标题旁「导入工程」。
 - 对话、方案、素材库和成员不随工程导出，只有版本里的文件。
 
@@ -1424,6 +1436,29 @@ type SourceLine struct { Path string; Line, Column int; Code string; Built bool 
 
 `object.type` 为空或 `chain` 为空时返回 400。
 
+### 15.26 Agent 问作者
+
+Agent 差作者的一两个选择时，用创作室工具 `ask_author` 提一到四个问题，任务保持 `running`，得到回答后在同一个会话里接着做。所有 Agent 走同一条路，不依赖 ACP 的 `elicitation`（DeepSeek Harness 不支持）。
+
+- **不在工具里等**：Agent 给工具调用的时间很短（DeepSeek Harness 是 60 秒），所以工具立即返回，让 Agent 结束这次输出。Harness 在 `session/prompt` 返回后发 `question.request`，收到回答再发一次 `session/prompt`，内容是问题和回答。
+- **帧**：`question.request`（Harness → 主核心）`{"taskId","question"}`，写入任务的 `question` 并推送 `task.updated`；`question.answer`（主核心 → Harness）`{"taskId","requestId","answers"}`。
+- **接口**：`POST /v1/projects/{id}/questions/{requestId}`（编辑者），请求体 `{"answers":["像素风",""]}`，与 `questions` 一一对应，空串表示由 Agent 决定；多选的几项和作者自己写的话由前端用「；」连成一条。返回 200 和任务。`requestId` 不是当前的问题或条数不符时返回 409。
+- **记录**：主核心把问答作为引用写进这条回复，build、target 写在 `parts` 里单独一段，推送 `message.updated`。
+- 等待期间作者可以照常停止任务；任务结束时清空 `question`。
+
+```go
+type Question struct {
+	RequestID string         `json:"requestId"`
+	Questions []QuestionItem `json:"questions"`
+}
+type QuestionItem struct {
+	Question string           `json:"question"`
+	Multiple bool             `json:"multiple,omitempty"` // 可以多选
+	Options  []QuestionOption `json:"options"`            // 空数组表示只能自己写
+}
+type QuestionOption struct { Label, Description string }
+```
+
 以下目标算作未适配。照常提交，Harness 在提示词里写明缺什么，让 Agent 先完成作者的要求，并允许为这些目标做适配改造：
 
 | 情况 | 怎么判断 | 给 Agent 的说明 |
@@ -1438,7 +1473,14 @@ type SourceLine struct { Path string; Line, Column int; Code string; Built bool 
 
 | 日期 | 变更 | 涉及章节 |
 | --- | --- | --- |
+| 2026-12-23 | 账号密码登录内置到主核心，去掉 `auth-local` 插件：路由改到 `/v1/auth/local`，登录和注册成功返回 200、201，不再 302；`registration` 移到实例设置顶层，修改立即生效 | 1、6、12、12.1、14.5 |
+| 2026-12-23 | 注册和管理员添加账号时邮箱可为空，没有邮箱的账号用名称登录；`POST /users` 的 `name` 改为必填 | 12、12.1 |
+| 2026-12-23 | Agent 可以在一轮中途问作者：工具 `ask_author`，帧 `question.request`、`question.answer`，`Task` 增加 `question`，新增 `POST /v1/projects/{id}/questions/{requestId}` | 3、15.22、15.26 |
+| 2026-12-23 | 导出工程的文件名改为「游戏名-短提交号-工程.zip」 | 15.24 |
+| 2026-12-23 | 发消息和 `target` 任务的请求体增加 `plain`，简易模式下 Agent 用大白话回复 | 4.4 |
+| 2026-12-23 | 设置向导里管理员的邮箱可为空，没有邮箱的本地账号用名称登录；`PATCH /v1/auth/me` 的 `email` 可为空；登录失败的提示改了文字 | 12.1、14.5 |
 | 2026-12-23 | 指哪改哪可以点选 Three.js 对象：`Target` 增加 `kind=object3d` 和 `object`，`ElementInfo` 增加 `point`；试玩页注入点选脚本，发布页和成品不带 sourcemap；未适配的目标由 Agent 处理并允许适配改造 | 3、4.5、15.24、15.25 |
+| 2026-12-23 | 新增 `GET /install.md`，提供安装教程 Skill，内容在 `web/install.md`，随主核心一起嵌入。 |
 | 2026-12-21 | 新增 `GET /install.sh`、`GET /install.ps1`，runner 一条命令安装、注册并启动。远程客户端通过 `GET /v1/setup` 验证实例并检测掉线，重连保留编辑现场。跟随改为点击头像切换，文件标签用黄圈标出未保存改动 | 14.2、14.5、14.9、14.10、15.16 |
 | 2026-12-21 | 工作区支持侧栏停靠；扩展 `/live` 的 `presence`，按内容同步标签、对话、文件、展开项、弹窗、滚动和光标。主核心仍只转发。对外链接和客户端设置区分本地与内网地址 | 14.9、15.15、15.16、15.20 |
 | 2026-12-21 | 成员列表增加组织角色；本地账号支持显示名，明确实例和组织管理权限，创建后可直接加入组织 | 12、15.20 |

@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query'
 import { RotateCcw, SlidersHorizontal, Sparkles } from 'lucide-react'
 import { gameConfigKey, getGameConfig } from './api'
 import { Switch } from './controls'
+import { useSay, useSimple } from './simple'
 
 // The prompts follow the convention the Harness gives the Agent: properties and cheats in opengamebox.yaml, read through the bridge.
 const addPrompt = '给这个游戏加上游戏属性和金手指，方便我在试玩时调手感和测试：\n'
@@ -31,6 +32,8 @@ export function GamePanel({ projectId, versionId, frame, disabled, onHandOff }: 
   const trigger = useRef<HTMLButtonElement>(null)
   const panel = useRef<HTMLDivElement>(null)
   const config = useQuery({ queryKey: gameConfigKey(projectId, versionId), queryFn: () => getGameConfig(projectId, versionId) })
+  const simple = useSimple()
+  const say = useSay()
   const [values, setValues] = useState<Record<string, number>>({})
   const [toggles, setToggles] = useState<Record<string, boolean>>({})
   const sent = useRef({ values, toggles })
@@ -99,7 +102,7 @@ export function GamePanel({ projectId, versionId, frame, disabled, onHandOff }: 
           const value = values[item.key] ?? item.default
           return <div key={item.key} className="property-row" data-anchor={`property:${versionId}:${item.key}`}>
             <p className="property-head">
-              <span>{item.name}<small className="mono">{item.key}</small></span>
+              <span>{item.name}{!simple && <small className="mono">{item.key}</small>}</span>
               <b className="mono" data-changed={value !== item.default || undefined}>{value}</b>
               {value !== item.default && <button type="button" className="icon-action small" aria-label="还原" data-tip={`还原为 ${item.default}`}
                 onClick={() => setValue(item.key, item.default)}><md-ripple aria-hidden="true" /><RotateCcw size={12} /></button>}
@@ -125,7 +128,7 @@ export function GamePanel({ projectId, versionId, frame, disabled, onHandOff }: 
         <button type="button" className="tool-button" disabled={changed.length === 0}
           onClick={() => { for (const item of changed) setValue(item.key, item.default) }}><md-ripple aria-hidden="true" />全部还原</button>
         <button type="button" className="tool-button primary" disabled={changed.length === 0} onClick={handOff}>
-          <md-ripple aria-hidden="true" />交给 Agent 写回工程
+          <md-ripple aria-hidden="true" />{say('交给 Agent 写回工程', '让 AI 存为默认值')}
         </button>
         </>}
       </footer>}

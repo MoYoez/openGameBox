@@ -6,7 +6,7 @@
   "resources": [
     "../../config/desktop.yaml",
     "../../template",
-    "../../plugins/dist/auth-local.wasm",
+
     "../../plugins/dist/auth-github.wasm",
     "../../plugins/dist/auth-oidc.wasm"
   ],

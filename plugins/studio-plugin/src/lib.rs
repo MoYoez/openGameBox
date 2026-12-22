@@ -17,7 +17,7 @@ extern "ExtismHost" {
     fn store_put(input: Json<Value>);
     fn store_delete(input: Json<Value>);
     fn auth_sign_in(input: Json<Value>) -> Json<Value>;
-    fn auth_create_author(input: Json<Value>);
+
     fn auth_current(input: Json<Value>) -> Json<Value>;
 }
 
@@ -101,14 +101,7 @@ pub fn sign_in(
     }
     Ok(())
 }
-pub fn create_author(provider: &str, subject: &str, name: &str, email: &str) -> Result<(), Error> {
-    unsafe {
-        auth_create_author(Json(
-            json!({"provider":provider,"subject":subject,"name":name,"email":email}),
-        ))?;
-    }
-    Ok(())
-}
+
 /// Trims and lowercases an address with one @ and a dotted domain, the same rule as the core.
 pub fn normalize_email(input: &str) -> Option<String> {
     let email = input.trim().to_lowercase();

@@ -179,6 +179,11 @@ func (l *launcher) view(c *ui.Context) {
 					ui.Text(c, hint).TextColor(t.TextMuted)
 				})
 			})
+			advanced := "这些是高级设置。不清楚的话保持原样，直接点「启动」就行。"
+			if l.editing {
+				advanced = "这些是高级设置。不清楚的话最好不要改动，点「取消」就行。"
+			}
+			ui.Text(c, advanced).TextColor(t.Warning)
 			ui.Segmented(c, &l.where, "这台电脑", "远程服务器").FillEqually().Label("运行位置").Disabled(l.starting).OnChange(l.clearCheck)
 			if l.where == onComputer {
 				ui.Field(c, "端口", func() {

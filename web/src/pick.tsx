@@ -3,6 +3,7 @@ import type { PointerEvent, RefObject } from 'react'
 import { Box as BoxIcon, Camera, FileCode, MousePointerClick, SquareDashed } from 'lucide-react'
 import type { Box, ElementInfo, Object3DInfo, Target } from './api'
 import { describeObject, hitObject, hookOf } from './object3d'
+import { say } from './simple'
 
 const dragThreshold = 4
 const regionLimit = 20
@@ -195,7 +196,7 @@ export function PickLayer({ frame, versionId, onPick, onCancel, onRegion }: Pick
   return <div ref={layer} className="pick-layer" onPointerMove={move} onPointerDown={down} onPointerUp={up} onPointerLeave={() => setHover(undefined)}>
     {hover && <TargetBox box={hover.box} label={hover.label} />}
     {region && <TargetBox box={region} label={`${round(region.width)}×${round(region.height)}%`} dashed />}
-    <small className="pick-hint" role="status">{failure ?? (reading ? '正在查找源码…' : '点选元素或 3D 对象，或拖动圈出区域，Esc 取消')}</small>
+    <small className="pick-hint" role="status">{failure ?? (reading ? say('正在查找源码…', '正在识别…') : '点选元素或 3D 对象，或拖动圈出区域，Esc 取消')}</small>
   </div>
 }
 
@@ -221,7 +222,7 @@ export function ObjectCode({ object }: { object: Object3DInfo }) {
 export function targetDetail(target: Target) {
   const main = target.kind === 'element' ? tagLabel(target.element) : target.kind === 'object3d' ? objectLabel(target.object)
     : target.kind === 'region' ? `区域 ${round(target.region.width)}×${round(target.region.height)}%，${target.elements.length} 个元素` : target.path
-  return `${main}，版本 ${target.versionId.slice(0, 7)}`
+  return say(`${main}，版本 ${target.versionId.slice(0, 7)}`, main)
 }
 
 export function TargetSummary({ target, screenshot, compact }: { target: Target; screenshot?: boolean; compact?: boolean }) {

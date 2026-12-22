@@ -18,6 +18,7 @@ import { ContextMeter } from './ContextMeter'
 import type { ContextUsage } from './api'
 import { Slider } from './Slider'
 import type { Picked } from './pick'
+import { say, useSimple } from './simple'
 
 const imageLimit = 5 * 1024 * 1024
 
@@ -42,16 +43,12 @@ export const importSources: Record<ImportSourceId, ImportSource> = {
     },
   },
 }
-const modeLabel: Record<ChatMode, string> = { agent: 'Agent', plan: '计划' }
+const modeLabel = (mode: ChatMode) => mode === 'agent' ? say('Agent', '直接制作') : say('计划', '先出方案')
 const modeIcon: Record<ChatMode, ReactNode> = { agent: <Bot size={16} />, plan: <ListChecks size={16} /> }
-const modeHint: Record<ChatMode, string> = {
-  agent: '直接对话，需要改动时 Agent 会动手修改',
-  plan: 'Agent 先给出方案，确认后再制作',
-}
-const placeholder: Record<ChatMode, string> = {
-  agent: '问点什么，或说说想改什么',
-  plan: '说说想改什么，Agent 会先给出方案',
-}
+const modeHint = (mode: ChatMode) => mode === 'agent' ? say('直接对话，需要改动时 Agent 会动手修改', '直接对话，需要改动时 AI 会动手修改')
+  : say('Agent 先给出方案，确认后再制作', 'AI 先给出方案，你确认后再制作')
+const placeholder = (mode: ChatMode) => mode === 'agent' ? '问点什么，或说说想改什么'
+  : say('说说想改什么，Agent 会先给出方案', '说说想改什么，AI 会先给出方案')
 
 const readImage = (file: File) => new Promise<Attachment>((resolve, reject) => {
   if (file.size > imageLimit) {
@@ -78,6 +75,7 @@ interface TargetChipProps {
 
 function TargetChip({ item, index, open, onOpened, onComment, onRemove }: TargetChipProps) {
   const id = useId()
+  const simple = useSimple()
   const chip = useRef<HTMLButtonElement>(null)
   const card = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -112,9 +110,11 @@ function TargetChip({ item, index, open, onOpened, onComment, onRemove }: Target
     <div ref={card} id={id} className="target-card popover-surface" popover="auto">
       {shot && <ImagePreview src={shot} alt="目标截图" className="card-shot" />}
       <p className="target-card-head"><b className="chip-badge">{index + 1}</b><span>{targetDetail(target)}</span></p>
-      {target.kind === 'element' && <pre className="target-code">{target.element.selector}{'\n'}{target.element.html}</pre>}
-      {target.kind === 'object3d' && <ObjectCode object={target.object} />}
-      {target.kind === 'region' && <ul className="target-elements">{target.elements.map(element => <li key={element.selector} className="mono">{element.selector}</li>)}</ul>}
+      {!simple && <>
+        {target.kind === 'element' && <pre className="target-code">{target.element.selector}{'\n'}{target.element.html}</pre>}
+        {target.kind === 'object3d' && <ObjectCode object={target.object} />}
+        {target.kind === 'region' && <ul className="target-elements">{target.elements.map(element => <li key={element.selector} className="mono">{element.selector}</li>)}</ul>}
+      </>}
       {target.kind === 'file' && <p className="mono target-code">{target.path}</p>}
       <textarea value={item.comment} rows={3} placeholder="这一处要怎么改？" onChange={event => onComment(event.target.value)} />
     </div>
@@ -150,6 +150,11 @@ interface ComposerProps {
   imports: ImportSourceId[]
   agentPicker: ReactNode
   ready: boolean
+  // blocker says what is still missing before a message can be sent.
+  blocker?: string
+  // starting sends the text left in the input as soon as an Agent is ready: a game made from an idea on the home page.
+  starting: boolean
+  onStarted: () => void
   pending: boolean
   error?: string
   onSend: (text: string, attachments: Attachment[]) => Promise<unknown>
@@ -172,11 +177,13 @@ export interface ComposerDraft {
   append?: boolean
 }
 
+// startKey holds the ID of a new game whose idea waits in its input to be sent.
+export const startKey = 'opengamebox.start'
 // draftKey names where a conversation's unsent text is kept between visits.
 export const draftKey = (projectId: string, conversation: number) => `opengamebox.draft.${projectId}.${conversation}`
 
 export function Composer(props: ComposerProps) {
-  const { header, usage, inject, onInjected, commands, customSkills, onManageSkills, projectId, versionId, mode, onMode, picked, opening, onOpened, onComment, onRemovePicked, onStartPick, skills, imports, agentPicker, ready, pending, error, onSend, busy, editing, onStop, draft, onDraftApplied, conversation } = props
+  const { header, usage, inject, onInjected, commands, customSkills, onManageSkills, projectId, versionId, mode, onMode, picked, opening, onOpened, onComment, onRemovePicked, onStartPick, skills, imports, agentPicker, ready, blocker, starting, onStarted, pending, error, onSend, busy, editing, onStop, draft, onDraftApplied, conversation } = props
   const sources = imports.map(source => importSources[source])
   const stored = draftKey(projectId, conversation)
   const [text, setText] = useState(() => localStorage.getItem(stored) ?? '')
@@ -186,6 +193,11 @@ export function Composer(props: ComposerProps) {
   }, [text])
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const input = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => {
+    if (!starting || !ready) return
+    onStarted()
+    input.current!.form!.requestSubmit()
+  }, [starting, ready])
   useEffect(() => {
     if (!draft) return
     if (draft.append) setText(current => current.trim() ? current.trimEnd() + '\n\n' + draft.text : draft.text)
@@ -210,6 +222,8 @@ export function Composer(props: ComposerProps) {
   const upload = useRef<HTMLInputElement>(null)
   const files = useQuery({ queryKey: ['projects', projectId, 'files', versionId], queryFn: () => listFiles(projectId, versionId), enabled: panel === 'files' })
   const effective: ChatMode = picked.length ? 'agent' : mode
+  const simple = useSimple()
+  const addLabel = say('添加 Skill、图片、元素或链接', '添加图片、文件、游戏元素或链接')
   const noted = picked.some(item => item.comment.trim())
 
   useEffect(() => {
@@ -350,9 +364,9 @@ export function Composer(props: ComposerProps) {
         onComment={comment => onComment(item.id, comment)} onRemove={() => onRemovePicked(item.id)} />)}
       {attachments.map(item => <AttachmentChip key={chipKey(item)} item={item} projectId={projectId} onRemove={() => setAttachments(list => list.filter(entry => entry !== item))} />)}
     </div>}
-    <textarea ref={input} value={text} rows={3} aria-label="发给 Agent 的消息" readOnly={pending}
-      placeholder={picked.length ? '整体还想补充什么？可以不填，发送后按批注直接修改' : placeholder[effective]}
-      onChange={event => { setText(event.target.value); setSlashAt(0) }} onKeyDown={slashKey} onPaste={paste} />
+    <textarea ref={input} value={text} rows={3} aria-label={say('发给 Agent 的消息', '发给 AI 的消息')} readOnly={pending}
+      placeholder={picked.length ? '整体还想补充什么？可以不填，发送后按批注直接修改' : placeholder(effective)}
+      onChange={event => { setText(event.target.value); setSlashAt(0); if (starting) onStarted() }} onKeyDown={slashKey} onPaste={paste} />
     {slash !== undefined && suggestions.length > 0 && <ul ref={slashMenu} className="slash-menu popover-surface" role="listbox" aria-label="指令">
       {suggestions.map((item, index) => <li key={item.name} role="option" aria-selected={index === slashAt}
         onMouseDown={event => { event.preventDefault(); runSlash(item) }} onMouseEnter={() => setSlashAt(index)}>
@@ -360,19 +374,20 @@ export function Composer(props: ComposerProps) {
       </li>)}
     </ul>}
     {(error || problem) && <p className="composer-error error">{problem ?? error}</p>}
+    {blocker && <p className="composer-error runner-note" role="status">{blocker}</p>}
     <div className="composer-footer">
       <button ref={trigger} type="button" className="icon-action attach-button" popoverTarget="attach-menu"
-        aria-label="添加 Skill、图片、元素或链接" data-tip="添加 Skill、图片、元素或链接">
+        aria-label={addLabel} data-tip={addLabel}>
         <md-ripple aria-hidden="true" /><Plus size={18} />
       </button>
       <Slider className="mode-switch" active={effective} role="radiogroup" aria-label="对话模式">
-        {(Object.keys(modeLabel) as ChatMode[]).map(item => <button key={item} type="button" role="radio" aria-checked={effective === item}
-          disabled={picked.length > 0} aria-label={modeLabel[item]} data-tip={`${modeLabel[item]}：${modeHint[item]}`} onClick={() => onMode(item)}>
+        {(Object.keys(modeIcon) as ChatMode[]).map(item => <button key={item} type="button" role="radio" aria-checked={effective === item}
+          disabled={picked.length > 0} aria-label={modeLabel(item)} data-tip={`${modeLabel(item)}：${modeHint(item)}`} onClick={() => onMode(item)}>
           <md-ripple aria-hidden="true" />{modeIcon[item]}
         </button>)}
       </Slider>
       <div className="composer-agent">
-        {usage && <ContextMeter usage={usage} />}
+        {usage && !simple && <ContextMeter usage={usage} />}
         {agentPicker}
       </div>
       {busy && <button type="button" className="icon-action stop-button" aria-label="停止" data-tip="停止这一轮，待发消息先暂停" onClick={onStop}>
@@ -386,7 +401,7 @@ export function Composer(props: ComposerProps) {
     <input ref={upload} type="file" accept="image/*" multiple hidden onChange={event => { addImages([...event.target.files!]); event.target.value = '' }} />
     <div ref={menu} id="attach-menu" className="attach-menu popover-surface" popover="auto">
       {panel === 'root' && <>
-        <p className="picker-group-label">Skill</p>
+        <p className="picker-group-label">{say('Skill', '常用指令')}</p>
         {skills.map(skill => <button key={skill.id} type="button" className="attach-item" onClick={() => { add({ kind: 'skill', id: skill.id, name: skill.name }); close() }}>
           <md-ripple aria-hidden="true" /><b className="mono">/{skill.id}</b><span>{skill.name}</span><small>{skill.description}</small>
         </button>)}
@@ -394,7 +409,7 @@ export function Composer(props: ComposerProps) {
           <md-ripple aria-hidden="true" /><b className="mono">/{skill.name}</b><span>{skill.description || skill.prompt}</span><small>{scopeLabel[skill.scope]}</small>
         </button>)}
         <button type="button" className="attach-item" onClick={() => { close(); onManageSkills() }}>
-          <md-ripple aria-hidden="true" /><b>管理 Skill</b><span>新建或修改本项目和我的账号里的 Skill</span>
+          <md-ripple aria-hidden="true" /><b>{say('管理 Skill', '管理常用指令')}</b><span>{say('新建或修改本项目和我的账号里的 Skill', '把常用的要求存下来，下次直接选')}</span>
         </button>
         <p className="picker-group-label">素材</p>
         <button type="button" className="attach-item" onClick={() => { close(); upload.current!.click() }}>
@@ -407,11 +422,11 @@ export function Composer(props: ComposerProps) {
           <md-ripple aria-hidden="true" /><b>资源库</b><span>个人、项目和组织的图片与声音</span>
         </button>
         <button type="button" className="attach-item" onClick={() => setPanel('files')}>
-          <md-ripple aria-hidden="true" /><b>工程文件</b><span>从 {versionId.slice(0, 7)} 里选文件</span>
+          <md-ripple aria-hidden="true" /><b>{say('工程文件', '游戏文件')}</b><span>{say(`从 ${versionId.slice(0, 7)} 里选文件`, '从当前版本里选文件')}</span>
         </button>
         {sources.length > 0 && <p className="picker-group-label">导入自</p>}
         {sources.map(item => <button key={item.id} type="button" className="attach-item" onClick={() => { setLink(''); setPanel(item) }}>
-          <md-ripple aria-hidden="true" /><b>{item.label}</b><span>粘贴链接，Agent 会通过 {item.label} MCP 读取</span>
+          <md-ripple aria-hidden="true" /><b>{item.label}</b><span>{say(`粘贴链接，Agent 会通过 ${item.label} MCP 读取`, '粘贴链接，AI 会自动读取')}</span>
         </button>)}
       </>}
       {panel === 'assets' && <>
@@ -436,7 +451,7 @@ export function Composer(props: ComposerProps) {
         </div>
       </>}
       {panel === 'files' && <>
-        <button type="button" className="attach-back" onClick={() => setPanel('root')}><md-ripple aria-hidden="true" />‹ 工程文件</button>
+        <button type="button" className="attach-back" onClick={() => setPanel('root')}><md-ripple aria-hidden="true" />‹ {say('工程文件', '游戏文件')}</button>
         <input className="attach-search" value={query} autoFocus placeholder="搜索文件" onChange={event => setQuery(event.target.value)} />
         <div className="attach-files">
           {files.isPending && <p className="attach-empty">正在读取…</p>}

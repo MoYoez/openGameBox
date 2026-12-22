@@ -1,12 +1,13 @@
 import { useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import '@material/web/button/filled-button.js'
 import '@material/web/ripple/ripple.js'
 import { listEntries, logout, meKey, submitPassword } from './api'
+import { SubmitButton } from './controls'
 import type { Author, AuthEntry } from './api'
 import { Avatar, ProfileDialog } from './Profile'
 import { useNavigate } from '@tanstack/react-router'
+import { useSay, useSimple } from './simple'
 
 declare global {
   interface Window {
@@ -36,8 +37,8 @@ function PasswordEntry({ entry }: { entry: AuthEntry }) {
     {mode === 'register' && <label className="field"><span>名称</span>
       <input value={name} required maxLength={40} autoComplete="nickname" onChange={event => setName(event.target.value)} />
     </label>}
-    <label className="field"><span>邮箱</span>
-      <input type={mode === 'login' ? 'text' : 'email'} inputMode="email" value={email} required autoComplete="email" onChange={event => setEmail(event.target.value)} />
+    <label className="field"><span>{mode === 'login' ? '邮箱或名称' : '邮箱（选填，没填就用名称登录）'}</span>
+      <input type={mode === 'login' ? 'text' : 'email'} value={email} required={mode === 'login'} autoComplete={mode === 'login' ? 'username' : 'email'} onChange={event => setEmail(event.target.value)} />
     </label>
     <label className="field"><span>密码</span>
       <input type="password" value={password} required autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
@@ -48,21 +49,22 @@ function PasswordEntry({ entry }: { entry: AuthEntry }) {
       {entry.registerUrl && <button type="button" className="tool-button" onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); submit.reset() }}>
         <md-ripple aria-hidden="true" />{mode === 'login' ? '没有账号？注册' : '已有账号，去登录'}
       </button>}
-      <md-filled-button className="create-button" type="submit" disabled={submit.isPending || !email || !password || (mode === 'register' && !name)}>
+      <SubmitButton className="create-button" disabled={submit.isPending || !password || !(mode === 'login' ? email : name)}>
         {submit.isPending ? '请稍候…' : mode === 'login' ? '登录' : '注册并登录'}
-      </md-filled-button>
+      </SubmitButton>
     </div>
   </form>
 }
 
 export function LoginView() {
+  const say = useSay()
   const entries = useQuery({ queryKey: ['auth', 'entries'], queryFn: listEntries })
   const forms = entries.data?.filter(entry => entry.kind === 'password') ?? []
   const links = entries.data?.filter(entry => entry.kind === 'redirect') ?? []
 
   return <section className="login-view" aria-labelledby="login-title">
     <h1 id="login-title">登录 openGameBox</h1>
-    <p className="login-note">登录后才能创建游戏、和 Agent 一起改游戏。</p>
+    <p className="login-note">{say('登录后才能创建游戏、和 Agent 一起改游戏。', '登录后才能创建游戏、和 AI 一起改游戏。')}</p>
     <div className="login-card">
       {entries.isPending && <p className="menu-note" role="status">正在读取登录方式…</p>}
       {entries.isError && <p className="error" role="alert">{entries.error.message}</p>}
@@ -79,17 +81,12 @@ export function LoginView() {
 }
 
 export function AccountMenu({ me }: { me: Author }) {
-  const client = useQueryClient()
-  const out = useMutation({
-    mutationFn: logout,
-    onSuccess: () => {
-      client.clear()
-      client.setQueryData(meKey, null)
-    },
-  })
+  // A fresh page drops everything the account had loaded.
+  const out = useMutation({ mutationFn: logout, onSuccess: () => location.reload() })
   const profile = useRef<HTMLDialogElement>(null)
   const navigate = useNavigate()
   const [copied, setCopied] = useState(false)
+  const simple = useSimple()
   return <>
     <button type="button" className="avatar-button" popoverTarget="account-menu" aria-label={`账号：${me.name}`} data-tip={me.name}>
       <md-ripple aria-hidden="true" /><Avatar author={me} />
@@ -98,8 +95,8 @@ export function AccountMenu({ me }: { me: Author }) {
     <div id="account-menu" className="account-menu popover-surface" popover="auto">
       <div className="account-head">
         <Avatar author={me} large />
-        <div><p className="account-name">{me.name}</p><button type="button" className="account-uuid mono" data-tip={copied ? '已复制' : '复制 UUID'}
-          onClick={() => navigator.clipboard.writeText(me.uuid).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500) })}>{me.uuid}</button></div>
+        <div><p className="account-name">{me.name}</p>{!simple && <button type="button" className="account-uuid mono" data-tip={copied ? '已复制' : '复制 UUID'}
+          onClick={() => navigator.clipboard.writeText(me.uuid).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500) })}>{me.uuid}</button>}</div>
       </div>
       <button type="button" className="tool-button logout" onClick={() => { document.getElementById("account-menu")!.hidePopover(); profile.current!.showModal() }}>
         <md-ripple aria-hidden="true" />资料与账号

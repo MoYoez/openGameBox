@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"slices"
@@ -74,39 +75,50 @@ func choose(options []acp.PermissionOption, choice acp.PermissionOptionKind) (re
 // askAuthor passes the request to the project page and waits for the author's choice.
 func (t *execution) askAuthor(ctx context.Context, options []acp.PermissionOption, raw []byte, reason string) (res acp.RequestPermissionResponse, err error) {
 	id := rand.Text()
+	offered := make([]wire.Option, len(options))
+	for i, o := range options {
+		offered[i] = wire.Option{OptionID: string(o.OptionId), Name: o.Name, Kind: string(o.Kind)}
+	}
+	a, err := t.await(ctx, "permission.request", id, wire.Report{TaskID: t.task.ID, Permission: wire.Permission{Reason: reason, RequestID: id, ToolCall: raw, Options: offered}})
+	if errors.Is(err, errStopped) {
+		res.Outcome = acp.NewRequestPermissionOutcomeCancelled()
+		return res, nil
+	}
+	if err != nil {
+		return res, err
+	}
+	for _, o := range options {
+		if string(o.OptionId) == a.OptionID {
+			res.Outcome = acp.NewRequestPermissionOutcomeSelected(o.OptionId)
+			return res, nil
+		}
+	}
+	return res, fmt.Errorf("invalid option %q", a.OptionID)
+}
+
+// await sends the author a request and waits for the answer to it.
+func (t *execution) await(ctx context.Context, frame, id string, request wire.Report) (a wire.Answer, err error) {
 	answer := make(chan wire.Answer, 1)
 	r := t.r
 	r.mu.Lock()
 	r.wait[id] = answer
 	r.mu.Unlock()
 	defer func() { r.mu.Lock(); delete(r.wait, id); r.mu.Unlock() }()
-	offered := make([]wire.Option, len(options))
-	for i, o := range options {
-		offered[i] = wire.Option{OptionID: string(o.OptionId), Name: o.Name, Kind: string(o.Kind)}
-	}
-	err = wire.Send(r.ws, "permission.request", wire.Report{TaskID: t.task.ID, Permission: wire.Permission{Reason: reason, RequestID: id, ToolCall: raw, Options: offered}})
-	if err != nil {
-		return res, err
+	if err = wire.Send(r.ws, frame, request); err != nil {
+		return a, err
 	}
 	select {
-	case a := <-answer:
+	case a = <-answer:
 		if a.TaskID != t.task.ID {
-			return res, fmt.Errorf("permission answer has wrong task %d", a.TaskID)
+			return a, fmt.Errorf("answer has wrong task %d", a.TaskID)
 		}
-		for _, o := range options {
-			if string(o.OptionId) == a.OptionID {
-				res.Outcome = acp.NewRequestPermissionOutcomeSelected(o.OptionId)
-				return res, nil
-			}
-		}
-		return res, fmt.Errorf("invalid option %q", a.OptionID)
+		return a, nil
 	case <-t.stopped:
-		res.Outcome = acp.NewRequestPermissionOutcomeCancelled()
-		return res, nil
+		return a, errStopped
 	case <-ctx.Done():
-		return res, ctx.Err()
-	case <-t.r.wsDone:
-		return res, context.Canceled
+		return a, ctx.Err()
+	case <-r.wsDone:
+		return a, context.Canceled
 	}
 }
 func (t *execution) allowed(raw []byte) (bool, error) {

@@ -238,6 +238,17 @@ var studioCatalog = []studioTool{
 		Schema: schema([]string{"token"}, map[string]any{"token": str("发布链接的令牌，从 list_publications 取")}),
 		Run:    apiTool(http.MethodDelete, func(in map[string]any) (string, url.Values) { return "publications/" + arg(in, "token"), nil }, nil)},
 
+	{Name: askTool, Description: "问作者一到四个问题，等作者回答后再继续。只问会明显影响成品、又没法从需求和工程里得知的事，一次问完。用作者看得懂的话问，每个问题给 2 到 4 个具体选项，推荐的放在第一个；作者也可以不选，自己写。调用后立即结束这次输出。",
+		Schema: schema([]string{"questions"}, map[string]any{
+			"questions": map[string]any{"type": "array", "minItems": 1, "maxItems": 4, "items": schema([]string{"question", "multiple", "options"}, map[string]any{
+				"question": str("一句完整的问题"),
+				"multiple": map[string]any{"type": "boolean", "description": "作者可以选多个时为 true，页面会标出来，不用在问题里写"},
+				"options": map[string]any{"type": "array", "maxItems": 4, "description": "只能由作者自己写的问题写 []", "items": schema([]string{"label"}, map[string]any{
+					"label": str("选项，几个字"), "description": str("选了会怎样，一句话")})},
+			})},
+		}),
+		Run: askQuestions},
+
 	{Name: reportTool, Description: "这一轮修改了工程文件时，结束前必须调用它汇报，改动才会提交。branch 是这次改动的英文简称；有确认的方案时，steps 与方案步骤一一对应、文字一致、全部 completed。不合格时按返回的原因修正后再调用。没有修改文件时不要调用。",
 		Schema: schema([]string{"branch", "steps"}, map[string]any{
 			"branch": str(fmt.Sprintf("2 到 5 个小写英文单词，用连字符连接，不超过 %d 个字符，例如 hud-score-size", wire.FeatureNameLimit)),

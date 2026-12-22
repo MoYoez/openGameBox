@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"reflect"
 	"strconv"
-	"strings"
 	"sync"
 
 	"github.com/MoYoez/openGameBox/internal/api"
@@ -13,7 +12,6 @@ import (
 	"github.com/MoYoez/openGameBox/internal/buildinfo"
 	"github.com/MoYoez/openGameBox/internal/collab"
 	"github.com/MoYoez/openGameBox/internal/deploykey"
-	"github.com/MoYoez/openGameBox/internal/plugin"
 	"github.com/MoYoez/openGameBox/internal/runnerkey"
 	"github.com/MoYoez/openGameBox/internal/secret"
 	"github.com/MoYoez/openGameBox/internal/settings"
@@ -29,22 +27,20 @@ const setupComplete = "completed"
 
 var adminExists = api.Problem{Status: http.StatusConflict, Message: "实例管理员已经创建。"}
 var adminRequired = api.Problem{Status: http.StatusForbidden, Message: "只有管理员可以修改实例设置。"}
-var adminFieldsMissing = api.Problem{Status: http.StatusBadRequest, Message: "请填写管理员名称、邮箱和密码。"}
 
 type setup struct {
-	auth    *auth.Service
-	plugins *plugin.Host
-	rooms   *collab.Service
-	tunnel  *tunnel
-	master  []byte
+	auth   *auth.Service
+	rooms  *collab.Service
+	tunnel *tunnel
+	master []byte
 	// box seals the SSH passwords of remote Agents before the settings are saved.
 	box *secret.Box
 	mu  sync.Mutex
 	cfg settings.Config
 }
 
-func registerSetup(v1 *gin.RouterGroup, identity *auth.Service, plugins *plugin.Host, rooms *collab.Service, public *tunnel, cfg settings.Config, master []byte, box *secret.Box) (*setup, error) {
-	s := &setup{auth: identity, plugins: plugins, rooms: rooms, tunnel: public, cfg: cfg, master: master, box: box}
+func registerSetup(v1 *gin.RouterGroup, identity *auth.Service, rooms *collab.Service, public *tunnel, cfg settings.Config, master []byte, box *secret.Box) (*setup, error) {
+	s := &setup{auth: identity, rooms: rooms, tunnel: public, cfg: cfg, master: master, box: box}
 	err := identity.DB.Transaction(func(tx *gorm.DB) error {
 		state := settings.Setting{Name: setupKey, YAML: setupPending}
 		insert := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&state)
@@ -69,6 +65,7 @@ func registerSetup(v1 *gin.RouterGroup, identity *auth.Service, plugins *plugin.
 		return nil, err
 	}
 	identity.SetupDone.Store(row.YAML == setupComplete)
+	identity.Registration.Store(*cfg.Registration)
 	v1.GET("/setup", s.read)
 	v1.POST("/setup/admin", s.createAdmin)
 	v1.POST("/harness-registrations", s.register)
@@ -129,8 +126,6 @@ func (s *setup) createAdmin(c *gin.Context) {
 	if !api.ReadJSON(c, &input) {
 		return
 	}
-	input.Name = strings.TrimSpace(input.Name)
-	email, valid := auth.NormalizeEmail(input.Email)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	db := s.auth.DB.WithContext(c.Request.Context())
@@ -143,20 +138,12 @@ func (s *setup) createAdmin(c *gin.Context) {
 		api.Abort(c, adminExists)
 		return
 	}
-	if input.Name == "" || input.Password == "" {
-		api.Abort(c, adminFieldsMissing)
-		return
-	}
-	if !valid {
-		api.Abort(c, auth.EmailInvalid)
-		return
-	}
-	credential, err := s.plugins.LocalCredential(c.Request.Context(), email, input.Password)
+	account, err := auth.NewLocalAccount(input.Name, input.Email, input.Password)
 	if err != nil {
 		api.Abort(c, err)
 		return
 	}
-	var author auth.Author
+	var author auth.Profile
 	var token string
 	err = db.Transaction(func(tx *gorm.DB) error {
 		r := tx.Model(&row).Where("yaml = ?", setupPending).Update("yaml", setupAdminCreated)
@@ -166,16 +153,8 @@ func (s *setup) createAdmin(c *gin.Context) {
 		if r.RowsAffected != 1 {
 			return adminExists
 		}
-		r = tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&credential)
-		if r.Error != nil {
-			return r.Error
-		}
-		if r.RowsAffected != 1 {
-			return auth.EmailTaken
-		}
 		var err error
-		author, err = auth.CreateAuthor(tx, "local", email, input.Name, email, true)
-		if err != nil {
+		if author, err = account.Create(tx, true); err != nil {
 			return err
 		}
 		token, err = auth.NewSession(tx, author.ID)
@@ -186,7 +165,7 @@ func (s *setup) createAdmin(c *gin.Context) {
 		return
 	}
 	auth.SetSession(c, token)
-	api.Success(c, http.StatusCreated, auth.ProfileOf(author, []auth.IdentityRef{{Provider: "local", Subject: email}}))
+	api.Success(c, http.StatusCreated, author)
 }
 
 // reconnect starts the configured public link again after it stopped running.
@@ -245,6 +224,7 @@ func (s *setup) save(c *gin.Context) {
 		return
 	}
 	s.cfg = cfg
+	s.auth.Registration.Store(*cfg.Registration)
 	s.rooms.SetHarnesses(cfg.Harnesses, c.Query("probe") == "1")
 	s.state(c, true)
 }

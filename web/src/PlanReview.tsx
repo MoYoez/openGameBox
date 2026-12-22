@@ -7,6 +7,7 @@ import { MessageSquareText, Pencil } from 'lucide-react'
 import type { Message } from './api'
 import { CodeEditor } from './Editor'
 import { Markdown } from './Markdown'
+import { useSay } from './simple'
 
 type Plan = NonNullable<Message['plan']>
 const priorityLabel = { high: '高', medium: '中', low: '低' } as const
@@ -40,6 +41,7 @@ interface PlanReviewProps {
 }
 
 export function PlanReview({ dialog, message, plan, agent, pending, error, onRun, onSave, onFeedback }: PlanReviewProps) {
+  const say = useSay()
   const [draft, setDraft] = useState<string>()
   const save = useMutation({ mutationFn: onSave, onSuccess: () => setDraft(undefined) })
   const [feedback, setFeedback] = useState('')
@@ -65,11 +67,11 @@ export function PlanReview({ dialog, message, plan, agent, pending, error, onRun
         <p className="plan-question">按这个方案开始制作吗？</p>
         <div className="plan-feedback">
           <MessageSquareText size={15} />
-          <input className="inline-input" value={feedback} placeholder="还想调整？写下意见让 Agent 重新出方案"
+          <input className="inline-input" value={feedback} placeholder={say('还想调整？写下意见让 Agent 重新出方案', '还想调整？写下意见让 AI 重新出方案')}
             onChange={event => setFeedback(event.target.value)}
             onKeyDown={event => { if (event.key === 'Enter' && feedback.trim()) { onFeedback(feedback.trim()); setFeedback(''); close() } }} />
           <button type="button" className="tool-button" disabled={!feedback.trim()} onClick={() => { onFeedback(feedback.trim()); setFeedback(''); close() }}>
-            <md-ripple aria-hidden="true" />让 Agent 改
+            <md-ripple aria-hidden="true" />{say('让 Agent 改', '让 AI 改')}
           </button>
         </div>
         <div className="login-actions">
@@ -78,7 +80,7 @@ export function PlanReview({ dialog, message, plan, agent, pending, error, onRun
         </div>
       </> : <div className="login-actions">
         <button type="button" className="tool-button" onClick={() => setDraft(undefined)}><md-ripple aria-hidden="true" />放弃修改</button>
-        <button type="button" className="tool-button" disabled={save.isPending || draft === document} data-tip="只保存，不交给 Agent，之后还能接着改"
+        <button type="button" className="tool-button" disabled={save.isPending || draft === document} data-tip="只保存，不开始制作，之后还能接着改"
           onClick={() => save.mutate(draft)}><md-ripple aria-hidden="true" />{save.isPending ? '保存中…' : '保存'}</button>
         <md-filled-button type="button" disabled={pending || draft === document} onClick={() => onRun(draft)}>按修改后的方案执行</md-filled-button>
       </div>}

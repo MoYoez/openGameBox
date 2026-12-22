@@ -5,6 +5,7 @@ import { ExternalLink, FileText } from 'lucide-react'
 import { fileContent } from './api'
 import type { Attachment, ImportSourceId, StoredAttachment } from './api'
 import { CodeEditor } from './Editor'
+import { useSay, useSimple } from './simple'
 
 const sourceLabel: Record<ImportSourceId, string> = { figma: 'Figma' }
 
@@ -24,6 +25,8 @@ export function AttachmentChip({ item, projectId, anchor, onRemove }: { item: At
   const id = useId()
   const chip = useRef<HTMLButtonElement>(null)
   const card = useRef<HTMLDivElement>(null)
+  const simple = useSimple()
+  const say = useSay()
   useEffect(() => {
     const element = card.current!
     const toggle = (event: Event) => {
@@ -48,7 +51,7 @@ export function AttachmentChip({ item, projectId, anchor, onRemove }: { item: At
     <div ref={card} id={id} data-preview={anchor} data-anchor={anchor && `card:${anchor}`} className="target-card attachment-card popover-surface" popover="auto">
       {item.kind === 'image' && <img className="attachment-image" src={imageSource(item)} alt={item.name} />}
       {item.kind === 'file' && <>
-        <p className="target-card-head"><FileText size={14} /><span className="mono">{item.path}</span><span className="mono hash">{item.versionId.slice(0, 7)}</span></p>
+        <p className="target-card-head"><FileText size={14} /><span className="mono">{item.path}</span>{!simple && <span className="mono hash">{item.versionId.slice(0, 7)}</span>}</p>
         <FilePreview projectId={projectId} versionId={item.versionId} path={item.path} />
       </>}
       {item.kind === 'skill' && <p className="target-card-head"><b className="mono">/{item.id}</b>{item.name}</p>}
@@ -56,7 +59,7 @@ export function AttachmentChip({ item, projectId, anchor, onRemove }: { item: At
         <p className="target-card-head">{sourceLabel[item.source]}</p>
         <p><b>{item.title}</b></p>
         <a className="file-link attachment-url" href={item.url} target="_blank" rel="noreferrer"><ExternalLink size={13} />{item.url}</a>
-        <p className="faint">发送后由 Agent 通过 {sourceLabel[item.source]} MCP 读取。</p>
+        <p className="faint">{say(`发送后由 Agent 通过 ${sourceLabel[item.source]} MCP 读取。`, '发送后由 AI 读取。')}</p>
       </>}
       {item.kind === 'image' && <p className="faint">{item.name}</p>}
       {item.kind === 'upload' && <p className="target-card-head"><FileText size={14} /><span>{item.name}</span>{'url' in item && <a className="file-link" href={item.url} download>下载</a>}</p>}

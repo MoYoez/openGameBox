@@ -62,6 +62,8 @@ type Task struct {
 	ToolCalls      []ToolCallRecord  `json:"toolCalls" gorm:"serializer:json;not null;default:'[]'"`
 	Options        map[string]string `json:"options" gorm:"serializer:json"`
 	PermissionMode string            `json:"permissionMode" gorm:"not null;default:''"`
+	// Plain keeps that the request came from simple mode, so the Agent answers in everyday words.
+	Plain bool `json:"-" gorm:"not null;default:false"`
 	// ToolSession is the session the Agent's studio tools act in, as the author whose request the task answers.
 	ToolSession   string  `json:"-" gorm:"not null;default:''"`
 	CoversUntil   uint64  `json:"-"`
@@ -82,6 +84,7 @@ type Task struct {
 	ResultVersionID string           `json:"resultVersionId,omitempty"`
 	ErrorMessage    string           `json:"errorMessage,omitempty"`
 	Permission      *wire.Permission `json:"permission" gorm:"serializer:json"`
+	Question        *wire.Question   `json:"question" gorm:"serializer:json"`
 	CreatedAt       time.Time        `json:"createdAt"`
 	UpdatedAt       time.Time        `json:"updatedAt"`
 }

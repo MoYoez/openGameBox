@@ -1,4 +1,5 @@
 import type { SetupSettings, TunnelState } from './api'
+import { say } from './simple'
 
 // Address fields can contain a URL, a bare host or an unfinished edit.
 function hostname(address: string) {
@@ -54,5 +55,5 @@ export function shareHint(address: string) {
   if (!url || !['http:', 'https:'].includes(url.protocol)) return '请填写以 http:// 或 https:// 开头的完整地址。'
   if (privateNetwork(address)) return privateLinkHint
   const ip = /^\d+\.\d+\.\d+\.\d+$/.test(url.hostname) || url.hostname.startsWith('[')
-  if (ip || url.protocol === 'http:') return '这个地址是 http 或纯 IP，外网的人可能打不开，部分浏览器还会拦截。推荐开启公开链接（隧道映射）或给服务器配域名和 HTTPS，也可以把游戏发布到托管服务；适合哪种托管要看游戏类型，可以在对话里输入 /publish 让 AI 判断。'
+  if (ip || url.protocol === 'http:') return say('这个地址是 http 或纯 IP，外网的人可能打不开，部分浏览器还会拦截。推荐开启公开链接（隧道映射）或给服务器配域名和 HTTPS，也可以把游戏发布到托管服务；适合哪种托管要看游戏类型，可以在对话里输入 /publish 让 AI 判断。', '这个地址别人可能打不开。要发给别人，请先开启公开链接。')
 }

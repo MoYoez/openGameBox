@@ -64,7 +64,7 @@
 
 | 方向 | 模板 | 适合做什么 |
 | --- | --- | --- |
-| 3D | [Three.js 3D](template/threejs/) | 场景、相机、光照、探索和动作玩法 |
+| 3D | [3D 游戏](template/threejs/) | 场景、相机、光照、探索和动作玩法 |
 | 2D | [2D 游戏](template/2d/) | 平台跳跃、键盘操作、碰撞和计分 |
 | 互动叙事 | [WebGAL](template/galgame/) | 对话、立绘、音频和分支选项 |
 | 空白工程 | [Blank](template/blank/) | 从一个全屏 canvas 开始搭建自己的玩法 |
@@ -204,7 +204,7 @@ Linux 上可用 `service install` 代替前台运行。服务保留安装时的 
 其余设置由向导写进数据库（`settings` 表的 `studio` 行），之后在管理后台修改。初始值来自 `config/` 下对应的 YAML：主机开发用 `studio.yaml`，容器用 `container.yaml`，发行包用 `release.yaml`，桌面端用 `desktop.yaml`。
 
 - **版本**：在「管理后台 → 实例设置」查看主核心的版本号、构建时间（UTC）和 Git 提交。「Agent」页显示每台在线 runner 自己上报的版本。Nightly 有单独标记，也会出现在启动日志里。
-- **登录**：本地账号默认启用；GitHub OAuth 和通用 OIDC 是 WASM 插件，在 `auth-github.config`、`auth-oidc.config` 里填 `clientId`、`clientSecret`（OIDC 另填 `issuer` 和 `allowedHosts`）。插件键名前加 `~` 表示停用。
+- **登录**：账号密码登录内置在主核心里，`registration` 决定是否开放注册；GitHub OAuth 和通用 OIDC 是 WASM 插件，在 `auth-github.config`、`auth-oidc.config` 里填 `clientId`、`clientSecret`（OIDC 另填 `issuer` 和 `allowedHosts`）。插件键名前加 `~` 表示停用。
 - **成员与组织**：在「成员」按名称、邮箱或组织搜索，查看实例权限和组织角色。创建本地账号时可以直接入组。组织管理员也能从首页「我的组织 → 组织成员」添加已有账号、修改角色或移出成员。每个组织至少保留一位管理员。
 - **公开链接**：选择 Cloudflare 匿名临时链接、自己的 cloudflared 或 ngrok 隧道。点工具或错误旁的「？」查看 npm、系统包管理器和官方安装方法。需要在主核心所在机器上安装，修改 PATH 后重启 Studio。
 - **自有穿透**：已经用 frp、SakuraFRP 或反向代理转发 Studio 时，选「自己的隧道 → 自有穿透」，填写对外地址，如 `https://studio.example.com`。转发整个站点并支持 WebSocket。保存后，分享、发布和异地 runner 共用这个地址，Studio 不会再启动隧道程序。选择「不公开」不会替你关闭外部转发。
@@ -220,7 +220,7 @@ npm --prefix web run build
 rustup target add wasm32-unknown-unknown
 cargo build --locked --manifest-path plugins/Cargo.toml --workspace --target wasm32-unknown-unknown --release
 New-Item -ItemType Directory -Force plugins/dist | Out-Null
-foreach ($name in 'local', 'github', 'oidc') {
+foreach ($name in 'github', 'oidc') {
     Copy-Item "plugins/target/wasm32-unknown-unknown/release/auth_${name}.wasm" "plugins/dist/auth-${name}.wasm"
 }
 go build -o opengamebox.exe ./cmd/studio
@@ -235,6 +235,20 @@ macOS、Linux 上用 `go build -o opengamebox ./cmd/studio`，再 `OPENGAMEBOX_D
 ```powershell
 go tool mygo build -platform windows/amd64 -skip-installer .
 ```
+
+边改边看时开两个终端。前端保存后窗口自动刷新，Go 保存后自动重新编译并重启：
+
+```powershell
+npm --prefix web run dev
+```
+
+```powershell
+cd cmd/desktop
+$env:MYGO_DEV_URL = 'http://127.0.0.1:5173'
+go tool mygo dev
+```
+
+调试版与正式版共用数据目录，不能同时开；启动器里的端口要保持 47780。
 
 产物在 `build/desktop/windows-amd64`；去掉 `-skip-installer` 会额外生成 NSIS 安装包。数据保存在用户数据目录（Windows 为 `%AppData%\openGameBox`），本机运行时只监听本地地址 `127.0.0.1:47780`，端口被占用时启动器会提示。
 

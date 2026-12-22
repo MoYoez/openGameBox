@@ -13,7 +13,7 @@ WORKDIR /src/plugins
 COPY plugins ./
 RUN cargo build --locked --workspace --release --target wasm32-unknown-unknown \
     && mkdir /out \
-    && for name in local github oidc; do cp "target/wasm32-unknown-unknown/release/auth_${name}.wasm" "/out/auth-${name}.wasm"; done
+    && for name in github oidc; do cp "target/wasm32-unknown-unknown/release/auth_${name}.wasm" "/out/auth-${name}.wasm"; done
 
 FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27-alpine AS core
 WORKDIR /src
@@ -22,7 +22,7 @@ RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
 COPY config/sandbox ./config/sandbox
-COPY web/embed.go web/install.sh web/install.ps1 ./web/
+COPY web/embed.go web/install.sh web/install.ps1 web/install.md ./web/
 COPY --from=browser /src/web/dist ./web/dist
 ARG TARGETARCH
 ARG BUILD_VERSION=dev

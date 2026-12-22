@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { CSSProperties, DragEvent, PointerEvent, ReactNode } from 'react'
 import '@material/web/ripple/ripple.js'
 import { FolderTree, GripVertical, Maximize2, MessagesSquare, Minimize2, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
-import { activate, atomOrder, canSplit, dockTabs, insertionIndex, place, placeAll, shift, zoneAt } from './layout'
+import { activate, canSplit, dockTabs, insertionIndex, place, placeAll, placedAtoms, shift, zoneAt } from './layout'
 import { Slider } from './Slider'
 import type { AtomId, Column, WorkspaceState, Zone } from './layout'
 
@@ -66,9 +66,10 @@ export function Workspace({ atoms, state, narrow, following, onChange, children 
   const compact = useMedia('(max-width: 1000px)') && !!state.sidebar && !narrow
   const { layout, atom, maximized, sidebar } = state
   const { columns, dock } = layout
+  const placed = placedAtoms(layout)
   const [dragging, setDragging] = useState<AtomId[]>()
   const [drop, setDrop] = useState<Drop | 'dock'>()
-  const canDock = dragging && !dock.includes(dragging[0]) && dock.length + dragging.length < atomOrder.length
+  const canDock = dragging && !dock.includes(dragging[0]) && dock.length + dragging.length < placed.length
   const single = narrow || compact || maximized
   const showDock = !narrow && sidebar && sidebar !== 'files' && sidebar !== 'conversations'
   const firstColumn = showDock ? 2 : 1
@@ -141,7 +142,7 @@ export function Workspace({ atoms, state, narrow, following, onChange, children 
     const slot = column?.panes[row]
     const main = compact && dock.includes(atom) ? columns[0].panes[0].active : atom
     const visible = docked ? active === sidebar : single ? active === main : active === slot.active
-    const tabs = narrow ? atomOrder : compact ? columns.flatMap(col => col.panes.flatMap(pane => pane.tabs)) : slot?.tabs
+    const tabs = narrow ? placed : compact ? columns.flatMap(col => col.panes.flatMap(pane => pane.tabs)) : slot?.tabs
     const style = docked ? { gridColumn: 1, gridRow: '1 / -1' } : single ? { gridColumn: firstColumn }
       : { gridColumn: firstColumn + 2 * col, gridRow: column === stacked ? 2 * row + 1 : '1 / -1' }
     const here = drop && drop !== 'dock' && drop.col === col && drop.row === row ? drop : undefined
@@ -221,7 +222,7 @@ export function Workspace({ atoms, state, narrow, following, onChange, children 
     </aside>
     <div className="workspace" style={grid}>
       {/* Keep each body mounted under the same key when docking, splitting or maximizing. */}
-      {atomOrder.map(pane)}
+      {placed.map(pane)}
       {!single && columns.map((column, col) => [
         col > 0 && <div key={`x-${col}`} className="splitter" data-axis="x" role="separator" aria-orientation="vertical"
           style={{ gridColumn: firstColumn + 2 * col - 1, gridRow: '1 / -1' }}

@@ -13,3 +13,4 @@
 /plugins/dist/
 /template/*/node_modules/
 /build/
+/cmd/desktop/.mygo/

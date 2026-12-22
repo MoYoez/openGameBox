@@ -4,11 +4,10 @@ import { DirPicker } from './DirPicker'
 import { createScopedToken } from './api'
 import { useState } from 'react'
 import type { FormEvent, ReactNode, RefObject } from 'react'
-import '@material/web/button/filled-button.js'
 import '@material/web/ripple/ripple.js'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Check } from 'lucide-react'
-import { Choice, Switch } from './controls'
+import { Choice, Switch, SubmitButton } from './controls'
 import { updateProject } from './projects'
 import type { Remote } from './api'
 import type { Project } from './projects'
@@ -70,12 +69,12 @@ export function GameSettings({ dialog, game, readOnly, admin }: { dialog: RefObj
       </section>
       {admin && <section>
         <h3>项目专用 runner</h3>
-        <ScopedRunner hint="在那台机器上运行这条命令，注册的 runner 只为这个游戏工作。命令只能用一次。" issue={() => createScopedToken(`/v1/projects/${game.id}/harness-tokens`)} />
+        <ScopedRunner note="接入一台机器，只为这个游戏工作。" hint="在那台机器上运行这条命令，注册的 runner 只为这个游戏工作。命令只能用一次。" issue={() => createScopedToken(`/v1/projects/${game.id}/harness-tokens`)} />
       </section>}
       {save.isError && <p className="error">{save.error.message}</p>}
       {!readOnly && <div className="game-settings-actions">
         {save.isSuccess && <span className="saved-note"><Check size={14} />已保存</span>}
-        <md-filled-button type="submit" disabled={save.isPending}>{save.isPending ? '正在保存…' : '保存'}</md-filled-button>
+        <SubmitButton disabled={save.isPending}>{save.isPending ? '正在保存…' : '保存'}</SubmitButton>
       </div>}
     </form>
   </dialog>

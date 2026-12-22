@@ -190,8 +190,7 @@ agents:
 listen: "0.0.0.0:8080"
 pluginDir: /app/plugins
 plugins:
-  auth-local:
-    config: {}
+
   auth-github:
     allowedHosts: [github.com, api.github.com]
     config: { clientId: "...", clientSecret: "..." }
@@ -221,11 +220,13 @@ plugins:
 
 每个外部身份暂时对应一个独立的作者，账号关联留待后续确认。创作室只展示 `entries` 返回的入口，所以停用一个登录插件并重启后，它的入口就会消失。
 
+账号密码登录内置在 `internal/auth` 里，不是插件：密码以 Argon2id 哈希存在外部身份表，`registration` 决定是否开放注册。
+
 **首批插件。** 插件源码放在仓库的 `plugins/<插件名>/`，每个是一个 Rust crate，编译目标为 `wasm32-unknown-unknown`。
 
 | 插件 | 做法 |
 | --- | --- |
-| `auth-local` | 账号和 Argon2id 密码哈希存在 `store` 里。登记 `POST /login` 和 `POST /register` 路由，以及一个 `password` 入口。 |
+
 | `auth-github` | 登记 `GET /start` 和 `GET /callback`，走 OAuth 授权码流程，用 GitHub 用户 ID 作为 `subject`。 |
 | `auth-oidc` | 按 `issuer` 读取发现文档，走授权码加 PKCE 流程，校验 ID Token 后以 `sub` 作为 `subject`。 |
 

@@ -4,6 +4,7 @@ import '@material/web/ripple/ripple.js'
 import { applyScroll, locatePointer, pointerAt, readScroll } from './anchors'
 import { LiveSession, liveUrl } from './live'
 import type { LiveView, Presence } from './live'
+import { say } from './simple'
 
 // useLive keeps a live session for the project open while the page shows it.
 export function useLive(projectId: string) {
@@ -36,12 +37,12 @@ export function useView(live: LiveSession | null, peer?: number) {
   return useMemo(() => view ? JSON.parse(view) as LiveView | null : null, [view])
 }
 
-const atomName: Record<string, string> = { talk: '对话', play: '试玩', file: '文件', history: '版本', terminal: '终端', logs: '日志' }
+const atomName: Record<string, string> = { talk: '对话', play: '试玩', file: '文件', terminal: '终端', logs: '日志' }
 
 export function whereLabel(presence?: Presence) {
   const view = presence?.view
   if (!view) return '刚进来'
-  return view.atom === 'file' && view.file ? `正在看 ${view.file.split('/').at(-1)}` : `正在看${atomName[view.atom]}`
+  return view.atom === 'file' && view.file ? `正在看 ${view.file.split('/').at(-1)}` : `正在看${view.atom === 'history' ? say('版本', '历史记录') : atomName[view.atom]}`
 }
 
 export function PeerBar({ live, following, onFollow }: { live: LiveSession; following?: number; onFollow: (peer?: number) => void }) {
